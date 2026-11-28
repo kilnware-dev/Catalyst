@@ -1,0 +1,33 @@
+
+cinnabar: catalyst
+edition: "2026-11"
+
+targets:
+  - name: main
+    kind: executable
+    entry: src/main.cb
+    dir: ["src"]
+
+# #import "other.cb"
+# #import <Project::Target>
+
+# providers:
+#   - name: vcpkg
+#     executable: cb-vcpkg
+#   - name: local
+#     executable: cb-local
+#     search-paths: ["/home/user/projects", "/opt/cinnabar"]
+# 
+# compilers:
+#   - name: cpp
+#     files: ["*.cpp"]
+#     command: g++
+#     arguments: ["-std=c++23", "-c"]
+#   - name: c
+#     files: ["*.c"]
+#     command: gcc
+#     arguments: ["-std=c17", "-c"]
+
+
+
+

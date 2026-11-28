@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.30)
 
 
-project("burner")
+project("catalyst")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
@@ -9,6 +9,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 
 find_package("CLI11" CONFIG REQUIRED)
 find_package("yaml-cpp" CONFIG REQUIRED)
+find_package("asio" CONFIG REQUIRED)
 
 
 find_package("LLVM" CONFIG REQUIRED)
@@ -42,16 +43,17 @@ endif()
 
 target_sources(${PROJECT_NAME} PRIVATE 
 	"src/main.cpp"
-	"src/compiler/arena.cpp"
-	"src/compiler/error.cpp"
-	"src/compiler/lexer.cpp" 
-	"src/compiler/parser.cpp"
-	"src/compiler/string_interner.cpp"
-	"src/compiler/token.cpp"
- "src/daemon/daemon.cpp")
+	"src/frontend/arena.cpp"
+	"src/frontend/error.cpp"
+	"src/frontend/lexer.cpp" 
+	"src/frontend/parser.cpp"
+	"src/frontend/string_interner.cpp"
+	"src/frontend/token.cpp"
+	"src/server/interface.cpp"
+ "src/compiler/manager.cpp" "src/compiler/job.cpp")
 
 target_include_directories(${PROJECT_NAME} PUBLIC "src")
-target_link_libraries(${PROJECT_NAME} PRIVATE CLI11::CLI11 ${llvm_libs} yaml-cpp::yaml-cpp)
+target_link_libraries(${PROJECT_NAME} PRIVATE CLI11::CLI11 ${llvm_libs} yaml-cpp::yaml-cpp asio::asio)
 
 if(DEFINED ENV{KILNWARE_BIN_ROOT} AND NOT "$ENV{KILNWARE_BIN_ROOT}" STREQUAL "")
 	file(TO_CMAKE_PATH "$ENV{KILNWARE_BIN_ROOT}" _env_bin_root)

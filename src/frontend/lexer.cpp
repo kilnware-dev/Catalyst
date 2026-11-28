@@ -7,19 +7,19 @@
 
 namespace lf {
 	std::tuple<std::vector<Token>, StringInterner> Lexer::lex(Lexer&& lexer) {
-		std::vector<Token> result;
+		std::vector<Token> diagnostic;
 		while (lexer._position < lexer._source.size()) {
-			result.emplace_back(lexer.lex_next());
+			diagnostic.emplace_back(lexer.lex_next());
 		}
-		return { result, std::move(lexer._strings) };
+		return { diagnostic, std::move(lexer._strings) };
 	}
 
 	Lexer::Lexer(std::string_view source) : _source(std::string(source)) {}
 	
 	unsigned char Lexer::advance() {
-		unsigned char result = peek();
+		unsigned char diagnostic = peek();
 		_position++;
-		return result;
+		return diagnostic;
 	}
 	unsigned char Lexer::peek(u64 amount) const {
 		if (_position + amount >= _source.size()) {
@@ -94,7 +94,7 @@ namespace lf {
 
 	Token Lexer::lex_operator() {
 		u64 length = 1;
-		Token::Type result = Token::Type::none;
+		Token::Type diagnostic = Token::Type::none;
 		advance();
 		return Token::punctuator(_position, Token::Type::punc_arrow_left);
 
