@@ -1,121 +1,128 @@
 #include "lexer.hpp"
 
-#include <print>
-#include <expected>
-#include <array>
-#include <unordered_map>
+#include <cctype>
 
-namespace lf {
-	std::tuple<std::vector<Token>, StringInterner> Lexer::lex(Lexer&& lexer) {
-		std::vector<Token> diagnostic;
-		while (lexer._position < lexer._source.size()) {
-			diagnostic.emplace_back(lexer.lex_next());
-		}
-		return { diagnostic, std::move(lexer._strings) };
+namespace frontend {
+	uchar Lexer::peek(usize amount) const {
+		if (amount >= source.size() - position) { return '\0'; }
+
+		return static_cast<uchar>(source[position + amount]);
 	}
 
-	Lexer::Lexer(std::string_view source) : _source(std::string(source)) {}
-	
-	unsigned char Lexer::advance() {
-		unsigned char diagnostic = peek();
-		_position++;
-		return diagnostic;
+	uchar Lexer::advance() {
+		const auto next = peek();
+
+		if (position < source.size()) { ++position; }
+
+		return next;
 	}
-	unsigned char Lexer::peek(u64 amount) const {
-		if (_position + amount >= _source.size()) {
-			return '\0';
-		}
-		return _source[_position + amount];
-	}
+
 	bool Lexer::skip_whitespace() {
-		u64 start = _position;
-		while (std::isspace(peek())) {
-			advance();
+		const auto start = position;
+		while (position < source.size() && std::isspace(peek())) { advance(); }
+
+		return position != start;
+	}
+
+	bool Lexer::can_lex_identifier(uchar next) {
+		return std::isalpha(next) || next == '_';
+	}
+
+	bool Lexer::can_lex_number(uchar next) {
+		return std::isdigit(next);
+	}
+
+	bool Lexer::can_lex_operator(uchar next) {
+		for (const auto& [spelling, type] : Token::operator_lookup) {
+			if (!spelling.empty() && static_cast<uchar>(spelling.front()) == next) { return true; }
 		}
-		return start != _position;
+
+		return false;
+	}
+
+	Token Lexer::lex_identifier() {
+		const auto start = position;
+		while (position < source.size() && (std::isalnum(peek()) || peek() == '_')) { advance(); }
+
+		const auto word = source.substr(start, position - start);
+		if (const auto found = Token::keyword_lookup.find(word); found != Token::keyword_lookup.end()) {
+			return Token::keyword(start, found->second);
+		}
+
+		return Token::identifier(start, result.strings.emplace(word));
+	}
+
+	Token Lexer::lex_number() {
+		const auto start = position;
+		while (position < source.size() && (std::isdigit(peek()) || peek() == '.')) { advance(); }
+
+		return Token::number_literal(start, result.strings.emplace(source.substr(start, position - start)));
+	}
+
+	Token Lexer::lex_operator() {
+		const auto start = position;
+
+		auto longest = std::string_view();
+		auto type = Token::Type::none;
+		for (const auto& [spelling, candidate] : Token::operator_lookup) {
+			if (spelling.size() > longest.size() && source.substr(position).starts_with(spelling)) {
+				longest = spelling;
+				type = candidate;
+			}
+		}
+
+		position += longest.size();
+		return Token::punctuator(start, type);
 	}
 
 	Token Lexer::lex_next() {
 		skip_whitespace();
-		uchar next = peek();
-		// first, is this end of file?
-		if (next == '\0') {
-			return Token::end_of_file(_position);
-		}
 
-		// if its a char or _ lex an identifier
-		if (can_lex_identifier(next)) {
-			return lex_identifier();
-		}
-		// then if its a number
-		else if (can_lex_number(next)) {
-			return lex_number();
-		}
-		// this is complicated. really we wanna check if the sequence is inside the prefix tree.
-		// if its not in the prefix tree we want to cause an error. TODO : Add prefix tree 
-		else if (can_lex_operator(next)) {
-			return lex_operator();
-		}
-		
-		return Token::illegal(_position, {});
-	}
+		if (position == source.size()) { return Token::end_of_file(position); }
 
-	Token Lexer::lex_identifier() {
-		auto is_allowed = [](uchar key) { return std::isalpha(key) || std::isdigit(key) || key == '_'; };
-		size_t position = _position;
-		while (true) {
-			if (!is_allowed(_source[_position])) { break; }
-			advance();
-		}
-		size_t length = _position - position;
-		auto sw = std::string_view(&_source.data()[position], length);
-		if (auto it = Token::keyword_lookup.find(sw); it == Token::keyword_lookup.end()) {
-			Token::Symbol symbol = _strings.emplace(sw);
-			return Token::identifier(position, symbol);
-		}
-		else {
-			return Token::keyword(position, it->second);
-		}
+		const auto next = peek();
+		if (can_lex_identifier(next)) { return lex_identifier(); }
 
-	}
-	Token Lexer::lex_number() {
-		auto is_allowed = [](unsigned char key) { return std::isdigit(key) || key == '.'; };
-		size_t position = _position;
-		while (true) {
-			if (!is_allowed(_source[_position])) { break; }
-			advance();
-		}
-		size_t length = _position - position;
-		auto sw = std::string_view(&_source.data()[position], length);
-		Token::Symbol symbol = _strings.emplace(sw);
-		return Token::number_literal(position, symbol);
-	}
+		if (can_lex_number(next)) { return lex_number(); }
 
+		if (can_lex_operator(next)) { return lex_operator(); }
 
-	Token Lexer::lex_operator() {
-		u64 length = 1;
-		Token::Type diagnostic = Token::Type::none;
+		const auto start = position;
 		advance();
-		return Token::punctuator(_position, Token::Type::punc_arrow_left);
-
+		return Token::illegal(start, Token::Symbol());
 	}
 
-	bool Lexer::can_lex_identifier(unsigned char next) {
-		return std::isalpha(next) || next == '_';
-	}
-	bool Lexer::can_lex_number(unsigned char next) {
-		return std::isdigit(next);
-	}
-	bool Lexer::can_lex_operator(unsigned char next) {
-		std::array<bool, 256> can_start; 
-		can_start.fill(false);
-		for (const auto& op : Token::operator_lookup) {
-			if (op.first.size() == 0) {
-				throw "invalid operator";
+	void Lexer::lex() {
+		while (true) {
+			auto token = lex_next();
+			const auto type = token.type();
+
+			switch (type) {
+			case Token::Type::illegal:
+			case Token::Type::punc_hash:
+			case Token::Type::keyw_import:
+			case Token::Type::keyw_fn:
+			case Token::Type::keyw_var:
+			case Token::Type::keyw_let:
+			case Token::Type::keyw_class:
+			case Token::Type::keyw_union:
+			case Token::Type::keyw_enum:
+				result.landmarks.push_back(result.tokens.size());
+				break;
+			default: break;
 			}
-			can_start[static_cast<unsigned char>(op.first[0])] = true;
+
+			result.tokens.push_back(token);
+
+			if (type == Token::Type::eof) { break; }
 		}
-		return can_start[next];
 	}
 
-} // namespace lf
+	TokenBuffer lex(std::string_view source) {
+		auto result = TokenBuffer();
+		auto lexer = Lexer(source, result);
+
+		lexer.lex();
+		return result;
+	}
+}

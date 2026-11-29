@@ -9,7 +9,7 @@
 #include <vector>
 #include <unordered_map>
 
-namespace lf {
+namespace frontend {
 	class StringInterner {
 	  public:
 		using Symbol = identifier<std::string, u32>;

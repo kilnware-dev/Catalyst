@@ -46,11 +46,12 @@ target_sources(${PROJECT_NAME} PRIVATE
 	"src/frontend/arena.cpp"
 	"src/frontend/error.cpp"
 	"src/frontend/lexer.cpp" 
-	"src/frontend/parser.cpp"
+	
 	"src/frontend/string_interner.cpp"
 	"src/frontend/token.cpp"
 	"src/server/interface.cpp"
- "src/compiler/manager.cpp" "src/compiler/job.cpp")
+	"src/compiler/discovery.cpp"
+ "src/compiler/manager.cpp")
 
 target_include_directories(${PROJECT_NAME} PUBLIC "src")
 target_link_libraries(${PROJECT_NAME} PRIVATE CLI11::CLI11 ${llvm_libs} yaml-cpp::yaml-cpp asio::asio)

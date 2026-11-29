@@ -9,7 +9,7 @@
 
 
 
-namespace lf {
+namespace frontend {
 	class Token {
 	  public:
 		using Symbol = identifier<std::string, u32>;
@@ -22,12 +22,14 @@ namespace lf {
 			keyw_return,		// return
 			keyw_fn,			// fn
 			keyw_var,			// var
+			keyw_let,			// let
 			keyw_const,			// const
 			keyw_class,			// class
 			keyw_union,			// union
 			keyw_enum,			// enum
 			keyw_extern,		// extern
 			keyw_export,		// export
+			keyw_import,		// import
 
 			punc_decimal,		// .
 			punc_plus,			// +
@@ -53,6 +55,8 @@ namespace lf {
 			punc_rbracket,		// ]
 			punc_lbrace,		// {
 			punc_rbrace,		// }
+			punc_hash,			// #
+			punc_comma,			// ,
 
 			type_void,			// void
 			type_bool,			// bool
@@ -82,6 +86,7 @@ namespace lf {
 		static Token illegal(u64 position, Symbol symbol);
 
 		inline Type type() const noexcept { return _type; }
+		inline u64 position() const noexcept { return _position; }
 		inline Symbol symbol() const noexcept { return _symbol; }
 
 		static const std::unordered_map<std::string_view, Type> operator_lookup;
@@ -94,13 +99,13 @@ namespace lf {
 	};
 
 
-} // namespace lf
+} // namespace frontend
 
 template<>
-struct std::formatter<lf::Token::Type> {
+struct std::formatter<frontend::Token::Type> {
 	constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
-	auto format(const lf::Token::Type& obj, auto& ctx) const {
+	auto format(const frontend::Token::Type& obj, auto& ctx) const {
 		static constexpr std::string_view token_strings[] = {
 			"NONE",
 			"IDENTIFIER",
@@ -110,12 +115,14 @@ struct std::formatter<lf::Token::Type> {
 			"RETURN",         // return
 			"FN",			  // fn
 			"VAR",			  // var
+			"LET",
 			"CONST",		  // const
 			"CLASS",		  // class
 			"UNION",		  // union
 			"ENUM",			  // enum
 			"EXTERN",		  // extern
 			"EXPORT",		  // export
+			"IMPORT",
 
 			"DOT",			  // .
 			"PLUS",			  // +
@@ -141,6 +148,8 @@ struct std::formatter<lf::Token::Type> {
 			"RBRACKET",		  // ]
 			"LBRACE",		  // {
 			"RBRACE",		  // }
+			"HASH",
+			"COMMA",
 
 			"VOID",			  // void
 			"BOOL",			  // bool
@@ -167,10 +176,10 @@ struct std::formatter<lf::Token::Type> {
 };
 
 template<>
-struct std::formatter<lf::Token> {
+struct std::formatter<frontend::Token> {
 	constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
-	auto format(const lf::Token& obj, auto& ctx) const {
+	auto format(const frontend::Token& obj, auto& ctx) const {
 		return std::format_to(ctx.out(), "{}({}) ", obj.type(), "obj.symbol()");
 	}
 };

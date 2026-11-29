@@ -3,7 +3,7 @@
 
 
 
-namespace lf {
+namespace frontend {
 	const std::unordered_map<std::string_view, Token::Type> Token::operator_lookup = {
 		{ ".",  Token::Type::punc_decimal },
 		{ "+",  Token::Type::punc_plus },
@@ -29,17 +29,21 @@ namespace lf {
 		{ "]",  Token::Type::punc_rbracket },
 		{ "{",  Token::Type::punc_lbrace },
 		{ "}",  Token::Type::punc_rbrace },
+		{ "#",  Token::Type::punc_hash },
+		{ ",",  Token::Type::punc_comma },
 	};
 	const std::unordered_map<std::string_view, Token::Type> Token::keyword_lookup = {
 		{ "return", Token::Type::keyw_return },
 		{ "fn",		Token::Type::keyw_fn },
 		{ "var",	Token::Type::keyw_var },
+		{ "let",	Token::Type::keyw_let },
 		{ "const",	Token::Type::keyw_const },
 		{ "class",	Token::Type::keyw_class },
 		{ "union",	Token::Type::keyw_union },
 		{ "enum",	Token::Type::keyw_enum },
 		{ "extern", Token::Type::keyw_extern },
 		{ "export", Token::Type::keyw_export },
+		{ "import", Token::Type::keyw_import },
 
 		{ "void", Token::Type::type_void },
 		{ "bool", Token::Type::type_bool },
@@ -65,12 +69,14 @@ namespace lf {
 		token._type = Type::eof;
 		return token;
 	}
+
 	Token Token::keyword(u64 position, Type type) {
 		Token token;
 		token._position = position;
 		token._type = type;
 		return token;
 	}
+
 	Token Token::identifier(u64 position, Symbol symbol) {
 		Token token;
 		token._position = position;
@@ -78,6 +84,7 @@ namespace lf {
 		token._symbol = symbol;
 		return token;
 	}
+
 	Token Token::number_literal(u64 position, Symbol symbol) {
 		Token token;
 		token._position = position;
@@ -85,13 +92,13 @@ namespace lf {
 		token._symbol = symbol;
 		return token;
 	}
+
 	Token Token::punctuator(u64 position, Type type) {
 		Token token;
 		token._position = position;
 		token._type = type;
 		return token;
 	}
-
 	Token Token::illegal(u64 position, Symbol symbol) {
 		Token token;
 		token._position = position;

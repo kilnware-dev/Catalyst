@@ -1,7 +1,7 @@
 #include "arena.hpp"
 
 
-namespace lf {
+namespace frontend {
 	void* ArenaAllocator::malloc(size_t size) {
 		Block& current = _blocks[_current_block];
 

@@ -7,7 +7,7 @@
 #include <filesystem>
 #include <string_view>
 
-namespace lf {
+namespace frontend {
 	class error {
 	  public:
 		template<typename... Args>
@@ -37,20 +37,20 @@ namespace lf {
 }
 
 template<>
-struct std::formatter<lf::error> {
+struct std::formatter<frontend::error> {
 	constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
-	auto format(const lf::error& obj, auto& ctx) const {
+	auto format(const frontend::error& obj, auto& ctx) const {
 		return std::format_to(ctx.out(), "{}", obj.message());
 	}
 };
 
 
 template<>
-struct std::formatter<lf::error_location> {
+struct std::formatter<frontend::error_location> {
 	constexpr auto parse(std::format_parse_context& ctx) { return ctx.begin(); }
 
-	auto format(const lf::error_location& obj, auto& ctx) const {
+	auto format(const frontend::error_location& obj, auto& ctx) const {
 		return std::format_to(ctx.out(), "{}({})", obj.path, obj.position);
 	}
 };

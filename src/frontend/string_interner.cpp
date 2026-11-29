@@ -1,14 +1,14 @@
 #include "string_interner.hpp"
 
 
-namespace lf {
+namespace frontend {
 	std::string_view StringInterner::lookup(Symbol symbol) const {
-		if (symbol.index() > _storage.size()) {
+		if (symbol.value() >= _storage.size()) {
 			throw "Symbol out of range.";
 		}
 
 
-		return _storage[symbol.index()];
+		return _storage[symbol.value()];
 	}
 
 	StringInterner::Symbol StringInterner::emplace(std::string_view text) {

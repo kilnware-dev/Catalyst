@@ -4,13 +4,17 @@
 #include <memory>
 #include <vector>
 
-namespace lf {
+namespace frontend {
 	class ArenaAllocator {
 	  public:
 
 		  ArenaAllocator() {
 			_new_block(1024);
 		  }
+		ArenaAllocator(const ArenaAllocator&) = delete;
+		ArenaAllocator& operator=(const ArenaAllocator&) = delete;
+		ArenaAllocator(ArenaAllocator&&) noexcept = default;
+		ArenaAllocator& operator=(ArenaAllocator&&) noexcept = default;
 		void* malloc(size_t size);
 
 	  private:

@@ -1,7 +1,9 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 using uchar = unsigned char;
+using usize = std::size_t;
 
 using i08 = std::int8_t;
 using i16 = std::int16_t;

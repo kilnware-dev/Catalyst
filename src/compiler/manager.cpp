@@ -1,11 +1,15 @@
 #include "manager.hpp"
+#include "server/interface.hpp"
 
-#include "job.hpp"
-
+#include <algorithm>
+#include <functional>
+#include <future>
+#include <iterator>
 #include <print>
+#include <sstream>
 #include <string>
+#include <unordered_map>
 #include <iostream>
-#include <string>
 
 std::expected<Config, diagnostic::error> load_config(std::string_view config_path) {
 	auto fail = [&](std::string_view reason) {
@@ -17,25 +21,31 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 		if (!root.IsMap()) { return fail("Root must be a map"); }
 
 		Config config;
+		config.project_directory = std::filesystem::absolute(std::filesystem::path(config_path)).parent_path().string();
 		config.cinnabar = root["cinnabar"].as<std::string>();
 		config.edition = root["edition"].as<std::string>();
 		{
 			const YAML::Node build = root["build"];
 			if (!build.IsMap()) { return fail("'build' must be a map"); }
+
 			if (build["directory"]) { config.build_directory = build["directory"].as<std::string>(); }
+
 			{
 				const YAML::Node configurations = build["configurations"];
 				if (!configurations.IsMap() || configurations.size() == 0) { return fail("'build.configurations' must be a non-empty map"); }
+
 				for (const auto& item : configurations) {
 					const auto name = item.first.as<std::string>();
 					const YAML::Node settings = item.second;
 					if (!settings.IsMap()) { return fail("Each build configuration must be a map"); }
+
 					const auto optimization = settings["optimization"].as<std::string>();
 					Config::BuildConfiguration::Optimization level;
 					if (optimization == "O1") { level = Config::BuildConfiguration::Optimization::O1; }
 					else if (optimization == "O2") { level = Config::BuildConfiguration::Optimization::O2; }
 					else if (optimization == "O3") { level = Config::BuildConfiguration::Optimization::O3; }
 					else { return fail("Optimization must be 'O1', 'O2', or 'O3'"); }
+
 					config.configurations.insert_or_assign(name, Config::BuildConfiguration{
 						.defines = settings["defines"] ? settings["defines"].as<std::vector<std::string>>() : std::vector<std::string>{},
 						.optimization = level,
@@ -44,7 +54,9 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 				}
 			}
 		}
+
 		if (config.build_directory.empty()) { config.build_directory = ".build"; }
+
 		for (const auto& [configuration, settings] : config.configurations) {
 			const std::filesystem::path name(configuration);
 			if (configuration.empty() || name == "." || name == ".." || name != name.filename()) {
@@ -54,6 +66,7 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 
 		const YAML::Node targets = root["targets"];
 		if (!targets || !targets.IsSequence()) { return fail("'targets' must be a sequence"); }
+
 		for (const YAML::Node target_node : targets) {
 			if (!target_node.IsMap()) { return fail("Each target must be a map"); }
 
@@ -65,7 +78,6 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 			if (!dirs) { dirs = target_node["dirs"]; }
 			if (!dirs || !dirs.IsSequence()) { return fail("Target 'dir' must be a sequence"); }
 			target.dirs = dirs.as<std::vector<std::string>>();
-			config.targets.emplace_back(std::move(target));
 
 			const YAML::Node kind_node = target_node["kind"];
 			if (!kind_node) { return fail("Target requires field 'kind'"); }
@@ -75,6 +87,8 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 			else if (kind == "static") { target.kind = Config::Target::Kind::static_library; }
 			else if (kind == "dynamic") { target.kind = Config::Target::Kind::dynamic_library; }
 			else { return fail(std::format("Unknown target type '{}'; expected executable, static, or dynamic", kind)); }
+
+			config.targets.emplace_back(std::move(target));
 		}
 
 		// const YAML::Node providers = root["providers"];
@@ -116,17 +130,9 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 		return fail(exception.what());
 	}
 }
-CompilationManager::CompilationManager(std::string_view config_path) {
-	{
-		auto config_result = load_config(config_path);
-		if (!config_result) { throw std::runtime_error(config_result.error().message); }
-		config = std::move(config_result.value());
-	}
-
-	const auto project_directory = std::filesystem::absolute(std::filesystem::path(config_path)).parent_path();
-
+ProjectManager::ProjectManager(const Config& config) : config(config) {
 	for (const auto& [configuration, settings] : config.configurations) {
-		const auto configuration_directory = project_directory / config.build_directory / configuration;
+		const auto configuration_directory = std::filesystem::path(config.project_directory) / config.build_directory / configuration;
 		
 		for (const auto* directory : { "bin", "obj", "lib", "dep" }) {
 			std::filesystem::create_directories(configuration_directory / directory);
@@ -134,33 +140,79 @@ CompilationManager::CompilationManager(std::string_view config_path) {
 	}
 }
 
-diagnostic CompilationManager::run() {
-	std::vector<CompilationJob> jobs;
-	jobs.reserve(config.targets.size());
+std::shared_future<LexedSources> ProjectManager::start_discovery() const {
+	return std::async(std::launch::async, [this] {
+		auto entries = std::vector<std::string_view>();
+		entries.reserve(config.targets.size());
+		std::ranges::transform(config.targets, std::back_inserter(entries), &Config::Target::entry);
 
-	for (const auto& target : config.targets) {
-		jobs.emplace_back(target);
+		return discover_sources(config.project_directory, entries);
+	}).share();
+}
+
+void ProjectManager::print_target(std::string_view name, const LexedSources& sources) const {
+	const auto target = std::ranges::find(config.targets, name, &Config::Target::name);
+	if (target == config.targets.end()) {
+		std::println("Unknown target: {}", name);
+		return;
 	}
 
-	std::jthread cli([&](std::stop_token stop) {
-		std::string input;
-		while (std::getline(std::cin, input)) {
-			auto line = std::istringstream(input);
-			std::string first;
+	const auto path = std::filesystem::weakly_canonical(std::filesystem::path(config.project_directory) / target->entry).string();
+	const auto source = sources.source_ids.find(path);
+	if (source == sources.source_ids.end()) {
+		std::println("No source registered for target '{}'", name);
+		return;
+	}
 
-			if (input == "exit" || stop.stop_requested()) { break; }
-			if (input == "run") {
+	const auto file = std::ranges::find_if(sources.sources, [&](const LexedSource& lexed) {
+		return lexed.id.value() == source->second.value();
+	});
+	if (file != sources.sources.end()) { print_tokens(path, file->tokens); }
+}
 
-			}
-		}
+void ProjectManager::run_target(std::string_view target) {
+	const auto discovery = start_discovery();
+	print_target(target, discovery.get());
+}
+
+void ProjectManager::run_until_exit() {
+	const auto discovery = start_discovery();
+
+	run_console(std::cin, [&](std::string_view command) { return handle_command(command, discovery); });
+
+	discovery.get();
+}
+
+bool ProjectManager::handle_command(std::string_view command, const std::shared_future<LexedSources>& discovery) const {
+	auto input = std::istringstream(std::string(command));
+	auto name = std::string();
+	input >> name;
+
+	auto commands = std::unordered_map<std::string_view, std::function<bool()>>();
+	commands.emplace("exit", [] { return false; });
+
+	commands.emplace("run", [&] {
+		auto target = std::string();
+		if (input >> target) { print_target(target, discovery.get()); }
+		else { std::println("Usage: run <target>"); }
+
+		return true;
 	});
 
-	cli.join();
+	commands.emplace("list", [&] {
+		usize i = 0;
+		for (const auto& target : config.targets) {
+			std::println("{}: {}", i++, target.name);
+		}
 
-	for (auto& job : jobs) {
-		job.cancel();
-		job.wait();
+		return true;
+	});
+
+	const auto found = commands.find(name);
+	if (found == commands.end()) {
+		std::println("Invalid command: '{}'", name);
+		return true;
 	}
 
-	return diagnostic();
+	return found->second();
 }
