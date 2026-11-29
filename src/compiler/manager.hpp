@@ -6,15 +6,26 @@
 #include <yaml-cpp/yaml.h>
 
 #include <expected>
-#include <thread>
+#include <filesystem>
+#include <map>
+#include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 struct Config {
-	
-	std::string cinnabar;
-	std::string edition;
+	struct BuildConfiguration {
+		enum class Optimization {
+			O1,
+			O2,
+			O3,
+		};
+		std::vector<std::string> defines;
+		Optimization optimization;
+		bool debug_info;
+	};
+
 	struct Target {
 		enum class Kind {
 			executable,
@@ -22,11 +33,15 @@ struct Config {
 			dynamic_library
 		};
 		std::string name;
-		// entry is resolved from the location of cinnabar.yaml, which is project root
 		std::string entry;
 		std::vector<std::string> dirs;
 		Kind kind;
 	};
+	
+	std::string cinnabar;
+	std::string edition;
+	std::filesystem::path build_directory = ".build";
+	std::map<std::string, BuildConfiguration> configurations;
 	std::vector<Target> targets;
 };
 

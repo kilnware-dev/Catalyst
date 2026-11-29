@@ -19,6 +19,38 @@ std::expected<Config, diagnostic::error> load_config(std::string_view config_pat
 		Config config;
 		config.cinnabar = root["cinnabar"].as<std::string>();
 		config.edition = root["edition"].as<std::string>();
+		{
+			const YAML::Node build = root["build"];
+			if (!build.IsMap()) { return fail("'build' must be a map"); }
+			if (build["directory"]) { config.build_directory = build["directory"].as<std::string>(); }
+			{
+				const YAML::Node configurations = build["configurations"];
+				if (!configurations.IsMap() || configurations.size() == 0) { return fail("'build.configurations' must be a non-empty map"); }
+				for (const auto& item : configurations) {
+					const auto name = item.first.as<std::string>();
+					const YAML::Node settings = item.second;
+					if (!settings.IsMap()) { return fail("Each build configuration must be a map"); }
+					const auto optimization = settings["optimization"].as<std::string>();
+					Config::BuildConfiguration::Optimization level;
+					if (optimization == "O1") { level = Config::BuildConfiguration::Optimization::O1; }
+					else if (optimization == "O2") { level = Config::BuildConfiguration::Optimization::O2; }
+					else if (optimization == "O3") { level = Config::BuildConfiguration::Optimization::O3; }
+					else { return fail("Optimization must be 'O1', 'O2', or 'O3'"); }
+					config.configurations.insert_or_assign(name, Config::BuildConfiguration{
+						.defines = settings["defines"] ? settings["defines"].as<std::vector<std::string>>() : std::vector<std::string>{},
+						.optimization = level,
+						.debug_info = settings["debug-info"].as<bool>()
+					});
+				}
+			}
+		}
+		if (config.build_directory.empty()) { config.build_directory = ".build"; }
+		for (const auto& [configuration, settings] : config.configurations) {
+			const std::filesystem::path name(configuration);
+			if (configuration.empty() || name == "." || name == ".." || name != name.filename()) {
+				return fail("Configuration names must be single directory names");
+			}
+		}
 
 		const YAML::Node targets = root["targets"];
 		if (!targets || !targets.IsSequence()) { return fail("'targets' must be a sequence"); }
@@ -89,6 +121,16 @@ CompilationManager::CompilationManager(std::string_view config_path) {
 		auto config_result = load_config(config_path);
 		if (!config_result) { throw std::runtime_error(config_result.error().message); }
 		config = std::move(config_result.value());
+	}
+
+	const auto project_directory = std::filesystem::absolute(std::filesystem::path(config_path)).parent_path();
+
+	for (const auto& [configuration, settings] : config.configurations) {
+		const auto configuration_directory = project_directory / config.build_directory / configuration;
+		
+		for (const auto* directory : { "bin", "obj", "lib", "dep" }) {
+			std::filesystem::create_directories(configuration_directory / directory);
+		}
 	}
 }
 

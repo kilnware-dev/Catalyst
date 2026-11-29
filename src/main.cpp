@@ -24,25 +24,14 @@ i32 main(i32 argc, char* argv[]) {
 	CLI11_PARSE(app, argc, argv);
 
 	try {
-		auto manager = CompilationManager(config_path);
-		
-		std::jthread cli([&] {
-				std::string input;
-				while (std::getline(std::cin, input)) {
-					bool exit = input == "exit";
-					// manager.submit(std::move(input));
-					if (exit) { return; }
-				}
-				// manager.submit("exit"); // stop the manager on end-of-input
-			});
-	
+		auto manager = CompilationManager(config_path)
 		auto diagnostics = manager.run();
 		for (const auto& error : diagnostics.errors) {
 			std::println("Error: {}", error.message);
 		}
 	
 	} catch (const std::exception& exc) {
-		std::println("Manager failed to start:", exc.what());
+		std::println("Manager failed to start: {}", exc.what());
 		return 1;
 	}
 

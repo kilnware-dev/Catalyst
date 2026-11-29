@@ -6,6 +6,8 @@
 
 CompilationJob::CompilationJob(const Config::Target& target) : target(target) {
 	thread = std::jthread([this](std::stop_token stop) { compile(stop); });
-}	ompiling {}", this->target.name);
-	std::println("{} ready!", this->target.name);
+}
+
+void CompilationJob::compile(std::stop_token) {
+	std::println("Compilation of '{}' is not implemented", target.name);
 }
