@@ -43,15 +43,16 @@ endif()
 
 target_sources(${PROJECT_NAME} PRIVATE 
 	"src/main.cpp"
-	"src/frontend/arena.cpp"
-	"src/frontend/error.cpp"
-	"src/frontend/lexer.cpp" 
-	
-	"src/frontend/string_interner.cpp"
-	"src/frontend/token.cpp"
+	"src/frontend/symbols/arena.cpp"
+	"src/frontend/parser/parse_error.cpp"
+	"src/frontend/lexer/lex.cpp"
+	"src/frontend/symbols/string_interner.cpp"
+	"src/frontend/lexer/token.cpp"
 	"src/server/interface.cpp"
 	"src/compiler/discovery.cpp"
- "src/compiler/manager.cpp")
+	"src/compiler/diagnostic.cpp"
+	"src/compiler/config.cpp"
+	"src/compiler/project.cpp")
 
 target_include_directories(${PROJECT_NAME} PUBLIC "src")
 target_link_libraries(${PROJECT_NAME} PRIVATE CLI11::CLI11 ${llvm_libs} yaml-cpp::yaml-cpp asio::asio)

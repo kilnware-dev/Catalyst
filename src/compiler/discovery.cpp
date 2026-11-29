@@ -1,6 +1,8 @@
 #include "discovery.hpp"
+#include "frontend/lexer/lex.hpp"
 
 #include <condition_variable>
+#include <cctype>
 #include <exception>
 #include <filesystem>
 #include <format>
@@ -100,7 +102,15 @@ void print_tokens(std::string_view path, const frontend::TokenBuffer& tokens) {
 
 	for (const auto& token : tokens.tokens) {
 		const auto type = token.type();
-		if (type == frontend::Token::Type::identifier || type == frontend::Token::Type::literal_number || type == frontend::Token::Type::literal_string) {
+		if (type == frontend::Token::Type::illegal) {
+			const auto text = tokens.strings.lookup(token.symbol());
+
+			if (text.size() == 1 && !std::isprint(static_cast<uchar>(text.front()))) {
+				std::println("  {} at {}: 0x{:02X}", type, token.position(), static_cast<uchar>(text.front()));
+			} else {
+				std::println("  {} at {}: {}", type, token.position(), text);
+			}
+		} else if (type == frontend::Token::Type::identifier || type == frontend::Token::Type::literal_number || type == frontend::Token::Type::literal_string) {
 			std::println("  {} at {}: {}", type, token.position(), tokens.strings.lookup(token.symbol()));
 		} else {
 			std::println("  {} at {}", type, token.position());

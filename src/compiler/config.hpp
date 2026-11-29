@@ -1,19 +1,9 @@
 #pragma once
 
-#include "core/diagnostic.hpp"
-#include "core/types.hpp"
-#include "discovery.hpp"
-
-#include <yaml-cpp/yaml.h>
-
-#include <expected>
 #include <filesystem>
-#include <future>
 #include <map>
 #include <string>
 #include <string_view>
-#include <system_error>
-#include <thread>
 #include <vector>
 
 struct Config {
@@ -39,7 +29,7 @@ struct Config {
 		std::vector<std::string> dirs;
 		Kind kind;
 	};
-	
+
 	std::string cinnabar;
 	std::string edition;
 	std::string project_directory;
@@ -48,19 +38,4 @@ struct Config {
 	std::vector<Target> targets;
 };
 
-std::expected<Config, diagnostic::error> load_config(std::string_view config_path);
-
-
-
-struct ProjectManager {
-	explicit ProjectManager(const Config& config);
-
-
-	void run_until_exit();
-	void run_target(std::string_view target);
-	std::shared_future<LexedSources> start_discovery() const;
-	void print_target(std::string_view target, const LexedSources& sources) const;
-	bool handle_command(std::string_view command, const std::shared_future<LexedSources>& discovery) const;
-
-	const Config& config;
-};
+Config load_config(std::string_view config_path);

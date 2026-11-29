@@ -1,11 +1,13 @@
 #pragma once
 
 #include "core/types.hpp"
-#include "identifier.hpp"
+#include "frontend/identifier.hpp"
+#include "frontend/symbols/string_interner.hpp"
 
 #include <format>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 
 
@@ -97,8 +99,12 @@ namespace frontend {
 		Type _type = Type::none;
 		Symbol _symbol;
 	};
-
-
+	struct TokenBuffer {
+		std::vector<Token> tokens;
+		StringInterner strings;
+		std::vector<usize> landmarks;
+		std::vector<usize> newlines;
+	};
 } // namespace frontend
 
 template<>

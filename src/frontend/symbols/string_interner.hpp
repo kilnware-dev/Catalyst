@@ -2,7 +2,7 @@
 
 #include "arena.hpp"
 #include "core/types.hpp"
-#include "identifier.hpp"
+#include "frontend/identifier.hpp"
 
 #include <string>
 #include <string_view>

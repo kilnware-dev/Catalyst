@@ -1,15 +1,12 @@
 #pragma once
 
-#include "frontend/lexer.hpp"
+#include "frontend/lexer/token.hpp"
+#include "frontend/source.hpp"
 
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-struct Source {
-	using ID = frontend::identifier<Source, usize>;
-};
 
 struct LexedSource {
 	Source::ID id;

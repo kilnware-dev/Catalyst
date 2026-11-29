@@ -1,19 +1,10 @@
 #pragma once
 
-#include "string_interner.hpp"
 #include "token.hpp"
-#include "core/types.hpp"
 
 #include <string_view>
-#include <vector>
 
 namespace frontend {
-	struct TokenBuffer {
-		std::vector<Token> tokens;
-		StringInterner strings;
-		std::vector<usize> landmarks;
-	};
-
 	struct Lexer {
 		std::string_view source;
 		TokenBuffer& result;

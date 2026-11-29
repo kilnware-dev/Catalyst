@@ -1,8 +1,7 @@
 
 #include "core/types.hpp"
 #include "server/interface.hpp"
-#include "core/diagnostic.hpp"
-#include "compiler/manager.hpp"
+#include "compiler/project.hpp"
 
 #include <CLI/CLI.hpp>
 
@@ -26,19 +25,14 @@ i32 main(i32 argc, char* argv[]) {
 
 	CLI11_PARSE(app, argc, argv);
 
-	auto config = load_config(config_path);
-	if (!config) {
-		std::println("Error: {}", config.error().message);
-		return 1;
-	}
-
 	try {
-		auto manager = ProjectManager(*config);
-		if (*run) { manager.run_target(target); }
-		else { manager.run_until_exit(); }
+		auto config = load_config(config_path);
+
+		if (*run) { project::run_target(config, target); }
+		else { project::run_until_exit(config); }
 	
 	} catch (const std::exception& exc) {
-		std::println("Manager failed: {}", exc.what());
+		std::println("Catalyst failed: {}", exc.what());
 		return 1;
 	}
 

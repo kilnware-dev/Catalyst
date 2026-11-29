@@ -1,4 +1,4 @@
-#include "lexer.hpp"
+#include "lex.hpp"
 
 #include <cctype>
 
@@ -11,6 +11,8 @@ namespace frontend {
 
 	uchar Lexer::advance() {
 		const auto next = peek();
+
+		if (next == '\n') { result.newlines.push_back(position); }
 
 		if (position < source.size()) { ++position; }
 
@@ -89,7 +91,9 @@ namespace frontend {
 
 		const auto start = position;
 		advance();
-		return Token::illegal(start, Token::Symbol());
+
+		const auto symbol = result.strings.emplace(source.substr(start, position - start));
+		return Token::illegal(start, symbol);
 	}
 
 	void Lexer::lex() {
