@@ -10,12 +10,12 @@
 
 namespace diagnostic {
 	struct error {
-		Source::ID source;
-		usize position;
+		Source::Position position;
 		std::string message;
 
-		error(const frontend::unexpected_token_error& detail, const frontend::TokenBuffer& tokens);
+		error(const frontend::parse_error& detail);
 	};
 
+	std::string describe(const error& problem, std::string_view path, std::span<const usize> newlines);
 	void report(const error& problem, std::string_view path, std::span<const usize> newlines);
 }

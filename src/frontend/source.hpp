@@ -5,4 +5,9 @@
 
 struct Source {
 	using ID = frontend::identifier<Source, usize>;
+
+	struct Position {
+		ID source;
+		usize offset;
+	};
 };

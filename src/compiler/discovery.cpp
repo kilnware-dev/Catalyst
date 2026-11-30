@@ -124,7 +124,8 @@ LexedSources discover_sources(std::string_view project_directory, std::span<cons
 	const auto directory = std::filesystem::path(project_directory);
 
 	for (const auto& entry : entries) {
-		register_source(sources, (directory / std::filesystem::path(entry)).string());
+		const auto path = directory / std::filesystem::path(entry);
+		if (std::filesystem::exists(path)) { register_source(sources, path.string()); }
 	}
 
 	auto next_source = usize(0);
@@ -142,6 +143,7 @@ LexedSources discover_sources(std::string_view project_directory, std::span<cons
 
 		for (const auto& path : find_imports(sources, file.source, file.tokens)) {
 			if (std::filesystem::path(path).extension() != ".cb") { continue; }
+			if (!std::filesystem::exists(path)) { continue; }
 			register_source(sources, path);
 		}
 

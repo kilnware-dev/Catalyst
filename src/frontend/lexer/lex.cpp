@@ -61,6 +61,22 @@ namespace frontend {
 		return Token::number_literal(start, result.strings.emplace(source.substr(start, position - start)));
 	}
 
+	Token Lexer::lex_string() {
+		const auto start = position;
+		advance();
+		const auto content = position;
+
+		while (position < source.size() && peek() != '"' && peek() != '\n') { advance(); }
+
+		if (position == source.size() || peek() != '"') {
+			return Token::illegal(start, result.strings.emplace(source.substr(start, position - start)));
+		}
+
+		const auto symbol = result.strings.emplace(source.substr(content, position - content));
+		advance();
+		return Token::string_literal(start, symbol);
+	}
+
 	Token Lexer::lex_operator() {
 		const auto start = position;
 
@@ -83,6 +99,8 @@ namespace frontend {
 		if (position == source.size()) { return Token::end_of_file(position); }
 
 		const auto next = peek();
+		if (next == '"') { return lex_string(); }
+
 		if (can_lex_identifier(next)) { return lex_identifier(); }
 
 		if (can_lex_number(next)) { return lex_number(); }
@@ -104,6 +122,8 @@ namespace frontend {
 			switch (type) {
 			case Token::Type::illegal:
 			case Token::Type::punc_hash:
+			case Token::Type::punc_lbrace:
+			case Token::Type::punc_rbrace:
 			case Token::Type::keyw_import:
 			case Token::Type::keyw_fn:
 			case Token::Type::keyw_var:

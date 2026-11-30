@@ -14,14 +14,10 @@ build:
       defines: [RELEASE]
 
 targets:
-  - name: main
-    kind: executable
-    entry: src/main.cb
-    dir: ["src"]
   - name: test
     kind: executable
     entry: example/main.cb
-    dir: ["src"]
+    dir: ["example"]
 # #import "other.cb"
 # #import <Project::Target>
 

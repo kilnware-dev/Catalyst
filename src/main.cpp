@@ -1,35 +1,18 @@
 
 #include "core/types.hpp"
-#include "server/interface.hpp"
 #include "compiler/project.hpp"
 
-#include <CLI/CLI.hpp>
-
-#include <iostream>
-#include <string_view> 
-#include <vector>
 #include <print>
-#include <string>
-#include <thread>
-#include <atomic>
 
-i32 main(i32 argc, char* argv[]) {
-	CLI::App app{ "Official cinnabar compiler.", "Catalyst" };
-	std::string config_path = "cinnabar.yaml";
-	app.add_option("config", config_path, "Path to cinnabar.yaml")
-		->check(CLI::ExistingFile);
-
-	auto target = std::string();
-	auto* run = app.add_subcommand("run", "Print a target's lexed entry file");
-	run->add_option("target", target, "Target name")->required();
-
-	CLI11_PARSE(app, argc, argv);
+i32 main(i32 argc, char*[]) {
+	if (argc != 1) {
+		std::println(stderr, "Catalyst does not accept command-line arguments. Start Catalyst and enter commands in its console.");
+		return 1;
+	}
 
 	try {
-		auto config = load_config(config_path);
-
-		if (*run) { project::run_target(config, target); }
-		else { project::run_until_exit(config); }
+		auto config = load_config("cinnabar.yaml");
+		project::run_until_exit(config);
 	
 	} catch (const std::exception& exc) {
 		std::println("Catalyst failed: {}", exc.what());

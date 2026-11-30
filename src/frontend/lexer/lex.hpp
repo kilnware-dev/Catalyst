@@ -18,6 +18,7 @@ namespace frontend {
 		static bool can_lex_operator(uchar next);
 		Token lex_identifier();
 		Token lex_number();
+		Token lex_string();
 		Token lex_operator();
 		Token lex_next();
 		void lex();

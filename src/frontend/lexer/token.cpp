@@ -93,6 +93,14 @@ namespace frontend {
 		return token;
 	}
 
+	Token Token::string_literal(u64 position, Symbol symbol) {
+		Token token;
+		token._position = position;
+		token._type = Type::literal_string;
+		token._symbol = symbol;
+		return token;
+	}
+
 	Token Token::punctuator(u64 position, Type type) {
 		Token token;
 		token._position = position;
