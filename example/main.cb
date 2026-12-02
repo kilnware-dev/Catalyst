@@ -1,4 +1,6 @@
-#import "other.cb"
-fn main() -> i32 {
+
+
+fn main(i32 argc, char* argv[]) {
+	
 	return 0;
 }

@@ -2,7 +2,7 @@ BasedOnStyle: LLVM
 UseTab: Always
 TabWidth: 4
 IndentWidth: 4
-ColumnLimit: 0
+ColumnLimit: 120
 
 Language: Cpp
 DerivePointerAlignment: false
@@ -16,10 +16,11 @@ AlignTrailingComments:
 NamespaceIndentation: All
 Cpp11BracedListStyle: false
 AlignAfterOpenBracket: BlockIndent
-AllowShortBlocksOnASingleLine: Always
-AllowShortCaseLabelsOnASingleLine: true
-AllowShortFunctionsOnASingleLine: All
-AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortBlocksOnASingleLine: Never
+AllowShortEnumsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
 SpaceBeforeParens: ControlStatements
 SpaceAfterTemplateKeyword: false
 PackConstructorInitializers: CurrentLine

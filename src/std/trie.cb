@@ -1,0 +1,18 @@
+
+
+namespace std {
+	template<typename T>
+	class trie {
+		class Edge {
+			
+		}
+		class Node {
+			
+		}
+		fn push(var this, string_view text);
+		fn pop(var this, string_view text);
+		// Walk it with an iterator
+		fn walk(this, iterator it = iterator());
+
+	}
+}

@@ -1,0 +1,49 @@
+
+
+
+
+
+namespace frontend {
+
+	class Lexer {
+		std::string_view source;
+		usize position;
+
+        fn lex_next(this) -> bool;
+
+        fn is_eof(this, usize lookahead) -> bool;
+        fn peak(this, usize lookahead = 1) -> char;
+        fn advance(var this, usize amount = 1) -> char;
+        
+	}
+
+    fn Lexer::is_eof(this, usize lookahead) {
+        return source.size() - position <= lookahead;
+    }
+
+
+    fn Lexer::peak(this, usize lookahead) -> char {
+        if (is_eof(lookahead)) {
+            std::panic("EOF reached");
+        }
+    }
+
+    fn Lexer::lex_next(var this, TokenBuffer buffer) -> Token {
+        char next = this.peak();
+        // if alpha or _ -> identifier
+        if ()
+        // if digit or . -> 
+        
+    }
+
+
+	fn lex_source(std::string_view source) -> TokenBuffer {
+        var lexer := Lexer(source);
+        var result := TokenBuffer();
+
+        while (lexer.lex_next(@result)) {}
+
+        return result;
+	}
+
+}

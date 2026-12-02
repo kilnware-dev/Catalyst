@@ -1,0 +1,7 @@
+fn answer(i32 value) -> i32 {
+	return value + 2;
+}
+
+fn main() -> i32 {
+	return answer(40);
+}
