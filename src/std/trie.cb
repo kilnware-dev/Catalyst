@@ -1,18 +1,60 @@
 
 
 namespace std {
-	template<typename T>
-	class trie {
-		class Edge {
-			
+	class trie<typename Key, typename Value> {
+	  public:
+	  	using node_slot = slot_pool<node>::slot; 
+	  	using edge_slot = slot_pool<edge>::edge; 
+		class cursor {
+		  public:
+		  	cursor(node_slot node) : $node @ this.node {} 
+		    fn index() -> usize { return this.node.index(); }
+		  private:
+			node_slot node;
 		}
-		class Node {
-			
-		}
-		fn push(var this, string_view text);
-		fn pop(var this, string_view text);
-		// Walk it with an iterator
-		fn walk(this, iterator it = iterator());
 
+		class edge {
+			Key key;
+			node_slot target;
+			edge_slot next;
+		}
+		
+		class node {
+			edge_slot first_edge;
+        	optional<Value> value;
+		}
+		
+		// root index is always 1 so it can be static 
+		fn root() -> cursor {
+			return cursor(node_slot(1));
+		}
+
+		trie(var this) {
+			nodes.push(node());
+		}
+		
+		fn advance(this, var cursor& current, Key& key) -> bool {
+			edge_slot current_edge := nodes[current.slot()].first_edge;
+
+			while (!current_edge.empty()) {
+				edge& e := edges[current_edge];
+
+				if (e.key == key) {
+					current = cursor(e.target);
+					return true;
+				}
+
+				current_edge = e.next;
+			}
+
+			return false;
+		}
+		
+		fn push(var this, Key[] text);
+		fn pop(var this, Key[] text);
+
+	  private:
+        slot_pool<node> nodes;
+        slot_pool<edge> edges;
 	}
 }

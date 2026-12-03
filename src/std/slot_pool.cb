@@ -1,0 +1,29 @@
+
+
+namespace std {
+
+    class slot_pool<typename Value> {
+      public:
+        class slot {
+            fn slot(var this);
+
+            fn ~slot(this);
+
+            fn index() -> usize { return this.index; }
+          private:
+            usize index;
+        }
+
+        fn slot_pool(this);
+        fn ~slot_pool(this);
+
+        fn emplace(var this)
+        fn insert(var this, Value$ value) -> slot;
+        fn erase(var this, usize slot);
+      private:
+        vector<usize> slot_to_index_lookup;
+        vector<usize> index_to_slot_lookup;
+        vector<usize> free_slots;
+        vector<Value> contents;
+    }
+}

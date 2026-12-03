@@ -1,0 +1,8 @@
+
+namespace std {
+    extern fn "C" abort() -> [[noreturn]];
+    fn panic(string_view message) -> [[noreturn]] {
+        std::io::println("{}", message);
+        abort();
+    }
+}

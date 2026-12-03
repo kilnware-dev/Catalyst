@@ -4,20 +4,28 @@
 
 
 namespace frontend {
+    std::trie<char, Token::Kind> punctuator_lookup := []
+std::unordered_map<char[], Token::Kind> keyword_lookup = std::unordered_map<char[], Token::Kind>([
+    std::pair<char[], Token::Kind>("return", Token::Kind::kw_return)
+]);
 
 	class Lexer {
 		std::string_view source;
 		usize position;
 
-        fn lex_next(this) -> bool;
+        fn lex_next(this) -> Token;
 
         fn is_eof(this, usize lookahead) -> bool;
         fn peak(this, usize lookahead = 1) -> char;
         fn advance(var this, usize amount = 1) -> char;
-        
+      private:
+        fn skip_whitespaces();   
+
+        fn lex_identifier(this) -> Token;
+
 	}
 
-    fn Lexer::is_eof(this, usize lookahead) {
+    fn Lexer::is_eof(this, usize lookahead) -> bool {
         return source.size() - position <= lookahead;
     }
 
@@ -29,11 +37,20 @@ namespace frontend {
     }
 
     fn Lexer::lex_next(var this, TokenBuffer buffer) -> Token {
+        this.skip_whitespaces();
         char next = this.peak();
         // if alpha or _ -> identifier
-        if ()
+        if (std::isalpha(next) || char == '_') {
+            return lex_identifier();
+        }
         // if digit or . -> 
-        
+        else if (std::isdigit(next) || char == '.') {
+            return lex_number();
+        }
+        else if () (
+            return lex_punctuator();
+        )
+        return lex_illegal_char();
     }
 
 
