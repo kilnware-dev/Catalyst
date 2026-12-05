@@ -1,25 +1,22 @@
 
 
-namespace std {
-    template<typename Value>
-    union class optional {
-        void empty;
-        Value value;
+union class std::optional<typename Value> {
+    void none;
+    Value value;
 
-        fn has_value(this) -> bool {
-            match (this) {
-                case empty: return false;
-                case value: return true; 
-            }
+    fn has_value(this) -> bool {
+        *this ?? {
+            case empty: return false;
+            case value: return true; 
         }
-        fn value(auto this) -> auto T& {
-            if (!has_value()) { 
-                panic("optional has no value");
-            }
-            return @value;
+    }
+    fn value(auto this) -> auto T& | no_value_err no_value {
+        if (!has_value()) { 
+            return .no_value();
         }
-        fn reset(var this) {
-            this = value;
-        }
+        return @value;
+    }
+    fn reset(mut this) {
+        this = .none();
     }
 }

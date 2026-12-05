@@ -1,0 +1,40 @@
+
+
+// has sentinel 0 for no error
+enum class std::errc : i32 {
+	// var is implicitly errc because its inside the enum.
+	case none = 0; 
+}
+
+// has sentinel 0 for no error
+class std::error_code {
+	// some kind of pointer into the kind
+	errc code;
+}
+// if this exists there has been an error, no sentinel like empty mesage
+class std::err {
+	string message;
+}
+
+class std::overflow_err : std::err {
+	op std::err(this) -> std::err {
+		return std::err("overflow amount : {}", this.real.to_string(8))
+	}
+
+	bigreal real;
+}
+
+class std::byte_allocation_err : std::err {
+	op std::err(this) -> std::err {
+		return std::err("bytes allocated : {}", this.allocation_size.to_string())
+	}
+	usize allocation_size;
+}
+
+class std::type_allocation_err : std::err {
+	op std::err(this) -> std::err {
+		return std::err("tried allocation {} of type {}", this.amount.to_string(), this.id.to_string());
+	}
+	usize amount;
+	typeid id;
+}

@@ -4,11 +4,6 @@
 
 
 namespace frontend {
-    std::trie<char, Token::Kind> punctuator_lookup := []
-std::unordered_map<char[], Token::Kind> keyword_lookup = std::unordered_map<char[], Token::Kind>([
-    std::pair<char[], Token::Kind>("return", Token::Kind::kw_return)
-]);
-
 	class Lexer {
 		std::string_view source;
 		usize position;
@@ -22,45 +17,5 @@ std::unordered_map<char[], Token::Kind> keyword_lookup = std::unordered_map<char
         fn skip_whitespaces();   
 
         fn lex_identifier(this) -> Token;
-
 	}
-
-    fn Lexer::is_eof(this, usize lookahead) -> bool {
-        return source.size() - position <= lookahead;
-    }
-
-
-    fn Lexer::peak(this, usize lookahead) -> char {
-        if (is_eof(lookahead)) {
-            std::panic("EOF reached");
-        }
-    }
-
-    fn Lexer::lex_next(var this, TokenBuffer buffer) -> Token {
-        this.skip_whitespaces();
-        char next = this.peak();
-        // if alpha or _ -> identifier
-        if (std::isalpha(next) || char == '_') {
-            return lex_identifier();
-        }
-        // if digit or . -> 
-        else if (std::isdigit(next) || char == '.') {
-            return lex_number();
-        }
-        else if () (
-            return lex_punctuator();
-        )
-        return lex_illegal_char();
-    }
-
-
-	fn lex_source(std::string_view source) -> TokenBuffer {
-        var lexer := Lexer(source);
-        var result := TokenBuffer();
-
-        while (lexer.lex_next(@result)) {}
-
-        return result;
-	}
-
 }

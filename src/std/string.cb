@@ -6,79 +6,81 @@ namespace std {
     using wwstring = detail::basic_string<wwchar>;
 }
 
-namespace std {
-    namespace detail {
-        class basic_string<typename Value> {
-          public:
-            fn basic_string(var this);
-            fn basic_string(var this, basic_string& other);
-            fn basic_string(var this, basic_string$ other) : implicit;
-            fn basic_string(var this, Value[] view);
-            fn ~basic_string(this);
+namespace std::detail {
+    class basic_string<typename Value> {
+      public:
+        fn basic_string(mut this);
+        fn basic_string(mut this, basic_string& other) -> void none | (std::err_alloc alloc) err;
+        
+        fn basic_string(mut this, basic_string$ other) implicit;
+        fn basic_string(mut this, Value[] view) -> void none | (std::err_alloc alloc) err;
+        fn ~basic_string(this);
 
-            fn operator[](auto this, usize index) -> auto Value&;
+        op [](auto this, usize index) -> auto Value&;
 
-            fn capacity(this) -> usize;
-            fn data(auto this) -> auto Value*;
-            fn empty(this) -> bool;
-            fn size(this) -> usize;
+        fn capacity(this) -> usize;
+        fn data(auto this) -> auto Value*;
+        fn empty(this) -> bool;
+        fn size(this) -> usize;
 
-            fn push_back(var this, Value$ value);
-            fn emplace_back(var this) -> var Value&;
+        fn push_back(mut this, Value$ value) -> void none | (std::err_alloc alloc | std::err_overflow overflow) err;
+        fn emplace_back(mut this) -> mut Value& -> void none | (std::err_alloc alloc | std::err_overflow overflow) err;
 
-            fn clear(var this);
-            fn reserve(var this, usize size);
-            fn pop_back(var this) -> Value;
+        fn clear(mut this);
+        fn reserve(mut this, usize capacity) -> void none | (std::err_alloc alloc | std::err_overflow overflow) err {
+            if (capacity <= this.capacity) { return; }
 
-            fn front(auto this) -> auto Value&;
-            fn back(auto this) -> auto Value&;
-            fn slice(this) -> Value[];
+            // (capacity + 1) * sizeof(Value) <= usize::max
+            if (capacity > usize::max / sizeof(Value) - 1) { return .overflow("usize overflowed!"); }
+            
+            usize to_alloc = sizeof(Value) * (capacity + 1);
+            Value* new_ptr = malloc(to_alloc);
+            if (!new_ptr) { return .allocation(to_alloc); }
 
-          private:
-            static usize SSO_SIZE = 24;
+            Value* old_ptr = this.data();
 
-            union Storage {
-                Value[SSO_SIZE] inl;
-                Value* ptr;
+            for (usize i = 0; i < this.size + 1; ++i) {
+                new Value($old_ptr[i]) @ new_ptr + i;
             }
 
-            Storage storage;
-            usize size;
-            usize capacity;
+            if (this.capacity == SSO_CAPACITY) {
+                new Value*($new_ptr) @ &this.storage.ptr;
+            }
+            else {
+                free($old_ptr);
+                new Value*($new_ptr) @ &this.storage.ptr;
+            }
+
+            this.capacity = capacity;
+        }
+        fn pop_back(mut this) -> Value;
+
+        fn front(auto this) -> auto Value&;
+        fn back(auto this) -> auto Value&;
+        fn slice(this) -> Value[];
+
+      private:
+        static const usize SSO_SIZE := 24;
+        static const usize SSO_CAPACITY := SSO_SIZE - 1;
+
+        union Storage {
+            Value[SSO_SIZE] inl;
+            Value* ptr;
         }
 
-        fn basic_string<typename Value>::capacity(this) -> usize { return this.capacity; }
-        fn basic_string<typename Value>::data(auto this) -> auto Value* {
-            if (this.capacity == SSO_SIZE) { return storage.inl; }
-            else { return storage.ptr; }
-        }
-        fn basic_string<typename Value>::empty(this) -> bool { return this.size == 0; }
-        fn basic_string<typename Value>::size(this) -> usize { return this.size; }
-
-fn basic_string<typename Value>::reserve(var this, usize capacity) {
-    if (capacity <= this.capacity) { return; }
-
-    if (capacity > usize::max / sizeof(Value) - 1) { panic("allocation capacity overflow"); }
-
-    Value* new_ptr := Value*(aligned_alloc(alignof(Value), (capacity + 1) * sizeof(Value)));
-    if (new_ptr == nullptr) { panic("allocation failure in string"); }
-
-    Value* old_ptr := data();
-
-    for (usize i = 0; i < this.size + 1; ++i) {
-        discard Value($old_ptr[i]) @ (new_ptr + i);
-    } 
-
-    if (this.capacity == SSO_SIZE) {
-        // construct a new pointer, stuff is already moved out
-        discard $new_ptr @ &this.storage.ptr;
+        Storage storage;
+        usize size;
+        usize capacity;
     }
-    else {
-        free($old_ptr);
-        this.storage.ptr = $new_ptr;
+
+    fn basic_string<typename Value>::capacity(this) -> usize { return this.capacity; }
+    fn basic_string<typename Value>::data(auto this) -> auto Value* {
+        return this.capacity == SSO_CAPACITY ? return &storage.inl : return storage.ptr;
     }
-    this.capacity = $capacity;
-    // ptr is already initialized
-}
-    }
+    fn basic_string<typename Value>::empty(this) -> bool { return this.size == 0; }
+    fn basic_string<typename Value>::size(this) -> usize { return this.size; }
+
+    fn basic_string<typename Value>::
+
+
 }

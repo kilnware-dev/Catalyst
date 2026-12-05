@@ -7,7 +7,7 @@ namespace std {
 	  	using edge_slot = slot_pool<edge>::edge; 
 		class cursor {
 		  public:
-		  	cursor(node_slot node) : $node @ this.node {} 
+		  	cursor(node_slot node) : $node @ &this.node {} 
 		    fn index() -> usize { return this.node.index(); }
 		  private:
 			node_slot node;

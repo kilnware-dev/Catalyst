@@ -2,15 +2,27 @@
 
 
 namespace frontend {
-	std::hash_map<std::string, Token::Kind> keyword_map(
-		{"return", Token::Kind::kw_return},
-		{"if",     Token::Kind::kw_if},
-		{"else",   Token::Kind::kw_else},
-	);
+    std::trie<char, Token::Kind> punctuator_lookup({
+        { "++", Token::Kind::punc_plusplus },
+        { "--", Token::Kind::punc_minusminus },
+        { "+",  Token::Kind::punc_plus },
+        { "-",  Token::Kind::punc_minus },
+        { "*",  Token::Kind::punc_star },
+        { "/",  Token::Kind::punc_slash },
+        { "=",  Token::Kind::punc_equal },
+        { "==", Token::Kind::punc_equalequal },
+        { "!=", Token::Kind::punc_notequal },
+        { "<",  Token::Kind::punc_less },
+        { "<=", Token::Kind::punc_lessequal },
+        { ">",  Token::Kind::punc_greater },
+        { ">=", Token::Kind::punc_greaterequal }
+    });
 
-	trie<Token::Kind> punctuator_tree(
-		{ "++", Token::Kind::punc_plusplus },
-	);
+    std::unordered_map<char[], Token::Kind> keyword_lookup({
+        { "return", Token::Kind::kw_return },
+        { "if",     Token::Kind::kw_if },
+        { "else",   Token::Kind::kw_else }
+    });
 
 
 	class Token {
@@ -22,49 +34,36 @@ namespace frontend {
 
 		Kind kind;
 		Symbol symbol;
-
-
-
 	}
 
 
 
 
 	class TokenBuffer {
+	  public:
 		using Symbol = std::string_interner<u32>::Symbol;
+		
+		fn emplace_number(mut this, std::string_view text) {
+			Symbol symbol := symbols.intern($text);
+			tokens.push_back(Token(Token::Kind::number, $symbol));
+		}
+		fn emplace_string(mut this, std::string_view text) {
+			Symbol symbol := symbols.intern($text);
+			tokens.push_back(Token(Token::Kind::string, $symbol));
+		}
+		fn emplace_identifier(mut this, std::string_view text) {
+			Symbol symbol := symbols.intern($text);
+			tokens.push_back(Token(Token::Kind::identifier, $symbol));
+		}
+		fn emplace_keyword(mut this, Token::Kind kind) {
+			tokens.push_back(Token($kind, Symbol::none));
+		}
+		fn emplace_punctuator(mut this, Token::Kind kind) {
+			tokens.push_back(Token($kind, Symbol::none));
+		}
+
 		
 		std::vector<Token> tokens;
 		std::string_interner<u32> symbols;
-		
-		fn emplace_number(var this, std::string_view text);
-		fn emplace_string(var this, std::string_view text);
-		fn emplace_identifier(var this, std::string_view text);
-		fn emplace_keyword(var this, Token::Kind kind);
-		fn emplace_punctuator(var this, Token::Kind kind);
 	}
-
-	
-	fn Token::emplace_number(var this, std::string_view text) {
-		var symbol := symbols.intern($text);
-		tokens.push_back(Token(Token::Kind::number, $symbol));
-	}
-	
-	fn Token::emplace_string(var this, std::string_view text) {
-		var symbol := symbols.intern($text);
-		tokens.push_back(Token(Token::Kind::string, $symbol));
-	}
-	
-	fn Token::emplace_identifier(var this, std::string_view text) {
-		var symbol := symbols.intern($text);
-		tokens.push_back(Token(Token::Kind::identifier, $symbol));
-	}
-	
-	fn Token::emplace_keyword(var this, Token::Kind kind) {
-		tokens.push_back(Token($kind, Symbol::none));
-	}
-
-	fn Token::emplace_punctuator(var this, Token::Kind kind) {
-		tokens.push_back(Token($kind, Symbol::none));
-	}
-
 }

@@ -1,3 +1,5 @@
+import "bignum.cb"
+import "err.cb"
 import "lib.cb"
 import "optional.cb"
 import "slot_pool.cb"
