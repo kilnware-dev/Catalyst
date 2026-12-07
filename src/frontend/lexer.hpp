@@ -1,11 +1,9 @@
 #pragma once
 
+#include "token.hpp"
+
+#include <string_view>
 
 namespace frontend {
-	class Lexer {
-
-	};
-
-
-
+    TokenBuffer lex(std::string_view source);
 }

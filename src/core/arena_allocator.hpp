@@ -1,9 +1,6 @@
 #pragma once
 
 #include "types.hpp"
-#include <cstddef>
-
-
 #include <memory>
 #include <vector>
 
@@ -12,6 +9,11 @@
 class ArenaAllocator {
   public:
     ArenaAllocator(usize blockSize = 1024 * 1024);
+
+    ArenaAllocator(const ArenaAllocator& other) = delete;
+    ArenaAllocator& operator=(const ArenaAllocator& other) = delete;
+    ArenaAllocator(ArenaAllocator&& other) noexcept = default;
+    ArenaAllocator& operator=(ArenaAllocator&& other) noexcept = default;
 
     void* malloc(usize size, usize alignment);
 
@@ -22,7 +24,12 @@ class ArenaAllocator {
     struct Block {
         std::unique_ptr<u08[]> data;
         usize capacity;
+        usize used;
     };
+
+    void* allocate_from_block(Block& block, usize size, usize alignment) noexcept;
+
     std::vector<Block> blocks;
     usize current_block;
+    usize block_size;
 };

@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 
-
+using uchar = unsigned char;
 using u08 = std::uint8_t;
 using u16 = std::uint16_t;
 using u32 = std::uint32_t;
