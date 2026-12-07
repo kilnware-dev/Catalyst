@@ -305,7 +305,6 @@ namespace backend {
         std::unique_ptr<TemporaryFile> temporary_object = std::unique_ptr<TemporaryFile>();
 
         if (!object_output) {
-            llvm::sys::fs::file_t temporary_fd = llvm::sys::fs::kInvalidFile;
             llvm::SmallVector<char, 128> temporary_path = llvm::SmallVector<char, 128>();
 
 #if defined(_WIN32)
@@ -315,15 +314,10 @@ namespace backend {
 #endif
 
             std::error_code temporary_error = llvm::sys::fs::createTemporaryFile(
-                "catalyst", object_suffix, temporary_fd, temporary_path);
+                "catalyst", object_suffix, temporary_path);
             if (temporary_error) {
                 return std::unexpected(unsupported("Could not create temporary object file: " +
                                                    temporary_error.message()));
-            }
-            std::error_code close_error = llvm::sys::fs::closeFile(temporary_fd);
-            if (close_error) {
-                return std::unexpected(unsupported("Could not close temporary object file: " +
-                                                   close_error.message()));
             }
 
             object_path = std::filesystem::path(std::string(temporary_path.begin(), temporary_path.end()));
