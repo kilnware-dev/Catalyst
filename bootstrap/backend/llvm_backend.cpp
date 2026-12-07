@@ -165,7 +165,7 @@ namespace backend {
             return std::unexpected(unsupported("Could not create the output directory: " + filesystem_error.message()));
 
         std::error_code stream_error;
-        llvm::raw_fd_ostream bitcode(output.string(), stream_error, llvm::sys::fs::OF_Binary);
+        llvm::raw_fd_ostream bitcode(output.string(), stream_error, llvm::sys::fs::OF_None);
         if (stream_error)
             return std::unexpected(unsupported("Could not open bitcode output: " + stream_error.message()));
 
