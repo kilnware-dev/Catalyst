@@ -22,12 +22,14 @@ int main(int argc, char** argv) {
     }
 
     const std::filesystem::path input_path = argv[1];
+
     std::filesystem::path output_path = input_path;
 #if defined(_WIN32)
     output_path.replace_extension(".exe");
 #else
     output_path.replace_extension();
 #endif
+
     if (argc == 4) {
         if (std::string_view(argv[2]) != "-o") {
             std::cerr << "Expected -o before the output path\n";
@@ -41,16 +43,19 @@ int main(int argc, char** argv) {
         std::cerr << "Could not open source file: " << input_path.string() << '\n';
         return 1;
     }
+
     const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     const auto tokens = frontend::lex(source);
 
     auto parsed = intermediate::parse<IntegerExpr, NameExpr, VariableDecl, ReturnStmt, FunctionDecl>(tokens);
+
     core::render_diagnostics(source, parsed.diagnostics, std::cerr);
     if (parsed.diagnostics.has_errors()) {
         return 1;
     }
 
     auto compilation = backend::compile(parsed, tokens, output_path);
+
     if (!compilation) {
         std::cerr << "error: " << compilation.error().message() << '\n';
         return 1;
