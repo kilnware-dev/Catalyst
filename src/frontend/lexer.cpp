@@ -245,23 +245,31 @@ namespace frontend {
 
     Token Lexer::next_token() {
         skip_whitespace();
+        const usize start = position;
         if (is_at_end()) {
-            return Token::make_end_of_file();
+            auto token = Token::make_end_of_file();
+            token.offset = start;
+            return token;
         }
         const uchar current = static_cast<uchar>(peek());
 
         if (can_start_identifier(current)) {
-            return lex_identifier_or_keyword();
+            auto token = lex_identifier_or_keyword();
+            token.offset = start; token.length = position - start; return token;
         } else if (can_start_number(current)) {
-            return lex_number_literal();
+            auto token = lex_number_literal();
+            token.offset = start; token.length = position - start; return token;
         } else if (current == '"') {
-            return lex_string_literal();
+            auto token = lex_string_literal();
+            token.offset = start; token.length = position - start; return token;
         } else if (can_start_punctuator(current)) {
-            return lex_punctuator();
+            auto token = lex_punctuator();
+            token.offset = start; token.length = position - start; return token;
         }
         const uchar illegal_character = static_cast<uchar>(advance());
         const char character_text = static_cast<char>(illegal_character);
-        return Token::make_illegal(interner.intern(std::string_view(&character_text, 1)));
+        auto token = Token::make_illegal(interner.intern(std::string_view(&character_text, 1)));
+        token.offset = start; token.length = position - start; return token;
     }
 
     TokenBuffer lex(std::string_view source) {

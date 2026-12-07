@@ -1,21 +1,37 @@
 # Catalyst Compiler
 
-This is the beginning of the primary cinnabar compiler. It is implemented in C++ for now and will later be ported to cinnabar, once the language is a bit more mature. The cinnabar specification draft can be found in the cinnabar repository [here]([SD](https://www.github.com/kilnware-dev/Cinnabar)).
-## Building
-From an x64 Visual Studio Developer Command Prompt, configure the Debug and Release builds with:
-```
+Catalyst is the C++ implementation of the Cinnabar compiler. Its first executable target uses the LLVM toolchain installed through vcpkg.
+
+## Build
+
+Set `VCPKG_ROOT` to the existing vcpkg checkout containing the `llvm` package. From an x64 Visual Studio Developer Command Prompt:
+
+```powershell
 cmake --preset debug
-cmake --preset release
-```
-
-Then build with:
-```
 cmake --build .build/debug-ninja-x64
-cmake --build .build/release-ninja-x64
 ```
 
-You can then find the compiler at
+The compiler is `.build/debug-ninja-x64/Catalyst.exe`.
+
+## Compile a program
+
+The initial supported program is a parameterless `i32` function with `i32` locals initialized from integer literals and one return of an integer literal or local:
+
+```cinnabar
+fn main() -> i32 {
+    i32 status = 0;
+    return status;
+}
 ```
-./.build/debug-ninja-x64/Catalyst.exe
-./.build/release-ninja-x64/Catalyst.exe
+
+Compile the included example:
+
+```powershell
+.\.build\debug-ninja-x64\Catalyst.exe .\examples\hello.cinna
+```
+
+This writes `hello.exe` beside the source file. Use `-o` to choose another output path:
+
+```powershell
+.\.build\debug-ninja-x64\Catalyst.exe .\examples\hello.cinna -o .\hello.exe
 ```

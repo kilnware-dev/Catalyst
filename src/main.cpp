@@ -1,60 +1,55 @@
+#include "llvm_backend.hpp"
 #include "frontend/lexer.hpp"
-#include "intermediate/parser.hpp"
+#include "intermediate/expr/function.hpp"
+#include "intermediate/expr/integer.hpp"
+#include "intermediate/expr/name.hpp"
+#include "intermediate/expr/return.hpp"
+#include "intermediate/expr/variable.hpp"
 
-#include <charconv>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <string>
+#include <string_view>
 
 using namespace intermediate;
 
-struct IntegerExpr {
-    static constexpr auto trigger = static_cast<detail::TokenKind>(3);
-
-    i64 value;
-
-    template <typename AST> static Expr::ID parse(detail::Parser& parser, AST& ast) {
-        auto token = parser.expect(trigger);
-        auto text = parser.text(token);
-
-        i64 value{};
-
-        auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
-
-        if (ec != std::errc{} || ptr != text.data() + text.size()) {
-            throw std::runtime_error("Invalid integer literal");
-        }
-
-        parser.terminate();
-
-        return ast.template emplace<IntegerExpr>(value);
-    }
-};
-
-const char* source = R"(
-    10;
-    20
-    42;
-)";
-
-int main() {
-    auto tokens = frontend::lex(source);
-
-    for (const auto& token : tokens) {
-        std::cout << "Token kind: " << static_cast<int>(token.kind)
-                  << ", value: " << tokens.string_interner().find(token.text) << '\n';
+int main(int argc, char** argv) {
+    if (argc != 2 && argc != 4) {
+        std::cerr << "Usage: Catalyst <source.cinna> [-o <output.exe>]\n";
+        return 2;
     }
 
-    try {
-        auto ast = intermediate::parse<IntegerExpr>(tokens);
-
-        std::cout << "\nParsed integers:\n";
-
-        for (const auto& expr : ast.pool<IntegerExpr>()) {
-            std::cout << expr.value << '\n';
+    const std::filesystem::path input_path = argv[1];
+    std::filesystem::path output_path = input_path;
+    output_path.replace_extension(".exe");
+    if (argc == 4) {
+        if (std::string_view(argv[2]) != "-o") {
+            std::cerr << "Expected -o before the output path\n";
+            return 2;
         }
-    } catch (const std::exception& error) {
-        std::cerr << "Parsing failed: " << error.what() << '\n';
+        output_path = argv[3];
+    }
+
+    std::ifstream input(input_path, std::ios::binary);
+    if (!input) {
+        std::cerr << "Could not open source file: " << input_path.string() << '\n';
+        return 1;
+    }
+    const std::string source{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const auto tokens = frontend::lex(source);
+
+    auto parsed = intermediate::parse<IntegerExpr, NameExpr, VariableDecl, ReturnStmt, FunctionDecl>(tokens);
+    core::render_diagnostics(source, parsed.diagnostics, std::cerr);
+    if (parsed.diagnostics.has_errors()) return 1;
+
+    auto compilation = backend::compile(parsed, tokens, output_path);
+    if (!compilation) {
+        std::cerr << "error: " << compilation.error().message() << '\n';
         return 1;
     }
 
+    std::cout << "Wrote " << output_path.string() << '\n';
     return 0;
 }

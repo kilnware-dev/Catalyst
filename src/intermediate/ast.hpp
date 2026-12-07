@@ -28,6 +28,8 @@ namespace intermediate {
     template <typename... Exprs> 
     class AbstractSyntaxTree {
       public:
+        using Types = std::tuple<Exprs...>;
+
         template <typename T> static consteval usize type_index() {
             static_assert((std::is_same_v<T, Exprs> || ...), "Unregistered expression type");
 

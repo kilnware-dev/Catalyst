@@ -149,6 +149,8 @@ namespace frontend {
 
         StringInterner::Symbol text;
         Kind kind = Kind::none;
+        usize offset{};
+        usize length{};
     };
 
     class TokenBuffer {
