@@ -357,6 +357,9 @@ namespace backend {
 #if defined(_MSC_VER)
             std::string output_argument = "/Fe:" + output_path_argument;
             linker_arguments.push_back(output_argument);
+
+            linker_arguments.push_back("/link");
+            linker_arguments.push_back("/DEFAULTLIB:libcmt");
 #else
             linker_arguments.push_back("-o");
             linker_arguments.push_back(output_path_argument);
