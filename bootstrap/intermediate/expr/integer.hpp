@@ -6,7 +6,7 @@
 namespace intermediate {
 
     struct IntegerExpr {
-        i64 value;
+        u64 value;
 
         static constexpr auto grammar = intermediate::grammar::sequence(
             intermediate::grammar::capture<&IntegerExpr::value>(intermediate::grammar::token<frontend::Token::Kind::number_literal>())

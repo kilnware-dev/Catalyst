@@ -1,21 +1,30 @@
-# Catalyst Compiler
+# Catalyst compiler
 
-Catalyst is the C++ implementation of the Cinnabar compiler. Its first executable target uses the LLVM toolchain installed through vcpkg.
+Catalyst is the C++ seed compiler for Cinnabar. The seed compiler lives under `bootstrap/` and links to LLVM directly. The future self-hosted Cinnabar compiler, `cb`, belongs under `src/`.
+
+The seed currently handles parameterless functions, integer locals initialized by integer literals, and returns of integer literals or locals. It supports `i08`, `i16`, `i32`, `i64`, `u08`, `u16`, `u32`, `u64`, `usize`, and `ptrdiff`. Integer widths, signedness, and literal range checks are described in one shared type table. Floating-point types, calls, arithmetic, and user-defined types are not implemented yet.
+
+Catalyst writes LLVM bitcode (`.bc`) directly through LLVM's C++ API. It does not invoke Clang or write an intermediate textual LLVM IR file.
 
 ## Build
 
-Set `VCPKG_ROOT` to the existing vcpkg checkout containing the `llvm` package. From an x64 Visual Studio Developer Command Prompt:
+Requirements:
 
-```powershell
+- CMake 3.25 or newer
+- Ninja
+- A C++23 compiler
+- vcpkg, with `VCPKG_ROOT` set
+
+Install LLVM into the active classic-mode vcpkg triplet, then configure and build with:
+
+```sh
 cmake --preset debug
-cmake --build .build/debug-ninja-x64
+cmake --build .build/bootstrap-debug
 ```
 
-The compiler is `.build/debug-ninja-x64/Catalyst.exe`.
+The executable is `.build/bootstrap-debug/Catalyst` (`Catalyst.exe` on Windows).
 
 ## Compile a program
-
-The initial supported program is a parameterless `i32` function with `i32` locals initialized from integer literals and one return of an integer literal or local:
 
 ```cinnabar
 fn main() -> i32 {
@@ -24,14 +33,26 @@ fn main() -> i32 {
 }
 ```
 
-Compile the included example:
+Compile the included example on macOS or Linux:
 
-```powershell
-.\.build\debug-ninja-x64\Catalyst.exe .\examples\hello.cinna
+```sh
+./.build/bootstrap-debug/Catalyst ./examples/hello.cb
 ```
 
-This writes `hello.exe` beside the source file. Use `-o` to choose another output path:
+On Windows:
 
 ```powershell
-.\.build\debug-ninja-x64\Catalyst.exe .\examples\hello.cinna -o .\hello.exe
+.\.build\bootstrap-debug\Catalyst.exe .\examples\hello.cb
 ```
+
+By default, the compiler writes `hello.bc` beside the source file. Use `-o` to choose another output path:
+
+```sh
+./.build/bootstrap-debug/Catalyst ./examples/hello.cb -o ./hello.bc
+```
+
+The output is LLVM bitcode for the host target. A later toolchain step can turn it into an object file or executable.
+
+## Bootstrapping `cb`
+
+`src/` is the source tree for the compiler written in Cinnabar. It is intentionally separate from `bootstrap/`, which remains the C++ seed used to build the self-hosted compiler as Cinnabar gains the required language features.

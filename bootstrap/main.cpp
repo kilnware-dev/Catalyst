@@ -17,13 +17,13 @@ using namespace intermediate;
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 4) {
-        std::cerr << "Usage: Catalyst <source.cinna> [-o <output.exe>]\n";
+        std::cerr << "Usage: Catalyst <source.cb> [-o <output.bc>]\n";
         return 2;
     }
 
     const std::filesystem::path input_path = argv[1];
     std::filesystem::path output_path = input_path;
-    output_path.replace_extension(".exe");
+    output_path.replace_extension(".bc");
     if (argc == 4) {
         if (std::string_view(argv[2]) != "-o") {
             std::cerr << "Expected -o before the output path\n";

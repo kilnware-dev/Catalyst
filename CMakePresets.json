@@ -5,17 +5,18 @@
       "name": "debug",
       "displayName": "Debug",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/.build/${presetName}-ninja-x64",
+      "binaryDir": "${sourceDir}/.build/bootstrap-${presetName}",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "VCPKG_MANIFEST_MODE": "OFF"
       }
     },
     {
       "name": "release",
       "displayName": "Release",
       "inherits": "debug",
-      "binaryDir": "${sourceDir}/.build/${presetName}-ninja-x64",
+      "binaryDir": "${sourceDir}/.build/bootstrap-${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }

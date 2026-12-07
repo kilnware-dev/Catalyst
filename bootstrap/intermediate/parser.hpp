@@ -165,6 +165,7 @@ namespace intermediate {
         template<typename Rule, typename AST, typename State, typename Value>
         core::Result<void> evaluate(const Rule&, Parser&, AST&, State&, Value&) {
             static_assert(sizeof(Rule) == 0, "Unsupported grammar rule or capture type");
+            std::unreachable();
         }
 
         template<typename Node, typename AST>
