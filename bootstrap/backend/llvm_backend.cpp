@@ -41,6 +41,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace backend {
 
@@ -350,20 +351,46 @@ namespace backend {
             std::string object_argument = object_path.string();
             std::string output_path_argument = output.string();
 
-            llvm::SmallVector<llvm::StringRef, 4> linker_arguments = llvm::SmallVector<llvm::StringRef, 4>();
-            linker_arguments.push_back(linker);
-            linker_arguments.push_back(object_argument);
+            std::vector<std::string> linker_argument_storage = std::vector<std::string>();
+            linker_argument_storage.push_back(linker);
+            linker_argument_storage.push_back(object_argument);
 
 #if defined(_MSC_VER)
             std::string output_argument = "/Fe:" + output_path_argument;
-            linker_arguments.push_back(output_argument);
+            linker_argument_storage.push_back(output_argument);
 
-            linker_arguments.push_back("/link");
-            linker_arguments.push_back("/DEFAULTLIB:libcmt");
+            linker_argument_storage.push_back("/link");
+
+            const std::string library_directories = std::string(CATALYST_MSVC_LIBRARY_DIRECTORIES);
+            std::size_t directory_begin = 0;
+            while (directory_begin < library_directories.size()) {
+                const std::size_t directory_end = library_directories.find('|', directory_begin);
+                const std::size_t directory_length = directory_end == std::string::npos
+                    ? std::string::npos
+                    : directory_end - directory_begin;
+                const std::string directory = library_directories.substr(directory_begin, directory_length);
+
+                if (!directory.empty()) {
+                    linker_argument_storage.push_back("/LIBPATH:" + directory);
+                }
+
+                if (directory_end == std::string::npos) {
+                    break;
+                }
+
+                directory_begin = directory_end + 1;
+            }
+
+            linker_argument_storage.push_back("/DEFAULTLIB:libcmt");
 #else
-            linker_arguments.push_back("-o");
-            linker_arguments.push_back(output_path_argument);
+            linker_argument_storage.push_back("-o");
+            linker_argument_storage.push_back(output_path_argument);
 #endif
+
+            llvm::SmallVector<llvm::StringRef, 16> linker_arguments = llvm::SmallVector<llvm::StringRef, 16>();
+            for (const std::string& argument : linker_argument_storage) {
+                linker_arguments.push_back(argument);
+            }
 
             const int linker_result = llvm::sys::ExecuteAndWait(linker, linker_arguments);
             if (linker_result != 0) {
