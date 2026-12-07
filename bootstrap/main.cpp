@@ -1,4 +1,4 @@
-#include "llvm_backend.hpp"
+#include "backend/llvm_backend.hpp"
 #include "frontend/lexer.hpp"
 #include "intermediate/expr/function.hpp"
 #include "intermediate/expr/integer.hpp"
@@ -32,17 +32,19 @@ int main(int argc, char** argv) {
         output_path = argv[3];
     }
 
-    std::ifstream input(input_path, std::ios::binary);
+    std::ifstream input = std::ifstream(input_path, std::ios::binary);
     if (!input) {
         std::cerr << "Could not open source file: " << input_path.string() << '\n';
         return 1;
     }
-    const std::string source{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     const auto tokens = frontend::lex(source);
 
     auto parsed = intermediate::parse<IntegerExpr, NameExpr, VariableDecl, ReturnStmt, FunctionDecl>(tokens);
     core::render_diagnostics(source, parsed.diagnostics, std::cerr);
-    if (parsed.diagnostics.has_errors()) return 1;
+    if (parsed.diagnostics.has_errors()) {
+        return 1;
+    }
 
     auto compilation = backend::compile(parsed, tokens, output_path);
     if (!compilation) {

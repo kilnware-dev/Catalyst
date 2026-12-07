@@ -15,7 +15,7 @@ add_executable(Catalyst
     "bootstrap/intermediate/parser.cpp"
 )
 target_compile_features(Catalyst PRIVATE cxx_std_23)
-target_include_directories(Catalyst PRIVATE "bootstrap" "bootstrap/backend")
+target_include_directories(Catalyst PRIVATE "bootstrap")
 target_include_directories(Catalyst SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 separate_arguments(LLVM_DEFINITION_FLAGS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
 target_compile_options(Catalyst PRIVATE ${LLVM_DEFINITION_FLAGS})
