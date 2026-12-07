@@ -71,6 +71,15 @@ namespace backend {
             std::filesystem::path path_;
         };
 
+        template<typename Module>
+        void set_module_target_triple(Module& module, const llvm::Triple& target_triple) {
+            if constexpr (requires { module.setTargetTriple(target_triple); }) {
+                module.setTargetTriple(target_triple);
+            } else {
+                module.setTargetTriple(target_triple.str());
+            }
+        }
+
         llvm::IntegerType* lower_type(const core::IntegerType& type, llvm::LLVMContext& context) {
             return llvm::IntegerType::get(context, type.bit_width);
         }
@@ -216,7 +225,7 @@ namespace backend {
         llvm::Module module = llvm::Module("Cinnabar", context);
 
         llvm::Triple target_triple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
-        module.setTargetTriple(std::move(target_triple));
+        set_module_target_triple(module, target_triple);
 
         auto lowered = lower(parsed.ast, tokens, module);
         if (!lowered) {
@@ -296,7 +305,7 @@ namespace backend {
         std::unique_ptr<TemporaryFile> temporary_object = std::unique_ptr<TemporaryFile>();
 
         if (!object_output) {
-            int temporary_fd = -1;
+            llvm::sys::fs::file_t temporary_fd = llvm::sys::fs::kInvalidFile;
             llvm::SmallVector<char, 128> temporary_path = llvm::SmallVector<char, 128>();
 
 #if defined(_WIN32)
