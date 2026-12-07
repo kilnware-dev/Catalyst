@@ -49,13 +49,13 @@ On Windows:
 .\.build\bootstrap-debug\Catalyst.exe .\examples\hello.cb
 ```
 
-By default, the compiler writes `hello.bc` beside the source file. Pass `-o` to choose another output path:
+By default, the compiler writes an executable beside the source file (`hello.exe` on Windows and `hello` on macOS or Linux). Pass `-o` to choose another output path:
 
 ```sh
-./.build/bootstrap-debug/Catalyst ./examples/hello.cb -o ./hello.bc
+./.build/bootstrap-debug/Catalyst ./examples/hello.cb -o ./hello
 ```
 
-Catalyst writes LLVM bitcode directly through LLVM's C++ API. The output targets the host triple; a later toolchain step can turn it into an object file or executable.
+Catalyst lowers programs to LLVM bitcode in memory, reads that bitcode back through LLVM's C++ API, and uses LLVM's native target backend to emit machine code. It invokes the configured C++ toolchain's linker driver to create an executable; it does not invoke Clang to compile source or transform bitcode. Choose a `.bc` output path to keep the LLVM bitcode, or `.o`/`.obj` to write a native object file. Any other output path produces an executable for the host target.
 
 ## Bootstrapping `cb`
 

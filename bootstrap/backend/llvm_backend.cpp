@@ -9,20 +9,31 @@
 #include "intermediate/expr/variable.hpp"
 
 #include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBufferRef.h>
+#include <llvm/Support/Program.h>
 #include <llvm/Support/raw_ostream.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
+#include <llvm/ADT/SmallVector.h>
 
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -39,6 +50,20 @@ namespace backend {
         struct LocalValue {
             llvm::AllocaInst* slot;
             core::IntegerType type;
+        };
+
+        class TemporaryFile {
+        public:
+            explicit TemporaryFile(std::filesystem::path path) : path_(std::move(path)) {}
+            ~TemporaryFile() {
+                std::error_code remove_error = std::error_code();
+                std::filesystem::remove(path_, remove_error);
+            }
+            const std::filesystem::path& path() const {
+                return path_;
+            }
+        private:
+            std::filesystem::path path_;
         };
 
         llvm::IntegerType* lower_type(const core::IntegerType& type, llvm::LLVMContext& context) {
@@ -177,6 +202,41 @@ namespace backend {
             return std::unexpected(lowered.error());
         }
 
+        if (llvm::InitializeNativeTarget()) {
+            return std::unexpected(unsupported("Could not initialize the host LLVM target"));
+        }
+        if (llvm::InitializeNativeTargetAsmPrinter()) {
+            return std::unexpected(unsupported("Could not initialize the host LLVM assembly printer"));
+        }
+
+        std::string target_error = std::string();
+        const llvm::Target* target = llvm::TargetRegistry::lookupTarget(module.getTargetTriple(), target_error);
+        if (target == nullptr) {
+            return std::unexpected(unsupported("Could not find LLVM target: " + target_error));
+        }
+
+        llvm::TargetOptions target_options = llvm::TargetOptions();
+        std::unique_ptr<llvm::TargetMachine> target_machine = std::unique_ptr<llvm::TargetMachine>(
+            target->createTargetMachine(module.getTargetTriple(), llvm::sys::getHostCPUName(), "",
+                                        target_options, std::nullopt));
+        if (target_machine == nullptr) {
+            return std::unexpected(unsupported("Could not create an LLVM target machine"));
+        }
+        module.setDataLayout(target_machine->createDataLayout());
+
+        llvm::SmallVector<char, 0> bitcode_bytes = llvm::SmallVector<char, 0>();
+        llvm::raw_svector_ostream bitcode_stream = llvm::raw_svector_ostream(bitcode_bytes);
+        llvm::WriteBitcodeToFile(module, bitcode_stream);
+
+        llvm::StringRef bitcode_data = llvm::StringRef(bitcode_bytes.data(), bitcode_bytes.size());
+        llvm::MemoryBufferRef bitcode_buffer = llvm::MemoryBufferRef(bitcode_data, "Cinnabar bitcode");
+        auto bitcode_module_or_error = llvm::parseBitcodeFile(bitcode_buffer, context);
+        if (!bitcode_module_or_error) {
+            return std::unexpected(unsupported("Could not read generated bitcode: " +
+                                               llvm::toString(bitcode_module_or_error.takeError())));
+        }
+        std::unique_ptr<llvm::Module> bitcode_module = std::move(*bitcode_module_or_error);
+
         std::error_code filesystem_error = std::error_code();
         if (!output.parent_path().empty()) {
             std::filesystem::create_directories(output.parent_path(), filesystem_error);
@@ -185,16 +245,84 @@ namespace backend {
             return std::unexpected(unsupported("Could not create the output directory: " + filesystem_error.message()));
         }
 
-        std::error_code stream_error = std::error_code();
-        llvm::raw_fd_ostream bitcode = llvm::raw_fd_ostream(output.string(), stream_error, llvm::sys::fs::OF_None);
-        if (stream_error) {
-            return std::unexpected(unsupported("Could not open bitcode output: " + stream_error.message()));
+        const std::string extension = output.extension().string();
+        if (extension == ".bc") {
+            std::error_code stream_error = std::error_code();
+            llvm::raw_fd_ostream bitcode_output = llvm::raw_fd_ostream(output.string(), stream_error,
+                                                                        llvm::sys::fs::OF_None);
+            if (stream_error) {
+                return std::unexpected(unsupported("Could not open bitcode output: " + stream_error.message()));
+            }
+            bitcode_output.write(bitcode_data.data(), bitcode_data.size());
+            bitcode_output.flush();
+            if (bitcode_output.has_error()) {
+                return std::unexpected(unsupported("Failed while writing bitcode output"));
+            }
+            return core::Result<void>();
         }
 
-        llvm::WriteBitcodeToFile(module, bitcode);
-        bitcode.flush();
-        if (bitcode.has_error()) {
-            return std::unexpected(unsupported("Failed while writing LLVM bitcode"));
+        const bool object_output = extension == ".o" || extension == ".obj";
+        std::filesystem::path object_path = output;
+        std::unique_ptr<TemporaryFile> temporary_object = std::unique_ptr<TemporaryFile>();
+        if (!object_output) {
+            int temporary_fd = -1;
+            llvm::SmallVector<char, 128> temporary_path = llvm::SmallVector<char, 128>();
+#if defined(_WIN32)
+            const llvm::StringRef object_suffix = "obj";
+#else
+            const llvm::StringRef object_suffix = "o";
+#endif
+            std::error_code temporary_error = llvm::sys::fs::createTemporaryFile(
+                "catalyst", object_suffix, temporary_fd, temporary_path);
+            if (temporary_error) {
+                return std::unexpected(unsupported("Could not create temporary object file: " +
+                                                   temporary_error.message()));
+            }
+            std::error_code close_error = llvm::sys::fs::closeFile(temporary_fd);
+            if (close_error) {
+                return std::unexpected(unsupported("Could not close temporary object file: " +
+                                                   close_error.message()));
+            }
+            object_path = std::filesystem::path(std::string(temporary_path.begin(), temporary_path.end()));
+            temporary_object = std::make_unique<TemporaryFile>(object_path);
+        }
+
+        std::error_code object_stream_error = std::error_code();
+        llvm::raw_fd_ostream object_stream = llvm::raw_fd_ostream(object_path.string(), object_stream_error,
+                                                                   llvm::sys::fs::OF_None);
+        if (object_stream_error) {
+            return std::unexpected(unsupported("Could not open object output: " + object_stream_error.message()));
+        }
+        llvm::legacy::PassManager code_generation = llvm::legacy::PassManager();
+        if (target_machine->addPassesToEmitFile(code_generation, object_stream, nullptr,
+                                                llvm::CodeGenFileType::ObjectFile)) {
+            return std::unexpected(unsupported("LLVM cannot emit an object file for the host target"));
+        }
+        code_generation.run(*bitcode_module);
+        object_stream.flush();
+        object_stream.close();
+        if (object_stream.has_error()) {
+            return std::unexpected(unsupported("Failed while writing native object file"));
+        }
+
+        if (!object_output) {
+            std::string linker = std::string(CATALYST_LINKER_DRIVER);
+            std::string object_argument = object_path.string();
+            std::string output_path_argument = output.string();
+            llvm::SmallVector<llvm::StringRef, 4> linker_arguments = llvm::SmallVector<llvm::StringRef, 4>();
+            linker_arguments.push_back(linker);
+            linker_arguments.push_back(object_argument);
+#if defined(_MSC_VER)
+            std::string output_argument = "/Fe:" + output_path_argument;
+            linker_arguments.push_back(output_argument);
+#else
+            linker_arguments.push_back("-o");
+            linker_arguments.push_back(output_path_argument);
+#endif
+            const int linker_result = llvm::sys::ExecuteAndWait(linker, linker_arguments);
+            if (linker_result != 0) {
+                return std::unexpected(unsupported("The system linker failed to create the executable"));
+            }
         }
         return core::Result<void>();
     }
