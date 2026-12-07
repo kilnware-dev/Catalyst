@@ -24,6 +24,22 @@ target_compile_definitions(Catalyst PRIVATE "CATALYST_LINKER_DRIVER=\"${CATALYST
 
 if(MSVC)
     set(CATALYST_MSVC_LIBRARY_DIRECTORIES "")
+
+    get_filename_component(msvc_compiler_directory "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    get_filename_component(msvc_target_architecture "${msvc_compiler_directory}" NAME)
+
+    if(msvc_target_architecture MATCHES "^(x86|x64|arm|arm64|arm64ec)$")
+        get_filename_component(msvc_host_directory "${msvc_compiler_directory}" DIRECTORY)
+        get_filename_component(msvc_bin_directory "${msvc_host_directory}" DIRECTORY)
+        get_filename_component(msvc_toolset_directory "${msvc_bin_directory}" DIRECTORY)
+
+        set(msvc_crt_directory "${msvc_toolset_directory}/lib/${msvc_target_architecture}")
+        if(EXISTS "${msvc_crt_directory}/libcmt.lib")
+            file(TO_CMAKE_PATH "${msvc_crt_directory}" normalized_msvc_crt_directory)
+            string(APPEND CATALYST_MSVC_LIBRARY_DIRECTORIES "${normalized_msvc_crt_directory}")
+        endif()
+    endif()
+
     foreach(library_directory IN LISTS CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES)
         file(TO_CMAKE_PATH "${library_directory}" normalized_library_directory)
 
