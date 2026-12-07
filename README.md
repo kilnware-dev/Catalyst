@@ -1,14 +1,8 @@
-# Catalyst
+# Catalyst compiler
 
-Catalyst is the C++ seed compiler for Cinnabar. The seed compiler lives in `bootstrap/`; the planned self-hosted compiler, `cb`, will live in `src/`.
+Catalyst is the C++ implementation of the Cinnabar compiler. Its first executable target uses the LLVM toolchain installed through vcpkg.
 
-## Language specification and implementation status
-
-The Cinnabar language specification is a working draft and describes a broader language than the seed compiler implements. This README documents the current compiler; it is not a replacement for the language specification.
-
-The seed currently accepts parameterless functions with integer return types, integer locals initialized by integer literals, and returns of integer literals or local variables. Its integer type table includes `i08`, `i16`, `i32`, `i64`, `u08`, `u16`, `u32`, `u64`, `usize`, and `ptrdiff`. It checks that supported integer literals fit their declared type.
-
-Function parameters, function calls, arithmetic expressions, negative integer literals, floating-point values, and user-defined types are not implemented in the seed. The language specification includes a wider set of types and constructs; their presence there does not imply seed compiler support.
+The initial supported program is a parameterless `i32` function with `i32` locals initialized from integer literals and one return of an integer literal or local:
 
 ## Build
 
@@ -17,9 +11,9 @@ Requirements:
 - CMake 3.25 or newer
 - Ninja
 - A C++23 compiler
-- vcpkg with `VCPKG_ROOT` set and LLVM installed for the active triplet
+- vcpkg, with `VCPKG_ROOT` set
 
-Configure and build the debug preset:
+Install LLVM into the active classic-mode vcpkg triplet, then configure and build with:
 
 ```sh
 cmake --preset debug
@@ -59,4 +53,4 @@ Catalyst lowers programs to LLVM bitcode in memory, reads that bitcode back thro
 
 ## Bootstrapping `cb`
 
-`src/` is reserved for the compiler written in Cinnabar. The C++ implementation in `bootstrap/` remains the seed used to build it as the language gains the required features.
+`src/` is the source tree for the compiler written in Cinnabar. It is intentionally separate from `bootstrap/`, which remains the C++ seed used to build the self-hosted compiler as the language gains the features needed for bootstrapping.
