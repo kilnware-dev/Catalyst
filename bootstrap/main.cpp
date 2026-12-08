@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <exception>
 #include <string>
 #include <string_view>
 
@@ -40,28 +41,37 @@ int main(int argc, char** argv) {
     }
 
     const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    const auto tokens = frontend::lex(source);
+    const char* stage = "lexing";
+    try {
+        const auto tokens = frontend::lex(source);
 
-    auto parsed = intermediate::parse_cinnabar(tokens);
+        stage = "parsing";
+        auto parsed = intermediate::parse_cinnabar(tokens);
 
-    core::render_diagnostics(source, parsed.diagnostics, std::cerr);
-    if (parsed.diagnostics.has_errors()) {
+        core::render_diagnostics(source, parsed.diagnostics, std::cerr);
+        if (parsed.diagnostics.has_errors()) {
+            return 1;
+        }
+
+        stage = "semantic analysis";
+        const core::Diagnostics semantic_diagnostics = intermediate::analyze(parsed.ast, tokens);
+        core::render_diagnostics(source, semantic_diagnostics, std::cerr);
+        if (semantic_diagnostics.has_errors()) {
+            return 1;
+        }
+
+        stage = "code generation";
+        auto compilation = backend::compile(parsed, tokens, output_path);
+
+        if (!compilation) {
+            std::cerr << "error: " << compilation.error().message() << '\n';
+            return 1;
+        }
+
+        std::cout << "Wrote " << output_path.string() << '\n';
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "error: compiler failure during " << stage << ": " << exception.what() << '\n';
         return 1;
     }
-
-    const core::Diagnostics semantic_diagnostics = intermediate::analyze(parsed.ast, tokens);
-    core::render_diagnostics(source, semantic_diagnostics, std::cerr);
-    if (semantic_diagnostics.has_errors()) {
-        return 1;
-    }
-
-    auto compilation = backend::compile(parsed, tokens, output_path);
-
-    if (!compilation) {
-        std::cerr << "error: " << compilation.error().message() << '\n';
-        return 1;
-    }
-
-    std::cout << "Wrote " << output_path.string() << '\n';
-    return 0;
 }

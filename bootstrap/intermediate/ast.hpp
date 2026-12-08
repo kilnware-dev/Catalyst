@@ -69,7 +69,9 @@ namespace intermediate {
 
         template <typename T> T& get(Expr::ID id) {
             if (!is<T>(id)) {
-                throw std::invalid_argument("Invalid expression kind");
+                throw std::invalid_argument("Invalid expression kind: expected pool " +
+                    std::to_string(type_index<T>()) + ", got pool " +
+                    std::to_string(id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
@@ -77,7 +79,9 @@ namespace intermediate {
 
         template <typename T> const T& get(Expr::ID id) const {
             if (!is<T>(id)) {
-                throw std::invalid_argument("Invalid expression kind");
+                throw std::invalid_argument("Invalid expression kind: expected pool " +
+                    std::to_string(type_index<T>()) + ", got pool " +
+                    std::to_string(id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());

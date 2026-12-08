@@ -943,12 +943,6 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Binary expression result does not match " + describe_type(function.return_type));
                             }
-                        } else if (const auto operand_type = expression_type(
-                                       ast.template get<UnaryExpr>(return_value).operand);
-                                   operand_type && operand_type->pointer_depth == 0 &&
-                                   classes.contains(operand_type->name)) {
-                            add_semantic_error(diagnostics, function.name_span,
-                                               "No matching overload for this unary operator");
                         } else if (function.return_type.pointer_depth != 0 ||
                                    (!core::find_integer_type(function.return_type.name) &&
                                     function.return_type.name != "bool")) {
@@ -962,6 +956,12 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Unary expression result does not match " + describe_type(function.return_type));
                             }
+                        } else if (const auto operand_type = expression_type(
+                                       ast.template get<UnaryExpr>(return_value).operand);
+                                   operand_type && operand_type->pointer_depth == 0 &&
+                                   classes.contains(operand_type->name)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "No matching overload for this unary operator");
                         } else if (function.return_type.pointer_depth != 0 ||
                                    (!core::find_integer_type(function.return_type.name) &&
                                     function.return_type.name != "bool")) {
