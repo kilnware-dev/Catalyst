@@ -20,6 +20,8 @@ namespace intermediate {
 
     using CinnabarAST = AbstractSyntaxTree<
         IntegerExpr,
+        BooleanExpr,
+        FalseExpr,
         StringExpr,
         NameExpr,
         CallExpr,
@@ -43,7 +45,7 @@ namespace intermediate {
         ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
-        return parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
+        return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
                       AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr, ConditionalExpr,
                       BlockStmt, IfStmt, WhileStmt,
                       DoWhileStmt, ForStmt, JumpStmt,

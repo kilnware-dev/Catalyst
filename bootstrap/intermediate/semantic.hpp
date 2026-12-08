@@ -263,6 +263,7 @@ namespace intermediate {
 
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                    if (ast.template is<BooleanExpr>(expression)) return TypeSyntax{"bool"};
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
                         const auto found = locals.find(name);
@@ -295,8 +296,22 @@ namespace intermediate {
                     }
                     if (ast.template is<UnaryExpr>(expression)) {
                         const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
-                        if (unary.operation == frontend::Token::Kind::punc_exclamation) return TypeSyntax{"bool"};
-                        return expression_type(unary.operand);
+                        if (unary.operation == frontend::Token::Kind::punc_exclamation) {
+                            return TypeSyntax{"bool"};
+                        }
+                        auto operand_type = expression_type(unary.operand);
+                        if (!operand_type) {
+                            return std::nullopt;
+                        }
+                        if (unary.operation == frontend::Token::Kind::punc_star) {
+                            if (operand_type->pointer_depth == 0) {
+                                return std::nullopt;
+                            }
+                            --operand_type->pointer_depth;
+                        } else if (unary.operation == frontend::Token::Kind::punc_ampersand) {
+                            ++operand_type->pointer_depth;
+                        }
+                        return operand_type;
                     }
                     if (ast.template is<AssignmentExpr>(expression)) {
                         return expression_type(ast.template get<AssignmentExpr>(expression).target);
@@ -325,7 +340,8 @@ namespace intermediate {
                     return std::nullopt;
                 };
                 auto is_condition = [&](Expr::ID expression) {
-                    if (ast.template is<IntegerExpr>(expression) || ast.template is<StringExpr>(expression)) return true;
+                    if (ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
+                        ast.template is<StringExpr>(expression)) return true;
                     const auto type = expression_type(expression);
                     return type && (type->pointer_depth != 0 || type->name == "bool" ||
                                     core::find_integer_type(type->name).has_value());
@@ -753,7 +769,12 @@ namespace intermediate {
                         continue;
                     }
                     const Expr::ID return_value = *statement.value;
-                    if (ast.template is<IntegerExpr>(return_value)) {
+                    if (ast.template is<BooleanExpr>(return_value)) {
+                        if (function.return_type.name != "bool" || function.return_type.pointer_depth != 0) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A boolean literal requires a bool return type");
+                        }
+                    } else if (ast.template is<IntegerExpr>(return_value)) {
                         const auto integer_type = core::find_integer_type(function.return_type.name);
                         const auto& literal = ast.template get<IntegerExpr>(return_value);
                         if (function.return_type.pointer_depth != 0 || !integer_type ||

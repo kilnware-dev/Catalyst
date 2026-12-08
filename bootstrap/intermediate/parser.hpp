@@ -444,9 +444,10 @@ namespace intermediate {
             case Kind::punc_equalequal: case Kind::punc_exclamationequal: return 7;
             case Kind::punc_lchevron: case Kind::punc_rchevron:
             case Kind::punc_lchevron_equal: case Kind::punc_rchevron_equal: return 8;
-            case Kind::punc_lchevron_lchevron: case Kind::punc_rchevron_rchevron: return 9;
-            case Kind::punc_plus: case Kind::punc_minus: return 10;
-            case Kind::punc_star: case Kind::punc_slash: case Kind::punc_percent: return 11;
+            case Kind::punc_spaceship: return 9;
+            case Kind::punc_lchevron_lchevron: case Kind::punc_rchevron_rchevron: return 10;
+            case Kind::punc_plus: case Kind::punc_minus: return 11;
+            case Kind::punc_star: case Kind::punc_slash: case Kind::punc_percent: return 12;
             default: return -1;
             }
         }
@@ -458,11 +459,15 @@ namespace intermediate {
             const auto next_kind = parser.peek_kind();
             if (next_kind && (*next_kind == frontend::Token::Kind::punc_plus ||
                               *next_kind == frontend::Token::Kind::punc_minus ||
+                              *next_kind == frontend::Token::Kind::punc_plusplus ||
+                              *next_kind == frontend::Token::Kind::punc_minusminus ||
+                              *next_kind == frontend::Token::Kind::punc_star ||
+                              *next_kind == frontend::Token::Kind::punc_ampersand ||
                               *next_kind == frontend::Token::Kind::punc_exclamation ||
                               *next_kind == frontend::Token::Kind::punc_tilde)) {
                 auto operation = parser.consume();
                 if (!operation) return std::unexpected(operation.error());
-                auto operand = parse_binary_expression(parser, ast, 12);
+                auto operand = parse_binary_expression(parser, ast, 13);
                 if (!operand) return std::unexpected(operand.error());
                 left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *operand});
             } else if (parser.match(frontend::Token::Kind::punc_lparen)) {
@@ -479,6 +484,13 @@ namespace intermediate {
 
             left = parse_member_access(parser, ast, *left);
             if (!left) return std::unexpected(left.error());
+
+            while (parser.check(frontend::Token::Kind::punc_plusplus) ||
+                   parser.check(frontend::Token::Kind::punc_minusminus)) {
+                auto operation = parser.consume();
+                if (!operation) return std::unexpected(operation.error());
+                left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *left, true});
+            }
 
             while (!parser.eof()) {
                 const auto kind = parser.peek_kind();

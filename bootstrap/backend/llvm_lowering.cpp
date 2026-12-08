@@ -310,6 +310,20 @@ namespace backend {
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     return local->second.type;
                 }
+                if (ast.is<intermediate::UnaryExpr>(id)) {
+                    const auto& unary = ast.get<intermediate::UnaryExpr>(id);
+                    auto operand_type = type_of(unary.operand);
+                    if (!operand_type) return std::unexpected(operand_type.error());
+                    if (unary.operation == frontend::Token::Kind::punc_star) {
+                        if (operand_type->pointer_depth == 0) {
+                            return std::unexpected(unsupported("Indirection requires a pointer operand"));
+                        }
+                        --operand_type->pointer_depth;
+                    } else if (unary.operation == frontend::Token::Kind::punc_ampersand) {
+                        ++operand_type->pointer_depth;
+                    }
+                    return *operand_type;
+                }
                 if (ast.is<intermediate::MemberExpr>(id)) {
                     const auto& member = ast.get<intermediate::MemberExpr>(id);
                     auto object_type = type_of(member.object);
@@ -342,6 +356,15 @@ namespace backend {
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     return std::pair<llvm::Value*, intermediate::TypeSyntax>{local->second.slot, local->second.type};
                 }
+                if (ast.is<intermediate::UnaryExpr>(id) &&
+                    ast.get<intermediate::UnaryExpr>(id).operation == frontend::Token::Kind::punc_star) {
+                    const auto& unary = ast.get<intermediate::UnaryExpr>(id);
+                    auto pointer = emit(unary.operand, nullptr);
+                    if (!pointer) return std::unexpected(pointer.error());
+                    auto value_type = type_of(id);
+                    if (!value_type) return std::unexpected(value_type.error());
+                    return std::pair<llvm::Value*, intermediate::TypeSyntax>{*pointer, *value_type};
+                }
                 if (!ast.is<intermediate::MemberExpr>(id)) {
                     return std::unexpected(unsupported("Assignment target is not an lvalue"));
                 }
@@ -373,6 +396,15 @@ namespace backend {
                 return std::pair<llvm::Value*, intermediate::TypeSyntax>{field, *field_type};
             };
             emit = [&](intermediate::Expr::ID id, llvm::Type* expected) -> core::Result<llvm::Value*> {
+                if (ast.is<intermediate::BooleanExpr>(id)) {
+                    llvm::Value* value = llvm::ConstantInt::getBool(context,
+                        ast.get<intermediate::BooleanExpr>(id).value);
+                    if (expected && value->getType() != expected) {
+                        if (expected->isIntegerTy()) return builder.CreateIntCast(value, expected, false, "bool.cast");
+                        return std::unexpected(unsupported("Boolean literal type mismatch"));
+                    }
+                    return value;
+                }
                 if (ast.is<intermediate::IntegerExpr>(id)) {
                     const u64 literal = ast.get<intermediate::IntegerExpr>(id).value;
                     const unsigned width = expected && expected->isIntegerTy()
@@ -409,10 +441,59 @@ namespace backend {
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::UnaryExpr>(id);
+                    using Kind = frontend::Token::Kind;
+                    if (expression.operation == Kind::punc_star) {
+                        auto location = emit_lvalue(id);
+                        if (!location) return std::unexpected(location.error());
+                        llvm::Type* type = lower_type(location->second, context, class_types);
+                        llvm::Value* result = builder.CreateLoad(type, location->first, "indirect.value");
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Indirection expression type mismatch"));
+                        }
+                        return result;
+                    }
+                    if (expression.operation == Kind::punc_ampersand) {
+                        auto location = emit_lvalue(expression.operand);
+                        if (!location) return std::unexpected(location.error());
+                        return location->first;
+                    }
+                    if (expression.operation == Kind::punc_plusplus || expression.operation == Kind::punc_minusminus) {
+                        auto location = emit_lvalue(expression.operand);
+                        if (!location) return std::unexpected(location.error());
+                        llvm::Type* type = lower_type(location->second, context, class_types);
+                        llvm::Value* previous = builder.CreateLoad(type, location->first, "increment.old");
+                        llvm::Value* updated = nullptr;
+                        if (type->isIntegerTy()) {
+                            llvm::Value* one = llvm::ConstantInt::get(type, 1);
+                            updated = expression.operation == Kind::punc_plusplus
+                                ? builder.CreateAdd(previous, one, "increment")
+                                : builder.CreateSub(previous, one, "decrement");
+                        } else if (type->isPointerTy()) {
+                            auto pointer_type = type_of(expression.operand);
+                            if (!pointer_type || pointer_type->pointer_depth == 0) {
+                                return std::unexpected(unsupported("Pointer increment requires a complete object pointer"));
+                            }
+                            --pointer_type->pointer_depth;
+                            llvm::Type* element_type = lower_type(*pointer_type, context, class_types);
+                            if (!element_type || element_type->isVoidTy()) {
+                                return std::unexpected(unsupported("Pointer increment requires a complete object pointer"));
+                            }
+                            llvm::Value* offset = llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),
+                                expression.operation == Kind::punc_plusplus ? 1 : -1, true);
+                            updated = builder.CreateGEP(element_type, previous, offset, "pointer.increment");
+                        } else {
+                            return std::unexpected(unsupported("Increment requires an integer or object pointer"));
+                        }
+                        builder.CreateStore(updated, location->first);
+                        llvm::Value* result = expression.is_postfix ? previous : updated;
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Increment expression type mismatch"));
+                        }
+                        return result;
+                    }
                     auto operand = emit(expression.operand, nullptr);
                     if (!operand) return std::unexpected(operand.error());
                     llvm::Value* result = nullptr;
-                    using Kind = frontend::Token::Kind;
                     switch (expression.operation) {
                     case Kind::punc_plus: result = *operand; break;
                     case Kind::punc_minus: result = builder.CreateNeg(*operand, "neg"); break;
@@ -532,6 +613,59 @@ namespace backend {
                     const auto operation = expression.operation;
                     const bool logical = is_logical_operator(operation);
                     const bool comparison = is_comparison_operator(operation);
+                    if (logical) {
+                        auto left = emit(expression.left, nullptr);
+                        if (!left) return std::unexpected(left.error());
+                        llvm::Value* left_condition = nullptr;
+                        if ((*left)->getType()->isIntegerTy()) {
+                            left_condition = (*left)->getType()->isIntegerTy(1)
+                                ? *left
+                                : builder.CreateICmpNE(*left,
+                                    llvm::ConstantInt::get((*left)->getType(), 0), "logical.lhs");
+                        } else if ((*left)->getType()->isPointerTy()) {
+                            left_condition = builder.CreateIsNotNull(*left, "logical.lhs");
+                        } else {
+                            return std::unexpected(unsupported("Logical operators require scalar operands"));
+                        }
+
+                        llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                        llvm::BasicBlock* left_end = builder.GetInsertBlock();
+                        auto* right_block = llvm::BasicBlock::Create(context, "logical.rhs", parent);
+                        auto* merge_block = llvm::BasicBlock::Create(context, "logical.end", parent);
+                        const bool is_and = operation == frontend::Token::Kind::punc_ampersandampersand;
+                        if (is_and) builder.CreateCondBr(left_condition, right_block, merge_block);
+                        else builder.CreateCondBr(left_condition, merge_block, right_block);
+
+                        builder.SetInsertPoint(right_block);
+                        auto right = emit(expression.right, nullptr);
+                        if (!right) return std::unexpected(right.error());
+                        llvm::Value* right_condition = nullptr;
+                        if ((*right)->getType()->isIntegerTy()) {
+                            right_condition = (*right)->getType()->isIntegerTy(1)
+                                ? *right
+                                : builder.CreateICmpNE(*right,
+                                    llvm::ConstantInt::get((*right)->getType(), 0), "logical.rhs");
+                        } else if ((*right)->getType()->isPointerTy()) {
+                            right_condition = builder.CreateIsNotNull(*right, "logical.rhs");
+                        } else {
+                            return std::unexpected(unsupported("Logical operators require scalar operands"));
+                        }
+                        llvm::BasicBlock* right_end = builder.GetInsertBlock();
+                        builder.CreateBr(merge_block);
+
+                        builder.SetInsertPoint(merge_block);
+                        auto* result = builder.CreatePHI(llvm::Type::getInt1Ty(context), 2, "logical.result");
+                        result->addIncoming(llvm::ConstantInt::getBool(context, !is_and),
+                                            left_end);
+                        result->addIncoming(right_condition, right_end);
+                        if (expected && expected != result->getType()) {
+                            if (expected->isIntegerTy()) {
+                                return builder.CreateIntCast(result, expected, false, "logical.cast");
+                            }
+                            return std::unexpected(unsupported("Logical expression type mismatch"));
+                        }
+                        return result;
+                    }
                     auto left = emit(expression.left, comparison || logical ? nullptr : expected);
                     if (!left) return std::unexpected(left.error());
                     if (!(*left)->getType()->isIntegerTy()) {
@@ -912,6 +1046,7 @@ namespace backend {
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
                     ast.is<intermediate::NameExpr>(id) || ast.is<intermediate::IntegerExpr>(id) ||
+                    ast.is<intermediate::BooleanExpr>(id) ||
                     ast.is<intermediate::StringExpr>(id)) {
                     auto result = emit(id, nullptr);
                     if (!result) return std::unexpected(result.error());
