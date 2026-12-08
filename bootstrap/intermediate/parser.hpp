@@ -25,6 +25,8 @@ namespace intermediate {
     struct BinaryExpr;
     struct UnaryExpr;
     struct AssignmentExpr;
+    struct ClassDecl;
+    struct CastExpr;
 
     namespace detail {
 
@@ -484,7 +486,60 @@ namespace intermediate {
             core::Result<Expr::ID> left = std::unexpected(
                 core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
             const auto next_kind = parser.peek_kind();
-            if (next_kind && (*next_kind == frontend::Token::Kind::punc_plus ||
+            bool cast_expression = false;
+            if (next_kind == frontend::Token::Kind::punc_lparen) {
+                usize type_offset = 1;
+                if (parser.peek_kind(type_offset) == frontend::Token::Kind::kw_const) {
+                    ++type_offset;
+                }
+                const auto type_kind = parser.peek_kind(type_offset);
+                bool known_type = false;
+                if (type_kind) {
+                    for (const frontend::Token::Kind candidate : grammar::type_name_kinds) {
+                        if (*type_kind == candidate && *type_kind != frontend::Token::Kind::kw_const &&
+                            *type_kind != frontend::Token::Kind::identifier) {
+                            known_type = true;
+                            break;
+                        }
+                    }
+                    if (*type_kind == frontend::Token::Kind::identifier) {
+                        const std::string_view type_name = parser.text(parser.peek(type_offset));
+                        for (const auto& declaration : ast.template pool<ClassDecl>()) {
+                            if (parser.token_buffer().string_interner().find(declaration.name) == type_name) {
+                                known_type = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (known_type) {
+                    ++type_offset;
+                    while (parser.peek_kind(type_offset) == frontend::Token::Kind::punc_star) {
+                        ++type_offset;
+                    }
+                    if (parser.peek_kind(type_offset) == frontend::Token::Kind::punc_rparen) {
+                        ++type_offset;
+                        const auto operand_kind = parser.peek_kind(type_offset);
+                        cast_expression = operand_kind &&
+                            *operand_kind != frontend::Token::Kind::punc_semicolon &&
+                            *operand_kind != frontend::Token::Kind::punc_comma &&
+                            *operand_kind != frontend::Token::Kind::punc_colon &&
+                            *operand_kind != frontend::Token::Kind::punc_rparen &&
+                            *operand_kind != frontend::Token::Kind::punc_rbracket;
+                    }
+                }
+            }
+            if (cast_expression) {
+                auto open = parser.expect(frontend::Token::Kind::punc_lparen);
+                if (!open) return std::unexpected(open.error());
+                auto target_type = parse_type_name(parser);
+                if (!target_type) return std::unexpected(target_type.error());
+                auto close = parser.expect(frontend::Token::Kind::punc_rparen);
+                if (!close) return std::unexpected(close.error());
+                auto operand = parse_binary_expression(parser, ast, 13);
+                if (!operand) return std::unexpected(operand.error());
+                left = ast.template emplace<CastExpr>(CastExpr{std::move(*target_type), *operand});
+            } else if (next_kind && (*next_kind == frontend::Token::Kind::punc_plus ||
                               *next_kind == frontend::Token::Kind::punc_minus ||
                               *next_kind == frontend::Token::Kind::punc_plusplus ||
                               *next_kind == frontend::Token::Kind::punc_minusminus ||

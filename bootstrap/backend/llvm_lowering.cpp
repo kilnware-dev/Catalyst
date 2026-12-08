@@ -304,6 +304,9 @@ namespace backend {
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID, llvm::Type*)> emit;
             std::function<core::Result<intermediate::TypeSyntax>(intermediate::Expr::ID)> type_of;
             type_of = [&](intermediate::Expr::ID id) -> core::Result<intermediate::TypeSyntax> {
+                if (ast.is<intermediate::CastExpr>(id)) {
+                    return ast.get<intermediate::CastExpr>(id).target_type;
+                }
                 if (ast.is<intermediate::NameExpr>(id)) {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
@@ -417,6 +420,21 @@ namespace backend {
                     llvm::Value* value = lower_string(interner.find(ast.get<intermediate::StringExpr>(id).value), module);
                     if (expected && value->getType() != expected) {
                         return std::unexpected(unsupported("String literal does not match the expected pointer type"));
+                    }
+                    return value;
+                }
+                if (ast.is<intermediate::CastExpr>(id)) {
+                    const auto& cast = ast.get<intermediate::CastExpr>(id);
+                    llvm::Value* value = nullptr;
+                    auto operand = emit(cast.operand, nullptr);
+                    if (!operand) return std::unexpected(operand.error());
+                    value = *operand;
+                    llvm::Type* target_type = lower_type(cast.target_type, context, class_types);
+                    if (!value->getType()->isPointerTy() || !target_type->isPointerTy()) {
+                        return std::unexpected(unsupported("Only pointer casts are currently supported"));
+                    }
+                    if (expected && expected != target_type) {
+                        return std::unexpected(unsupported("Cast result type mismatch"));
                     }
                     return value;
                 }
@@ -1195,7 +1213,7 @@ namespace backend {
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
                     ast.is<intermediate::NameExpr>(id) || ast.is<intermediate::IntegerExpr>(id) ||
                     ast.is<intermediate::BooleanExpr>(id) ||
-                    ast.is<intermediate::StringExpr>(id)) {
+                    ast.is<intermediate::StringExpr>(id) || ast.is<intermediate::CastExpr>(id)) {
                     auto result = emit(id, nullptr);
                     if (!result) return std::unexpected(result.error());
                     return false;

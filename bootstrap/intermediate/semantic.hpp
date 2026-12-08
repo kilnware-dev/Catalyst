@@ -66,6 +66,14 @@ namespace intermediate {
                    target.name == "void" && source.is_const == target.is_const;
         }
 
+        inline bool explicitly_convertible_pointer(const TypeSyntax& source, const TypeSyntax& target) {
+            if (same_type(source, target)) return true;
+            return source.pointer_depth == 1 && target.pointer_depth == 1 &&
+                   ((source.name == "void" && target.name != "void") ||
+                    (source.name != "void" && target.name == "void")) &&
+                   source.is_const == target.is_const;
+        }
+
         template<typename AST>
         void check_call(const AST& ast, const CallExpr& call,
                         const std::unordered_map<std::string, const FunctionDecl*>& functions,
@@ -101,6 +109,30 @@ namespace intermediate {
                     const auto local = locals.find(std::string(tokens.string_interner().find(
                         ast.template get<NameExpr>(argument).name)));
                     compatible = local != locals.end() && implicitly_convertible(local->second, expected);
+                } else if (ast.template is<CastExpr>(argument)) {
+                    const CastExpr& cast = ast.template get<CastExpr>(argument);
+                    std::optional<TypeSyntax> source_type;
+                    if (ast.template is<NameExpr>(cast.operand)) {
+                        const std::string source_name(tokens.string_interner().find(
+                            ast.template get<NameExpr>(cast.operand).name));
+                        const auto source = locals.find(source_name);
+                        if (source != locals.end()) source_type = source->second;
+                    } else if (ast.template is<UnaryExpr>(cast.operand)) {
+                        const UnaryExpr& unary = ast.template get<UnaryExpr>(cast.operand);
+                        if (unary.operation == frontend::Token::Kind::punc_ampersand &&
+                            ast.template is<NameExpr>(unary.operand)) {
+                            const std::string source_name(tokens.string_interner().find(
+                                ast.template get<NameExpr>(unary.operand).name));
+                            const auto source = locals.find(source_name);
+                            if (source != locals.end()) {
+                                source_type = source->second;
+                                ++source_type->pointer_depth;
+                            }
+                        }
+                    }
+                    compatible = source_type &&
+                        explicitly_convertible_pointer(*source_type, cast.target_type) &&
+                        implicitly_convertible(cast.target_type, expected);
                 }
                 if (!compatible) {
                     core::SourceSpan argument_span = call.callee_span;
@@ -289,6 +321,16 @@ namespace intermediate {
 
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                    if (ast.template is<CastExpr>(expression)) {
+                        const CastExpr& cast = ast.template get<CastExpr>(expression);
+                        const auto source_type = expression_type(cast.operand);
+                        if (!source_type) return std::nullopt;
+                        if (same_type(*source_type, cast.target_type)) return cast.target_type;
+                        if (explicitly_convertible_pointer(*source_type, cast.target_type)) {
+                            return cast.target_type;
+                        }
+                        return std::nullopt;
+                    }
                     if (ast.template is<BooleanExpr>(expression)) return TypeSyntax{"bool"};
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
@@ -657,6 +699,12 @@ namespace intermediate {
                                     ast.template get<MemberExpr>(*declaration.initializer).span,
                                     "Member type does not match the variable type or is inaccessible");
                             }
+                        } else if (declaration.initializer && ast.template is<CastExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The cast result does not match the variable type");
+                            }
                         }
                         locals.emplace(name, declaration.type);
                         return;
@@ -688,6 +736,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, source_name.span,
                                     "Cannot assign " + describe_type(source->second) + " to " +
                                     describe_type(*target_type));
+                            }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<CastExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Cast result does not match the assignment target type");
                             }
                         }
                         return;
@@ -806,6 +861,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, initializer.callee_span,
                                                    "Call result type does not match the variable type");
                             }
+                        } else if (declaration.initializer && ast.template is<CastExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*source_type, declaration.type))) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The cast result does not match the variable type");
+                            }
                         } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type) {
@@ -900,6 +962,13 @@ namespace intermediate {
                                     "Cannot assign " + describe_type(source->second) + " to " +
                                     describe_type(*target_type));
                             }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<CastExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, target_span,
+                                    "Cast result does not match the assignment target type");
+                            }
                         }
                         continue;
                     }
@@ -967,6 +1036,12 @@ namespace intermediate {
                         } else if (!implicitly_convertible(target->second->return_type, function.return_type)) {
                             add_semantic_error(diagnostics, call.callee_span,
                                                "Call result type does not match the function return type");
+                        }
+                    } else if (ast.template is<CastExpr>(return_value)) {
+                        const auto value_type = expression_type(return_value);
+                        if (!value_type || !implicitly_convertible(*value_type, function.return_type)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Cast result does not match the function return type");
                         }
                     } else if (ast.template is<BinaryExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
