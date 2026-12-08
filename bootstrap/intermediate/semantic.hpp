@@ -75,6 +75,11 @@ namespace intermediate {
             if (same_type(source, target)) {
                 return true;
             }
+            if (source.array_extents.size() == 1 && target.array_extents.empty() &&
+                target.pointer_depth == source.pointer_depth + 1 && target.name == source.name &&
+                target.is_const == source.is_const) {
+                return true;
+            }
             const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
             return source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
                    target.name == "void" && source.is_const == target.is_const;

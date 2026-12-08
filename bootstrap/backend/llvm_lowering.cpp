@@ -525,6 +525,26 @@ namespace backend {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
+                    if (!local->second.type.array_extents.empty() && expected && expected->isPointerTy()) {
+                        if (local->second.type.array_extents.size() != 1) {
+                            return std::unexpected(unsupported(
+                                "Passing a multidimensional array to a parameter is not supported yet"));
+                        }
+                        llvm::Type* array_type = lower_type(local->second.type, context, class_types);
+                        if (!array_type || !array_type->isArrayTy()) {
+                            return std::unexpected(unsupported("Invalid array argument type"));
+                        }
+                        llvm::Type* element_type = llvm::cast<llvm::ArrayType>(array_type)->getElementType();
+                        llvm::Value* indices[] = {
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
+                        llvm::Value* pointer = builder.CreateInBoundsGEP(
+                            array_type, local->second.slot, indices, "array.argument");
+                        if (pointer->getType() != expected) {
+                            return std::unexpected(unsupported("Array argument element type mismatch"));
+                        }
+                        return pointer;
+                    }
                     llvm::Type* type = lower_type(local->second.type, context, class_types);
                     if (expected && expected != type) return std::unexpected(unsupported("Local type mismatch: " + name));
                     return builder.CreateLoad(type, local->second.slot, "load." + std::to_string(temporary_index++));

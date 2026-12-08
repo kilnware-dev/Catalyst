@@ -1,5 +1,6 @@
 #pragma once
 
+#include "intermediate/constant_expression.hpp"
 #include "intermediate/parser.hpp"
 
 #include <string>
@@ -7,6 +8,34 @@
 #include <vector>
 
 namespace intermediate {
+
+    namespace detail {
+        template<typename AST>
+        core::Result<void> adjust_array_parameter(Parser& parser, AST& ast, TypeSyntax& type) {
+            if (!parser.match(frontend::Token::Kind::punc_lbracket)) return {};
+            if (!parser.check(frontend::Token::Kind::punc_rbracket)) {
+                auto bound = parse_assignment_expression(parser, ast);
+                if (!bound) return std::unexpected(bound.error());
+                auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
+                if (!close) return std::unexpected(close.error());
+                const auto count = evaluate_integer_constant(ast, *bound);
+                if (!count || *count <= 0 ||
+                    static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
+                        parser.current_span(), "An array parameter bound must be a positive integer constant expression"));
+                }
+            } else {
+                auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
+                if (!close) return std::unexpected(close.error());
+            }
+            if (parser.check(frontend::Token::Kind::punc_lbracket)) {
+                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
+                    parser.current_span(), "Multidimensional array parameters are not supported yet"));
+            }
+            ++type.pointer_depth;
+            return {};
+        }
+    } // namespace detail
 
     struct FunctionParameter {
         TypeSyntax type;
@@ -81,6 +110,8 @@ namespace intermediate {
                 if (!parameter_name) {
                     return std::unexpected(parameter_name.error());
                 }
+                auto array_adjustment = detail::adjust_array_parameter(parser, ast, *parameter_type);
+                if (!array_adjustment) return std::unexpected(array_adjustment.error());
                 mangled_name += "_" + parameter_type->name +
                     std::string(parameter_type->pointer_depth, 'p');
                 if (parameter_type->is_const) {
@@ -149,6 +180,8 @@ namespace intermediate {
                 if (!parameter_type) return std::unexpected(parameter_type.error());
                 auto parameter_name = parser.expect(frontend::Token::Kind::identifier);
                 if (!parameter_name) return std::unexpected(parameter_name.error());
+                auto array_adjustment = detail::adjust_array_parameter(parser, ast, *parameter_type);
+                if (!array_adjustment) return std::unexpected(array_adjustment.error());
                 function.parameters.push_back(FunctionParameter{
                     std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
                 if (!parser.match(frontend::Token::Kind::punc_comma)) break;
