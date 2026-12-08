@@ -43,14 +43,16 @@ namespace intermediate {
         inline bool supported_type(const TypeSyntax& type, bool allow_void,
                                    const std::unordered_map<std::string, const ClassDecl*>& classes) {
             if (type.pointer_depth != 0) {
-                return type.name == "char" || type.name == "void" || core::find_integer_type(type.name).has_value() ||
+                return type.name == "char" || type.name == "wchar" || type.name == "wwchar" ||
+                       type.name == "void" || core::find_integer_type(type.name).has_value() ||
                        type.name == "f32" || type.name == "f64" || classes.contains(type.name);
             }
             if (allow_void && type.name == "void") return true;
             if (const auto found = classes.find(type.name); found != classes.end()) {
                 return found->second->is_definition;
             }
-            return type.name == "bool" || type.name == "char" || type.name == "f32" ||
+            return type.name == "bool" || type.name == "char" || type.name == "wchar" ||
+                   type.name == "wwchar" || type.name == "f32" ||
                    type.name == "f64" || core::find_integer_type(type.name).has_value();
         }
 
@@ -304,6 +306,7 @@ namespace intermediate {
                         const auto is_primitive = [](const TypeSyntax& type) {
                             return type.pointer_depth == 0 && (type.name == "void" || type.name == "bool" ||
                                 type.name == "char" || type.name == "f32" || type.name == "f64" ||
+                                type.name == "wchar" || type.name == "wwchar" ||
                                 core::find_integer_type(type.name).has_value());
                         };
                         if (std::all_of(function.parameters.begin(), function.parameters.end(),

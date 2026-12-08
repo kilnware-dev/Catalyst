@@ -63,6 +63,10 @@ namespace backend {
                 base = llvm::Type::getVoidTy(context);
             } else if (type.name == "char") {
                 base = llvm::Type::getInt8Ty(context);
+            } else if (type.name == "wchar") {
+                base = llvm::Type::getInt16Ty(context);
+            } else if (type.name == "wwchar") {
+                base = llvm::Type::getInt32Ty(context);
             } else if (type.name == "bool") {
                 base = llvm::Type::getInt1Ty(context);
             } else if (type.name == "f32") {
