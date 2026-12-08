@@ -502,9 +502,12 @@ namespace intermediate {
                         if (declaration.is_inferred && declaration.initializer) {
                             const bool inferred_const = declaration.type.is_const;
                             const Expr::ID initializer = *declaration.initializer;
-                            if (ast.template is<IntegerExpr>(initializer) || ast.template is<StringExpr>(initializer)) {
+                            if (ast.template is<IntegerExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The type of this literal is not specified well enough for type inference yet");
+                                    "A numeric literal cannot determine the type of an inferred variable");
+                            } else if (ast.template is<StringExpr>(initializer)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
                                 declaration.type.is_const = inferred_const;
@@ -643,9 +646,12 @@ namespace intermediate {
                         if (declaration.is_inferred && declaration.initializer) {
                             const bool inferred_const = declaration.type.is_const;
                             const Expr::ID initializer = *declaration.initializer;
-                            if (ast.template is<IntegerExpr>(initializer) || ast.template is<StringExpr>(initializer)) {
+                            if (ast.template is<IntegerExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The type of this literal is not specified well enough for type inference yet");
+                                    "A numeric literal cannot determine the type of an inferred variable");
+                            } else if (ast.template is<StringExpr>(initializer)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
                                 declaration.type.is_const = inferred_const;
