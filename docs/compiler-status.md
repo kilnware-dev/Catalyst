@@ -41,4 +41,4 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 
 ## Current checkpoint
 
-The compiler builds on the configured Linux/LLVM environment. Recent pushed commits on `codex/ember` add `if`/loop/switch lowering, `discard`, Boolean/pointer unary operations, short-circuit logic, signed integer arithmetic behavior, and the explicit ill-formed numeric-literal inference diagnostic. This checkpoint does not implement the full specification.
+The compiler builds on the configured Linux/LLVM environment. Recent pushed commits on `codex/ember` add `if`/loop/switch lowering, `discard`, Boolean/pointer unary operations, short-circuit logic, signed integer arithmetic behavior, free unary/binary operator overload lowering, and the explicit ill-formed numeric-literal inference diagnostic. Unsupported unary operations on class values now produce diagnostics instead of reaching invalid LLVM operations. This checkpoint does not implement the full specification.
