@@ -1176,11 +1176,20 @@ namespace backend {
                         return false;
                     }
                     llvm::Value* initial_value = nullptr;
+                    if (declaration.has_direct_initializer && !declaration.direct_arguments.empty()) {
+                        if (declaration.direct_arguments.size() != 1) {
+                            return std::unexpected(unsupported(
+                                "Parenthesized initialization currently supports one scalar argument"));
+                        }
+                        auto initial = emit(declaration.direct_arguments.front(), type);
+                        if (!initial) return std::unexpected(initial.error());
+                        initial_value = *initial;
+                    }
                     if (declaration.initializer) {
                         auto initial = emit(*declaration.initializer, type);
                         if (!initial) return std::unexpected(initial.error());
                         initial_value = *initial;
-                    } else {
+                    } else if (!initial_value) {
                         initial_value = llvm::Constant::getNullValue(type);
                     }
                     auto* slot = builder.CreateAlloca(type, nullptr, name);

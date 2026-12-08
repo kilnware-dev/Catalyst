@@ -6,6 +6,7 @@
 
 #include <limits>
 #include <optional>
+#include <vector>
 
 namespace intermediate {
 
@@ -16,6 +17,8 @@ namespace intermediate {
         Name name{};
         core::SourceSpan name_span{};
         std::optional<Expr::ID> initializer;
+        std::vector<Expr::ID> direct_arguments;
+        bool has_direct_initializer = false;
         bool is_inferred = false;
 
         static constexpr auto grammar = grammar::type_name();
@@ -82,6 +85,16 @@ namespace intermediate {
                 if (!semicolon) return std::unexpected(semicolon.error());
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
                     initializer_span, "A braced initializer must be written with '='"));
+            } else if (parser.match(frontend::Token::Kind::punc_lparen)) {
+                declaration.has_direct_initializer = true;
+                while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
+                    auto argument = detail::parse_assignment_expression(parser, ast);
+                    if (!argument) return std::unexpected(argument.error());
+                    declaration.direct_arguments.push_back(*argument);
+                    if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                }
+                auto close = parser.expect(frontend::Token::Kind::punc_rparen);
+                if (!close) return std::unexpected(close.error());
             }
 
             auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);

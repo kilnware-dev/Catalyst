@@ -687,6 +687,52 @@ namespace intermediate {
                         }
                     }
                 };
+                auto validate_direct_initializer = [&](VariableDecl& declaration) {
+                    if (!declaration.has_direct_initializer) return;
+                    const bool class_object = declaration.type.pointer_depth == 0 &&
+                        classes.contains(declaration.type.name);
+                    if (declaration.direct_arguments.empty()) {
+                        if (class_object) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                "Parenthesized class construction is not supported yet");
+                        }
+                        return;
+                    }
+                    if (declaration.direct_arguments.size() > 1 ||
+                        !declaration.type.array_extents.empty()) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Parenthesized initialization currently supports one scalar argument");
+                        return;
+                    }
+                    if (class_object) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Parenthesized class construction is not supported yet");
+                        return;
+                    }
+
+                    const Expr::ID argument = declaration.direct_arguments.front();
+                    bool compatible = false;
+                    if (ast.template is<IntegerExpr>(argument)) {
+                        const auto integer_type = core::find_integer_type(declaration.type.name);
+                        compatible = declaration.type.pointer_depth == 0 && integer_type &&
+                            integer_type->can_represent(ast.template get<IntegerExpr>(argument).value);
+                    } else if (ast.template is<BooleanExpr>(argument)) {
+                        compatible = declaration.type.name == "bool" && declaration.type.pointer_depth == 0;
+                    } else if (ast.template is<StringExpr>(argument)) {
+                        compatible = declaration.type.name == "char" && declaration.type.pointer_depth == 1;
+                    } else {
+                        if (ast.template is<CallExpr>(argument)) {
+                            const CallExpr& call = ast.template get<CallExpr>(argument);
+                            check_call(ast, call, functions, locals, tokens, diagnostics);
+                        }
+                        const auto source_type = expression_type(argument);
+                        compatible = source_type && implicitly_convertible(*source_type, declaration.type);
+                    }
+                    if (!compatible) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Direct initializer does not match " + describe_type(declaration.type));
+                    }
+                };
                 std::function<bool(Expr::ID)> always_returns;
                 always_returns = [&](Expr::ID statement_id) {
                     if (ast.template is<ReturnStmt>(statement_id)) return true;
@@ -890,6 +936,7 @@ namespace intermediate {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
+                        validate_direct_initializer(declaration);
                         if (declaration.initializer &&
                             ast.template is<InitializerListExpr>(*declaration.initializer)) {
                             validate_array_initializer(declaration);
@@ -1094,6 +1141,7 @@ namespace intermediate {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
+                        validate_direct_initializer(declaration);
                         if (declaration.initializer &&
                             ast.template is<InitializerListExpr>(*declaration.initializer)) {
                             validate_array_initializer(declaration);
