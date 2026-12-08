@@ -5,7 +5,7 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 ## Implemented in the bootstrap compiler
 
 - Cross-platform LLVM object/executable backend and system-linker invocation.
-- Lexing of identifiers, keywords, punctuation, C++ comments, integer bases and separators, character/string token forms, raw strings, and multiline strings.
+- Lexing of identifiers against the closed keyword set in the spec (`virtual` remains an identifier), punctuation, C++ comments, integer bases and separators, character/string token forms, raw strings, and multiline strings.
 - Top-level free function declarations/definitions, C linkage declarations, parameters, calls, and omitted return type as `void`.
 - Integer and Boolean expressions, arithmetic/bitwise/comparison operations for the supported integer subset, conditional expressions, short-circuit logical operations, assignment, address-of, indirection, integer/pointer increment, and class-field access.
 - Class forward declarations and definitions containing data fields, access labels, and nested by-value field layouts.
