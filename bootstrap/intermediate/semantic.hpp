@@ -68,14 +68,10 @@ namespace intermediate {
 
         inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
             if (same_type(source, target)) return true;
-            if (source.pointer_depth > 0 && target.pointer_depth == 1 &&
-                source.name == "void" && target.name != "void") {
-                return source.pointer_depth == 1 && source.is_const == target.is_const;
-            }
             if (source.pointer_depth > 0 && target.pointer_depth > 0) {
-                return source.pointer_depth == 1 && target.pointer_depth == 1 &&
-                       source.name != target.name &&
-                       (source.name == "void" || target.name == "void") &&
+                const bool source_is_void_pointer = source.pointer_depth == 1 && source.name == "void";
+                const bool target_is_void_pointer = target.pointer_depth == 1 && target.name == "void";
+                return source_is_void_pointer != target_is_void_pointer &&
                        source.is_const == target.is_const;
             }
             const bool source_is_pointer = source.pointer_depth > 0;
