@@ -33,6 +33,7 @@ namespace intermediate {
         VariableDecl,
         ReturnStmt,
         ClassDecl,
+        SubscriptExpr,
         MemberExpr,
         ConditionalExpr,
         BlockStmt,
@@ -49,7 +50,7 @@ namespace intermediate {
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
         return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, CastExpr, UnaryExpr,
-                      AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr, ConditionalExpr,
+                      AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, ConditionalExpr,
                       BlockStmt, IfStmt, WhileStmt,
                       DoWhileStmt, ForStmt, JumpStmt,
                       SwitchStmt,

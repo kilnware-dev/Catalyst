@@ -37,11 +37,20 @@ namespace intermediate {
             std::string result = type.is_const ? "const " : "";
             result += type.name;
             result.append(type.pointer_depth, '*');
+            for (const usize extent : type.array_extents) {
+                result += "[" + std::to_string(extent) + "]";
+            }
             return result;
         }
 
         inline bool supported_type(const TypeSyntax& type, bool allow_void,
                                    const std::unordered_map<std::string, const ClassDecl*>& classes) {
+            if (!type.array_extents.empty()) {
+                TypeSyntax element_type = type;
+                element_type.array_extents.clear();
+                if (classes.contains(element_type.name)) return false;
+                return supported_type(element_type, false, classes);
+            }
             if (type.pointer_depth != 0) {
                 return type.name == "char" || type.name == "wchar" || type.name == "wwchar" ||
                        type.name == "void" || core::find_integer_type(type.name).has_value() ||
@@ -58,7 +67,8 @@ namespace intermediate {
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
-                   (left.pointer_depth == 0 || left.is_const == right.is_const);
+                   (left.pointer_depth == 0 || left.is_const == right.is_const) &&
+                   left.array_extents == right.array_extents;
         }
 
         inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
@@ -355,6 +365,29 @@ namespace intermediate {
                         const std::string name(interner.find(ast.template get<CallExpr>(expression).callee));
                         const auto found = functions.find(name);
                         if (found != functions.end()) return found->second->return_type;
+                        return std::nullopt;
+                    }
+                    if (ast.template is<SubscriptExpr>(expression)) {
+                        const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(expression);
+                        const auto object_type = expression_type(subscript.object);
+                        if (!object_type) return std::nullopt;
+                        if (ast.template is<IntegerExpr>(subscript.index)) {
+                            // Integer literals have no independent type before conversion.
+                        } else if (const auto index_type = expression_type(subscript.index);
+                                   !index_type || index_type->pointer_depth != 0 ||
+                                   (!core::find_integer_type(index_type->name) && index_type->name != "bool" &&
+                                    index_type->name != "char")) {
+                            return std::nullopt;
+                        }
+                        TypeSyntax result = *object_type;
+                        if (!result.array_extents.empty()) {
+                            result.array_extents.erase(result.array_extents.begin());
+                            return result;
+                        }
+                        if (result.pointer_depth > 0) {
+                            --result.pointer_depth;
+                            return result;
+                        }
                         return std::nullopt;
                     }
                     if (ast.template is<ConditionalExpr>(expression)) {
@@ -784,6 +817,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Cast result does not match the assignment target type");
                             }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<SubscriptExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Subscript result does not match the assignment target type");
+                            }
                         }
                         return;
                     }
@@ -911,17 +951,19 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The cast result does not match the variable type");
                             }
-                        } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer &&
+                                   (ast.template is<MemberExpr>(*declaration.initializer) ||
+                                    ast.template is<SubscriptExpr>(*declaration.initializer))) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type) {
                                 add_semantic_error(diagnostics,
-                                    ast.template get<MemberExpr>(*declaration.initializer).span,
-                                    "Unknown or inaccessible class member in initializer");
+                                    declaration.name_span,
+                                    "Invalid member or subscript expression in initializer");
                             } else if (!declaration.is_inferred &&
                                        !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics,
-                                    ast.template get<MemberExpr>(*declaration.initializer).span,
-                                    "Member type does not match the variable type");
+                                    declaration.name_span,
+                                    "Initializer expression type does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0 &&
@@ -1016,6 +1058,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, target_span,
                                     "Cast result does not match the assignment target type");
                             }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<SubscriptExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, target_span,
+                                    "Subscript result does not match the assignment target type");
+                            }
                         }
                         continue;
                     }
@@ -1071,6 +1120,12 @@ namespace intermediate {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Cannot return " + describe_type(*value_type) + " from a function returning " +
                                                    describe_type(function.return_type));
+                        }
+                    } else if (ast.template is<SubscriptExpr>(return_value)) {
+                        const auto value_type = expression_type(return_value);
+                        if (!value_type || !implicitly_convertible(*value_type, function.return_type)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Subscript result does not match the function return type");
                         }
                     } else if (ast.template is<CallExpr>(return_value)) {
                         const auto& call = ast.template get<CallExpr>(return_value);

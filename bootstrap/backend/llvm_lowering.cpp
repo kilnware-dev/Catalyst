@@ -17,6 +17,7 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <functional>
+#include <array>
 #include <bit>
 #include <algorithm>
 #include <string>
@@ -87,6 +88,10 @@ namespace backend {
 
             for (usize depth = 0; depth < type.pointer_depth; ++depth) {
                 base = llvm::PointerType::get(context, 0);
+            }
+
+            for (auto extent = type.array_extents.rbegin(); extent != type.array_extents.rend(); ++extent) {
+                base = llvm::ArrayType::get(base, *extent);
             }
 
             return base;
@@ -322,6 +327,20 @@ namespace backend {
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     return local->second.type;
                 }
+                if (ast.is<intermediate::SubscriptExpr>(id)) {
+                    const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
+                    auto object_type = type_of(subscript.object);
+                    if (!object_type) return std::unexpected(object_type.error());
+                    if (!object_type->array_extents.empty()) {
+                        object_type->array_extents.erase(object_type->array_extents.begin());
+                        return *object_type;
+                    }
+                    if (object_type->pointer_depth == 0) {
+                        return std::unexpected(unsupported("Subscript requires an array or pointer operand"));
+                    }
+                    --object_type->pointer_depth;
+                    return *object_type;
+                }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& unary = ast.get<intermediate::UnaryExpr>(id);
                     auto operand_type = type_of(unary.operand);
@@ -376,6 +395,40 @@ namespace backend {
                     auto value_type = type_of(id);
                     if (!value_type) return std::unexpected(value_type.error());
                     return std::pair<llvm::Value*, intermediate::TypeSyntax>{*pointer, *value_type};
+                }
+                if (ast.is<intermediate::SubscriptExpr>(id)) {
+                    const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
+                    auto object_type = type_of(subscript.object);
+                    if (!object_type) return std::unexpected(object_type.error());
+                    auto index = emit(subscript.index, nullptr);
+                    if (!index) return std::unexpected(index.error());
+                    llvm::Value* element_address = nullptr;
+                    if (!object_type->array_extents.empty()) {
+                        auto array = emit_lvalue(subscript.object);
+                        if (!array) return std::unexpected(array.error());
+                        llvm::Type* array_type = lower_type(*object_type, context, class_types);
+                        if (!array_type || !array_type->isArrayTy()) {
+                            return std::unexpected(unsupported("Invalid array type in subscript"));
+                        }
+                        llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0);
+                        const std::array<llvm::Value*, 2> indices{zero, *index};
+                        element_address = builder.CreateInBoundsGEP(
+                            array_type, array->first, indices, "array.element.addr");
+                    } else {
+                        if (object_type->pointer_depth == 0) {
+                            return std::unexpected(unsupported("Subscript requires an array or pointer operand"));
+                        }
+                        --object_type->pointer_depth;
+                        llvm::Type* element_type = lower_type(*object_type, context, class_types);
+                        if (!element_type) return std::unexpected(unsupported("Unsupported subscript element type"));
+                        auto pointer = emit(subscript.object, nullptr);
+                        if (!pointer) return std::unexpected(pointer.error());
+                        element_address = builder.CreateInBoundsGEP(
+                            element_type, *pointer, *index, "pointer.element.addr");
+                    }
+                    auto value_type = type_of(id);
+                    if (!value_type) return std::unexpected(value_type.error());
+                    return std::pair<llvm::Value*, intermediate::TypeSyntax>{element_address, *value_type};
                 }
                 if (!ast.is<intermediate::MemberExpr>(id)) {
                     return std::unexpected(unsupported("Assignment target is not an lvalue"));
@@ -484,6 +537,17 @@ namespace backend {
                                                             "member." + std::to_string(temporary_index++));
                     if (expected && value->getType() != expected) {
                         return std::unexpected(unsupported("Member expression type mismatch"));
+                    }
+                    return value;
+                }
+                if (ast.is<intermediate::SubscriptExpr>(id)) {
+                    auto location = emit_lvalue(id);
+                    if (!location) return std::unexpected(location.error());
+                    llvm::Type* type = lower_type(location->second, context, class_types);
+                    llvm::Value* value = builder.CreateLoad(type, location->first,
+                        "element." + std::to_string(temporary_index++));
+                    if (expected && value->getType() != expected) {
+                        return std::unexpected(unsupported("Subscript expression type mismatch"));
                     }
                     return value;
                 }
@@ -1304,6 +1368,7 @@ namespace backend {
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
+                    ast.is<intermediate::SubscriptExpr>(id) ||
                     ast.is<intermediate::NameExpr>(id) || ast.is<intermediate::IntegerExpr>(id) ||
                     ast.is<intermediate::BooleanExpr>(id) ||
                     ast.is<intermediate::StringExpr>(id) || ast.is<intermediate::CastExpr>(id)) {

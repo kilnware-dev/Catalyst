@@ -1,7 +1,9 @@
 #pragma once
 
 #include "intermediate/parser.hpp"
+#include "intermediate/constant_expression.hpp"
 
+#include <limits>
 #include <optional>
 
 namespace intermediate {
@@ -36,6 +38,22 @@ namespace intermediate {
             declaration.name = name->text;
             declaration.name_span = parser.span(*name);
 
+            if (!declaration.is_inferred) {
+                while (parser.match(frontend::Token::Kind::punc_lbracket)) {
+                    auto bound = detail::parse_expression(parser, ast);
+                    if (!bound) return std::unexpected(bound.error());
+                    auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
+                    if (!close) return std::unexpected(close.error());
+                    const auto count = evaluate_integer_constant(ast, *bound);
+                    if (!count || *count <= 0 ||
+                        static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
+                        return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
+                            parser.current_span(), "An array bound must be a positive integer constant expression"));
+                    }
+                    declaration.type.array_extents.push_back(static_cast<usize>(*count));
+                }
+            }
+
             if (declaration.is_inferred || parser.match(frontend::Token::Kind::punc_equal)) {
                 if (declaration.is_inferred && !parser.match(frontend::Token::Kind::punc_equal)) {
                     return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
@@ -44,9 +62,6 @@ namespace intermediate {
                 auto initializer = detail::parse_expression(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
-            } else if (is_const) {
-                return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
-                                                   "A const variable requires an initializer"));
             }
 
             auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
