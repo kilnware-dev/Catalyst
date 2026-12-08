@@ -65,6 +65,15 @@ namespace intermediate {
                 return *current;
             }
 
+            const frontend::Token& peek(usize lookahead) const {
+                auto token = current;
+                while (lookahead-- > 0 && token != end) ++token;
+                if (token == end || token->kind == eof_kind) {
+                    throw std::runtime_error("Unexpected EOF");
+                }
+                return *token;
+            }
+
             core::Result<frontend::Token> consume() {
                 if (eof()) { return std::unexpected(core::Error(core::ErrorCode::UnexpectedEOF, current_span())); }
                 auto token = *current;

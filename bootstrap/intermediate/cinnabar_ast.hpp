@@ -34,6 +34,9 @@ namespace intermediate {
         BlockStmt,
         IfStmt,
         WhileStmt,
+        DoWhileStmt,
+        ForStmt,
+        JumpStmt,
         FunctionDecl,
         ExternalFunctionDecl>;
 
@@ -41,6 +44,7 @@ namespace intermediate {
         return parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
                       AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr, ConditionalExpr,
                       BlockStmt, IfStmt, WhileStmt,
+                      DoWhileStmt, ForStmt, JumpStmt,
                       FunctionDecl, ExternalFunctionDecl>(tokens);
     }
 

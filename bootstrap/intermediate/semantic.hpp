@@ -347,6 +347,7 @@ namespace intermediate {
                     return false;
                 };
                 std::function<void(Expr::ID)> analyze_nested;
+                usize loop_depth = 0;
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<BlockStmt>(statement_id)) {
                         const auto saved_locals = locals;
@@ -385,8 +386,47 @@ namespace intermediate {
                                                "A while condition must be implicitly convertible to bool");
                         }
                         const auto saved_locals = locals;
+                        ++loop_depth;
                         analyze_nested(loop.body);
+                        --loop_depth;
                         locals = saved_locals;
+                        return;
+                    }
+                    if (ast.template is<DoWhileStmt>(statement_id)) {
+                        const DoWhileStmt& loop = ast.template get<DoWhileStmt>(statement_id);
+                        if (!is_condition(loop.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A do-while condition must be implicitly convertible to bool");
+                        }
+                        const auto saved_locals = locals;
+                        ++loop_depth;
+                        analyze_nested(loop.body);
+                        --loop_depth;
+                        locals = saved_locals;
+                        return;
+                    }
+                    if (ast.template is<ForStmt>(statement_id)) {
+                        const ForStmt& loop = ast.template get<ForStmt>(statement_id);
+                        const auto saved_locals = locals;
+                        if (loop.initializer) analyze_nested(*loop.initializer);
+                        if (loop.condition && !is_condition(*loop.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A for condition must be implicitly convertible to bool");
+                        }
+                        ++loop_depth;
+                        analyze_nested(loop.body);
+                        --loop_depth;
+                        if (loop.iteration) analyze_nested(*loop.iteration);
+                        locals = saved_locals;
+                        return;
+                    }
+                    if (ast.template is<JumpStmt>(statement_id)) {
+                        if (loop_depth == 0) {
+                            const JumpStmt& jump = ast.template get<JumpStmt>(statement_id);
+                            add_semantic_error(diagnostics, function.name_span,
+                                jump.is_continue ? "continue is only valid inside a loop" :
+                                                   "break is only valid inside a loop or switch");
+                        }
                         return;
                     }
                     if (ast.template is<VariableDecl>(statement_id)) {
@@ -528,6 +568,10 @@ namespace intermediate {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A while condition must be implicitly convertible to bool");
                         }
+                        continue;
+                    }
+                    if (ast.template is<DoWhileStmt>(statement_id) || ast.template is<ForStmt>(statement_id)) {
+                        analyze_nested(statement_id);
                         continue;
                     }
 

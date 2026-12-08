@@ -562,6 +562,7 @@ namespace backend {
                 return std::unexpected(unsupported("Unsupported expression"));
             };
 
+            std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loop_targets;
             std::function<core::Result<bool>(intermediate::Expr::ID)> emit_statement;
             emit_statement = [&](intermediate::Expr::ID id) -> core::Result<bool> {
                 if (ast.is<intermediate::VariableDecl>(id)) {
@@ -661,12 +662,98 @@ namespace backend {
 
                     const auto saved_locals = locals;
                     builder.SetInsertPoint(body_block);
+                    loop_targets.emplace_back(exit_block, condition_block);
                     auto body_terminated = emit_statement(statement.body);
+                    loop_targets.pop_back();
                     if (!body_terminated) return std::unexpected(body_terminated.error());
                     if (!*body_terminated) builder.CreateBr(condition_block);
                     locals = saved_locals;
                     builder.SetInsertPoint(exit_block);
                     return false;
+                }
+                if (ast.is<intermediate::DoWhileStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::DoWhileStmt>(id);
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* body_block = llvm::BasicBlock::Create(context, "do.body", parent);
+                    auto* condition_block = llvm::BasicBlock::Create(context, "do.condition", parent);
+                    auto* exit_block = llvm::BasicBlock::Create(context, "do.end", parent);
+                    builder.CreateBr(body_block);
+                    const auto saved_locals = locals;
+                    builder.SetInsertPoint(body_block);
+                    loop_targets.emplace_back(exit_block, condition_block);
+                    auto body_terminated = emit_statement(statement.body);
+                    loop_targets.pop_back();
+                    if (!body_terminated) return std::unexpected(body_terminated.error());
+                    if (!*body_terminated) builder.CreateBr(condition_block);
+                    locals = saved_locals;
+                    builder.SetInsertPoint(condition_block);
+                    auto condition = emit(statement.condition, nullptr);
+                    if (!condition) return std::unexpected(condition.error());
+                    if (!(*condition)->getType()->isIntegerTy()) return std::unexpected(unsupported("A do-while condition must be convertible to bool"));
+                    llvm::Value* condition_value = *condition;
+                    if (!condition_value->getType()->isIntegerTy(1)) {
+                        condition_value = builder.CreateICmpNE(condition_value,
+                            llvm::ConstantInt::get(condition_value->getType(), 0), "do.condition.value");
+                    }
+                    builder.CreateCondBr(condition_value, body_block, exit_block);
+                    builder.SetInsertPoint(exit_block);
+                    return false;
+                }
+                if (ast.is<intermediate::ForStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::ForStmt>(id);
+                    const auto saved_locals = locals;
+                    if (statement.initializer) {
+                        if (ast.is<intermediate::VariableDecl>(*statement.initializer)) {
+                            auto initialized = emit_statement(*statement.initializer);
+                            if (!initialized) return std::unexpected(initialized.error());
+                        } else {
+                            auto initialized = emit(*statement.initializer, nullptr);
+                            if (!initialized) return std::unexpected(initialized.error());
+                        }
+                    }
+                    const auto loop_locals = locals;
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* condition_block = llvm::BasicBlock::Create(context, "for.condition", parent);
+                    auto* body_block = llvm::BasicBlock::Create(context, "for.body", parent);
+                    auto* iteration_block = llvm::BasicBlock::Create(context, "for.iteration", parent);
+                    auto* exit_block = llvm::BasicBlock::Create(context, "for.end", parent);
+                    builder.CreateBr(condition_block);
+                    builder.SetInsertPoint(condition_block);
+                    if (statement.condition) {
+                        auto condition = emit(*statement.condition, nullptr);
+                        if (!condition) return std::unexpected(condition.error());
+                        if (!(*condition)->getType()->isIntegerTy()) return std::unexpected(unsupported("A for condition must be convertible to bool"));
+                        llvm::Value* condition_value = *condition;
+                        if (!condition_value->getType()->isIntegerTy(1)) {
+                            condition_value = builder.CreateICmpNE(condition_value,
+                                llvm::ConstantInt::get(condition_value->getType(), 0), "for.condition.value");
+                        }
+                        builder.CreateCondBr(condition_value, body_block, exit_block);
+                    } else {
+                        builder.CreateBr(body_block);
+                    }
+                    builder.SetInsertPoint(body_block);
+                    loop_targets.emplace_back(exit_block, iteration_block);
+                    auto body_terminated = emit_statement(statement.body);
+                    loop_targets.pop_back();
+                    if (!body_terminated) return std::unexpected(body_terminated.error());
+                    if (!*body_terminated) builder.CreateBr(iteration_block);
+                    locals = loop_locals;
+                    builder.SetInsertPoint(iteration_block);
+                    if (statement.iteration) {
+                        auto iteration = emit(*statement.iteration, nullptr);
+                        if (!iteration) return std::unexpected(iteration.error());
+                    }
+                    builder.CreateBr(condition_block);
+                    builder.SetInsertPoint(exit_block);
+                    locals = saved_locals;
+                    return false;
+                }
+                if (ast.is<intermediate::JumpStmt>(id)) {
+                    if (loop_targets.empty()) return std::unexpected(unsupported("Loop jump outside a loop"));
+                    const auto& target = loop_targets.back();
+                    builder.CreateBr(ast.get<intermediate::JumpStmt>(id).is_continue ? target.second : target.first);
+                    return true;
                 }
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
