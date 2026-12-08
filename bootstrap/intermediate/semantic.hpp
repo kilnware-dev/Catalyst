@@ -764,6 +764,13 @@ namespace intermediate {
                 usize loop_depth = 0;
                 usize switch_depth = 0;
                 analyze_nested = [&](Expr::ID statement_id) {
+                    if (ast.template is<VariableDeclGroup>(statement_id)) {
+                        for (const Expr::ID declaration :
+                             ast.template get<VariableDeclGroup>(statement_id).declarations) {
+                            analyze_nested(declaration);
+                        }
+                        return;
+                    }
                     if (ast.template is<BlockStmt>(statement_id)) {
                         const auto saved_locals = locals;
                         bool terminated = false;
@@ -1099,6 +1106,14 @@ namespace intermediate {
                         ast.template is<JumpStmt>(statement_id) || ast.template is<DiscardStmt>(statement_id)) {
                         analyze_nested(statement_id);
                         if (always_returns(statement_id)) saw_return = true;
+                        continue;
+                    }
+
+                    if (ast.template is<VariableDeclGroup>(statement_id)) {
+                        for (const Expr::ID declaration :
+                             ast.template get<VariableDeclGroup>(statement_id).declarations) {
+                            analyze_nested(declaration);
+                        }
                         continue;
                     }
 

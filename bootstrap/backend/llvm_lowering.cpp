@@ -1145,6 +1145,15 @@ namespace backend {
             std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loop_targets;
             std::function<core::Result<bool>(intermediate::Expr::ID)> emit_statement;
             emit_statement = [&](intermediate::Expr::ID id) -> core::Result<bool> {
+                if (ast.is<intermediate::VariableDeclGroup>(id)) {
+                    for (const intermediate::Expr::ID declaration :
+                         ast.get<intermediate::VariableDeclGroup>(id).declarations) {
+                        auto result = emit_statement(declaration);
+                        if (!result) return std::unexpected(result.error());
+                        if (*result) return true;
+                    }
+                    return false;
+                }
                 if (ast.is<intermediate::VariableDecl>(id)) {
                     const auto& declaration = ast.get<intermediate::VariableDecl>(id);
                     const std::string name(interner.find(declaration.name));
@@ -1316,7 +1325,8 @@ namespace backend {
                     const auto& statement = ast.get<intermediate::ForStmt>(id);
                     const auto saved_locals = locals;
                     if (statement.initializer) {
-                        if (ast.is<intermediate::VariableDecl>(*statement.initializer)) {
+                        if (ast.is<intermediate::VariableDecl>(*statement.initializer) ||
+                            ast.is<intermediate::VariableDeclGroup>(*statement.initializer)) {
                             auto initialized = emit_statement(*statement.initializer);
                             if (!initialized) return std::unexpected(initialized.error());
                         } else {

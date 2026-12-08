@@ -10,7 +10,7 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 - Void functions accept `return expression;` when the expression itself has type `void`; value-producing return operands are rejected.
 - Integer and Boolean expressions, arithmetic/bitwise/comparison operations for the supported integer subset, conditional expressions, short-circuit logical operations, assignment, address-of, indirection, integer/pointer increment, and class-field access.
 - Class forward declarations and definitions containing data fields, access labels, nested by-value field layouts, and fixed arrays of supported non-class element types.
-- Typed local variables, restricted `var` inference, default zero initialization for supported local scalar types, and member-field reads/writes.
+- Typed local variables, comma-separated declarators with per-name array bounds/initializers, restricted `var` inference, default zero initialization for supported local scalar types, and member-field reads/writes.
 - Parenthesized direct initialization for supported scalar locals with one argument; class construction and constructor selection remain incomplete.
 - `if`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return`, and `discard` for the supported AST/value subset.
 - Semantic diagnostics for supported declarations, control-flow conditions, duplicate definitions/cases, invalid jumps, and several type/access errors.
