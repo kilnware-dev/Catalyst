@@ -52,6 +52,8 @@ namespace intermediate {
                 kind == Kind::punc_exclamation || kind == Kind::punc_tilde ||
                 kind == Kind::punc_plusplus || kind == Kind::punc_minusminus ||
                 kind == Kind::punc_lchevron_lchevron || kind == Kind::punc_rchevron_rchevron ||
+                kind == Kind::punc_ampersandampersand || kind == Kind::punc_pipepipe ||
+                kind == Kind::punc_spaceship ||
                 kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal ||
                 kind == Kind::punc_lchevron || kind == Kind::punc_rchevron ||
                 kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;

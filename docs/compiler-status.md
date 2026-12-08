@@ -16,12 +16,12 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 ## Partially implemented
 
 - **Lexical literals:** the lexer recognizes character, floating-point, prefixed, raw, and multiline forms; the parser/backend do not implement every corresponding type and value rule. Narrow string decoding supports the common escapes, octal/hex escapes, universal escapes, raw strings, and multiline strings. Encoding and prefixed code-unit semantics remain incomplete.
-- **Expressions:** implemented precedence covers only a subset. `<=>`, comma, scope resolution, pointer-to-member, casts, `sizeof`, `alignof`, `typeid`, `noexcept`, deletion, result dispatch, relocation, and construction expressions are not implemented. Some syntax is defined while its operation semantics remain open in the spec.
+- **Expressions:** implemented precedence covers only a subset. Built-in `<=>`, comma, scope resolution, pointer-to-member, casts, `sizeof`, `alignof`, `typeid`, `noexcept`, deletion, result dispatch, relocation, and construction expressions are not implemented. Free `<=>` overloads are supported. Some syntax is defined while its operation semantics remain open in the spec.
 - **Classes:** data layout and field access work. Class methods, explicit object parameters, constructors, initializer lists, constructor failure, destructors, and member-call mutability are not implemented.
 - **Types and conversions:** primitive integer, Boolean, character/pointer, `void`, and class types are only partially supported. `const` and `mut` qualification is incomplete. Built-in numeric/pointer conversions and user-defined conversions/overload resolution are incomplete.
 - **Control flow:** basic switch dispatch and fallthrough work for integer literal case labels in compound switch bodies. General constant-expression cases, enum cases, switch bodies in every grammatical form, and full object cleanup on control transfer are incomplete.
 - **Calls:** arguments are lowered in source order. Member calls and `@` mutability checks are not implemented.
-- **Operator overloads:** free unary and binary overload declarations and calls in operator notation are implemented for the current supported subset. Resolution currently supports exact type matches and representable integer literals; member operator declarations, conversion ranking, and full candidate ranking are not implemented.
+- **Operator overloads:** free unary and binary overload declarations and calls in operator notation are implemented for the current supported subset, including logical operators and `<=>`. Resolution currently supports exact type matches and representable integer literals; member operator declarations, compound-assignment overloads, conversion ranking, and full candidate ranking are not implemented.
 
 ## Not implemented yet
 
