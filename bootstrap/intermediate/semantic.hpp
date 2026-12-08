@@ -153,6 +153,35 @@ namespace intermediate {
                     compatible = source_type &&
                         supported_explicit_cast(*source_type, cast.target_type) &&
                         implicitly_convertible(cast.target_type, expected);
+                } else if (ast.template is<BinaryExpr>(argument) &&
+                           ast.template get<BinaryExpr>(argument).operation ==
+                               frontend::Token::Kind::punc_comma) {
+                    const Expr::ID result = ast.template get<BinaryExpr>(argument).right;
+                    if (ast.template is<IntegerExpr>(result)) {
+                        const auto type = core::find_integer_type(expected.name);
+                        compatible = expected.pointer_depth == 0 && type &&
+                                     type->can_represent(ast.template get<IntegerExpr>(result).value);
+                    } else if (ast.template is<NameExpr>(result)) {
+                        const std::string result_name(tokens.string_interner().find(
+                            ast.template get<NameExpr>(result).name));
+                        const auto local = locals.find(result_name);
+                        compatible = local != locals.end() && implicitly_convertible(local->second, expected);
+                    } else if (ast.template is<AssignmentExpr>(result)) {
+                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(result);
+                        if (ast.template is<NameExpr>(assignment.target)) {
+                            const std::string result_name(tokens.string_interner().find(
+                                ast.template get<NameExpr>(assignment.target).name));
+                            const auto local = locals.find(result_name);
+                            compatible = local != locals.end() &&
+                                         implicitly_convertible(local->second, expected);
+                        }
+                    } else if (ast.template is<CallExpr>(result)) {
+                        const std::string result_name(tokens.string_interner().find(
+                            ast.template get<CallExpr>(result).callee));
+                        const auto result_function = functions.find(result_name);
+                        compatible = result_function != functions.end() &&
+                            implicitly_convertible(result_function->second->return_type, expected);
+                    }
                 }
                 if (!compatible) {
                     core::SourceSpan argument_span = call.callee_span;
@@ -424,6 +453,9 @@ namespace intermediate {
                             }
                         }
                         if (selected_operator && !ambiguous_operator) return selected_operator->return_type;
+                        if (operation == frontend::Token::Kind::punc_comma && !ambiguous_operator) {
+                            return expression_type(binary.right);
+                        }
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
                         if (operation == frontend::Token::Kind::punc_minus &&

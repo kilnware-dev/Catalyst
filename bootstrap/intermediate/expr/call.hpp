@@ -33,7 +33,7 @@ namespace intermediate {
             auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
             if (!open_paren) return std::unexpected(open_paren.error());
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
-                auto argument = detail::parse_expression(parser, ast);
+                auto argument = detail::parse_assignment_expression(parser, ast);
                 if (!argument) return std::unexpected(argument.error());
                 call.arguments.push_back(*argument);
                 if (!parser.match(frontend::Token::Kind::punc_comma)) break;

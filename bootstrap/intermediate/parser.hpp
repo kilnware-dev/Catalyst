@@ -142,6 +142,7 @@ namespace intermediate {
         };
 
         template<typename AST> core::Result<Expr::ID> parse_expression(Parser&, AST&);
+        template<typename AST> core::Result<Expr::ID> parse_assignment_expression(Parser&, AST&);
         template<typename AST> core::Result<Expr::ID> parse_binary_expression(Parser&, AST&, int);
         template<typename AST> core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
         template<typename AST> core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
@@ -553,7 +554,7 @@ namespace intermediate {
                 if (!operand) return std::unexpected(operand.error());
                 left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *operand});
             } else if (parser.match(frontend::Token::Kind::punc_lparen)) {
-                left = parse_binary_expression(parser, ast, 0);
+                left = parse_expression(parser, ast);
                 if (!left) return std::unexpected(left.error());
                 auto close = parser.expect(frontend::Token::Kind::punc_rparen);
                 if (!close) return std::unexpected(close.error());
@@ -600,6 +601,19 @@ namespace intermediate {
 
         template<typename AST>
         core::Result<Expr::ID> parse_expression(Parser& parser, AST& ast) {
+            auto left = parse_assignment_expression(parser, ast);
+            if (!left) return std::unexpected(left.error());
+            while (parser.match(frontend::Token::Kind::punc_comma)) {
+                auto right = parse_assignment_expression(parser, ast);
+                if (!right) return std::unexpected(right.error());
+                left = ast.template emplace<BinaryExpr>(BinaryExpr{
+                    *left, frontend::Token::Kind::punc_comma, *right});
+            }
+            return left;
+        }
+
+        template<typename AST>
+        core::Result<Expr::ID> parse_assignment_expression(Parser& parser, AST& ast) {
             return parse_binary_expression(parser, ast, 0);
         }
 

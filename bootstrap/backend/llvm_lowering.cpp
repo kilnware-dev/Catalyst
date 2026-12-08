@@ -856,6 +856,11 @@ namespace backend {
                         }
                         return result;
                     }
+                    if (operation == frontend::Token::Kind::punc_comma) {
+                        auto discarded = emit(expression.left, nullptr);
+                        if (!discarded) return std::unexpected(discarded.error());
+                        return emit(expression.right, expected);
+                    }
                     if (operation == frontend::Token::Kind::punc_minus) {
                         const auto left_type = type_of(expression.left);
                         const auto right_type = type_of(expression.right);

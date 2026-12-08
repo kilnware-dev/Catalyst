@@ -40,7 +40,7 @@ namespace intermediate {
 
             if (!declaration.is_inferred) {
                 while (parser.match(frontend::Token::Kind::punc_lbracket)) {
-                    auto bound = detail::parse_expression(parser, ast);
+                    auto bound = detail::parse_assignment_expression(parser, ast);
                     if (!bound) return std::unexpected(bound.error());
                     auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
                     if (!close) return std::unexpected(close.error());
@@ -59,7 +59,7 @@ namespace intermediate {
                     return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
                                                        "An inferred variable requires an initializer"));
                 }
-                auto initializer = detail::parse_expression(parser, ast);
+                auto initializer = detail::parse_assignment_expression(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
             }

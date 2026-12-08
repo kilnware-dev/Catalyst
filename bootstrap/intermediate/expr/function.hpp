@@ -47,6 +47,7 @@ namespace intermediate {
             using Kind = frontend::Token::Kind;
             const Kind kind = operation->kind;
             const bool supported = kind == Kind::punc_plus || kind == Kind::punc_minus ||
+                kind == Kind::punc_comma ||
                 kind == Kind::punc_star || kind == Kind::punc_slash || kind == Kind::punc_percent ||
                 kind == Kind::punc_ampersand || kind == Kind::punc_pipe || kind == Kind::punc_caret ||
                 kind == Kind::punc_exclamation || kind == Kind::punc_tilde ||

@@ -230,7 +230,7 @@ namespace intermediate {
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
                 Clause clause = Clause();
                 if (parser.match(frontend::Token::Kind::kw_case)) {
-                    auto value = detail::parse_expression(parser, ast);
+                    auto value = detail::parse_assignment_expression(parser, ast);
                     if (!value) return std::unexpected(value.error());
                     clause.value = *value;
                 } else if (!parser.match(frontend::Token::Kind::kw_default)) {
