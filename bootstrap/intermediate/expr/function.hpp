@@ -63,6 +63,7 @@ namespace intermediate {
         using Name = frontend::Token::Symbol;
 
         Name name{};
+        std::optional<Name> owner_class;
         core::SourceSpan name_span{};
         TypeSyntax return_type{"void"};
         std::vector<FunctionParameter> parameters;
@@ -70,11 +71,19 @@ namespace intermediate {
         bool is_definition = false;
         bool c_linkage = false;
         bool is_variadic = false;
+        bool has_object_parameter = false;
+        bool object_is_mutable = false;
         std::optional<frontend::Token::Kind> operator_kind;
         std::string operator_link_name;
 
         std::string link_name(const StringInterner& interner) const {
-            return operator_kind ? operator_link_name : std::string(interner.find(name));
+            if (operator_kind) return operator_link_name;
+            const std::string function_name(interner.find(name));
+            if (!owner_class) return function_name;
+
+            const std::string class_name(interner.find(*owner_class));
+            return "__cinnabar_member_" + std::to_string(class_name.size()) + "_" + class_name + "_" +
+                std::to_string(function_name.size()) + "_" + function_name;
         }
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
@@ -165,8 +174,10 @@ namespace intermediate {
         }
 
         template<typename AST>
-        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast,
+                                           std::optional<Name> owner_class = std::nullopt) {
             FunctionDecl function;
+            function.owner_class = owner_class;
             if (parser.match(frontend::Token::Kind::kw_extern)) {
                 auto linkage = parser.expect(frontend::Token::Kind::string_literal);
                 if (!linkage) return std::unexpected(linkage.error());
@@ -191,6 +202,31 @@ namespace intermediate {
                 if (parser.match(frontend::Token::Kind::punc_ellipsis)) {
                     function.is_variadic = true;
                     break;
+                }
+                const bool mutable_this =
+                    parser.peek_kind() == frontend::Token::Kind::kw_mut &&
+                    parser.peek_kind(1) == frontend::Token::Kind::kw_this;
+                if (parser.peek_kind() == frontend::Token::Kind::kw_this || mutable_this) {
+                    if (!owner_class) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                            parser.current_span(), "An explicit object parameter is only valid on a class member"));
+                    }
+                    if (!function.parameters.empty()) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                            parser.current_span(), "The explicit object parameter must be first"));
+                    }
+                    if (mutable_this) parser.match(frontend::Token::Kind::kw_mut);
+                    auto object_parameter = parser.expect(frontend::Token::Kind::kw_this);
+                    if (!object_parameter) return std::unexpected(object_parameter.error());
+                    TypeSyntax object_type;
+                    object_type.name = std::string(parser.token_buffer().string_interner().find(*owner_class));
+                    object_type.is_const = !mutable_this;
+                    function.has_object_parameter = true;
+                    function.object_is_mutable = mutable_this;
+                    function.parameters.push_back(FunctionParameter{
+                        std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
+                    if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                    continue;
                 }
                 auto parameter_type = detail::parse_type_name(parser);
                 if (!parameter_type) return std::unexpected(parameter_type.error());

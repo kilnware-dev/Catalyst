@@ -27,6 +27,7 @@ namespace intermediate {
     struct AssignmentExpr;
     struct ClassDecl;
     struct CastExpr;
+    struct NameExpr;
 
     namespace detail {
 
@@ -500,6 +501,7 @@ namespace intermediate {
         core::Result<Expr::ID> parse_binary_expression(Parser& parser, AST& ast, int minimum_precedence) {
             core::Result<Expr::ID> left = std::unexpected(
                 core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
+            const bool requests_mutable_access = parser.match(frontend::Token::Kind::punc_at);
             const auto next_kind = parser.peek_kind();
             bool cast_expression = false;
             if (next_kind == frontend::Token::Kind::punc_lparen) {
@@ -574,6 +576,10 @@ namespace intermediate {
                 if (!left) return std::unexpected(left.error());
                 auto close = parser.expect(frontend::Token::Kind::punc_rparen);
                 if (!close) return std::unexpected(close.error());
+            } else if (next_kind == frontend::Token::Kind::kw_this) {
+                auto name = parser.expect(frontend::Token::Kind::kw_this);
+                if (!name) return std::unexpected(name.error());
+                left = ast.template emplace<NameExpr>(NameExpr{name->text, parser.span(*name)});
             } else {
                 left = [&]<typename... Ts>(std::tuple<Ts...>*) {
                     return Dispatch<Ts...>::parse(parser, ast);
@@ -581,7 +587,7 @@ namespace intermediate {
                 if (!left) return std::unexpected(left.error());
             }
 
-            left = parse_member_access(parser, ast, *left);
+            left = parse_member_access(parser, ast, *left, requests_mutable_access);
             if (!left) return std::unexpected(left.error());
 
             while (parser.check(frontend::Token::Kind::punc_plusplus) ||

@@ -53,7 +53,7 @@ namespace backend {
         }
 
         struct LocalValue {
-            llvm::AllocaInst* slot;
+            llvm::Value* slot;
             intermediate::TypeSyntax type;
         };
 
@@ -260,8 +260,11 @@ namespace backend {
             }
 
             std::vector<llvm::Type*> parameter_types;
-            for (const auto& parameter : declaration.parameters) {
-                llvm::Type* parameter_type = lower_type(parameter.type, context, class_types);
+            for (usize index = 0; index < declaration.parameters.size(); ++index) {
+                const auto& parameter = declaration.parameters[index];
+                llvm::Type* parameter_type = declaration.has_object_parameter && index == 0
+                    ? llvm::PointerType::get(context, 0)
+                    : lower_type(parameter.type, context, class_types);
                 if (!parameter_type || parameter_type->isVoidTy()) {
                     return std::unexpected(unsupported("Unsupported parameter type in " + name));
                 }
@@ -292,12 +295,17 @@ namespace backend {
             builder.SetInsertPoint(entry);
             std::unordered_map<std::string, LocalValue> locals;
             auto argument = llvm_function->arg_begin();
-            for (const auto& parameter : function.parameters) {
+            for (usize index = 0; index < function.parameters.size(); ++index) {
+                const auto& parameter = function.parameters[index];
                 const std::string name(interner.find(parameter.name));
                 argument->setName(name);
-                auto* slot = builder.CreateAlloca(lower_type(parameter.type, context, class_types), nullptr, name);
-                builder.CreateStore(&*argument, slot);
-                locals.emplace(name, LocalValue{slot, parameter.type});
+                if (function.has_object_parameter && index == 0) {
+                    locals.emplace(name, LocalValue{&*argument, parameter.type});
+                } else {
+                    auto* slot = builder.CreateAlloca(lower_type(parameter.type, context, class_types), nullptr, name);
+                    builder.CreateStore(&*argument, slot);
+                    locals.emplace(name, LocalValue{slot, parameter.type});
+                }
                 ++argument;
             }
 
@@ -306,6 +314,16 @@ namespace backend {
             auto class_declaration = [&](const std::string& name) -> const intermediate::ClassDecl* {
                 for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
                     if (interner.find(declaration.name) == name && declaration.is_definition) return &declaration;
+                }
+                return nullptr;
+            };
+            auto member_function = [&](const std::string& class_name, frontend::Token::Symbol member)
+                -> const intermediate::FunctionDecl* {
+                const intermediate::ClassDecl* declaration = class_declaration(class_name);
+                if (!declaration) return nullptr;
+                for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
+                    const auto& candidate = ast.get<intermediate::FunctionDecl>(method.function);
+                    if (interner.find(candidate.name) == interner.find(member)) return &candidate;
                 }
                 return nullptr;
             };
@@ -382,6 +400,25 @@ namespace backend {
                     }
                     return std::unexpected(unsupported("Unknown class member: " +
                         std::string(interner.find(member.member))));
+                }
+                if (ast.is<intermediate::MemberCallExpr>(id)) {
+                    const auto& call = ast.get<intermediate::MemberCallExpr>(id);
+                    auto object_type = type_of(call.object);
+                    if (!object_type) return std::unexpected(object_type.error());
+                    if (call.through_pointer) {
+                        if (object_type->pointer_depth == 0) {
+                            return std::unexpected(unsupported("The '->' operator requires a pointer object"));
+                        }
+                        --object_type->pointer_depth;
+                    } else if (object_type->pointer_depth != 0) {
+                        return std::unexpected(unsupported("A pointer object requires the '->' operator"));
+                    }
+                    const intermediate::FunctionDecl* target = member_function(object_type->name, call.member);
+                    if (!target) {
+                        return std::unexpected(unsupported("Unknown class method: " +
+                            std::string(interner.find(call.member))));
+                    }
+                    return target->return_type;
                 }
                 return std::unexpected(unsupported("Expression is not an assignable value"));
             };
@@ -1139,6 +1176,60 @@ namespace backend {
                     }
                     return result;
                 }
+                if (ast.is<intermediate::MemberCallExpr>(id)) {
+                    const auto& call = ast.get<intermediate::MemberCallExpr>(id);
+                    auto object_type = type_of(call.object);
+                    if (!object_type) return std::unexpected(object_type.error());
+                    if (call.through_pointer) {
+                        if (object_type->pointer_depth == 0) {
+                            return std::unexpected(unsupported("The '->' operator requires a pointer object"));
+                        }
+                        --object_type->pointer_depth;
+                    } else if (object_type->pointer_depth != 0) {
+                        return std::unexpected(unsupported("A pointer object requires the '->' operator"));
+                    }
+                    const intermediate::FunctionDecl* method = member_function(object_type->name, call.member);
+                    if (!method) {
+                        return std::unexpected(unsupported("Unknown class method: " +
+                            std::string(interner.find(call.member))));
+                    }
+                    llvm::Function* target = module.getFunction(method->link_name(interner));
+                    if (!target) return std::unexpected(unsupported("Class method was not declared in the module"));
+
+                    std::vector<llvm::Value*> arguments;
+                    usize parameter_index = 0;
+                    if (method->has_object_parameter) {
+                        llvm::Value* receiver = nullptr;
+                        if (call.through_pointer) {
+                            auto pointer = emit(call.object, nullptr);
+                            if (!pointer) return std::unexpected(pointer.error());
+                            receiver = *pointer;
+                        } else {
+                            auto object = emit_lvalue(call.object);
+                            if (!object) return std::unexpected(object.error());
+                            receiver = object->first;
+                        }
+                        arguments.push_back(receiver);
+                        ++parameter_index;
+                    }
+
+                    for (const intermediate::Expr::ID argument : call.arguments) {
+                        llvm::Type* parameter_type = parameter_index < target->arg_size()
+                            ? target->getFunctionType()->getParamType(static_cast<unsigned>(parameter_index))
+                            : nullptr;
+                        auto value = emit(argument, parameter_type);
+                        if (!value) return std::unexpected(value.error());
+                        arguments.push_back(*value);
+                        ++parameter_index;
+                    }
+
+                    auto* result = builder.CreateCall(target, arguments,
+                        target->getReturnType()->isVoidTy() ? "" : "member.call");
+                    if (expected && result->getType() != expected) {
+                        return std::unexpected(unsupported("Member call result type mismatch"));
+                    }
+                    return result;
+                }
                 return std::unexpected(unsupported("Unsupported expression"));
             };
 
@@ -1462,7 +1553,8 @@ namespace backend {
                     if (!value) return std::unexpected(value.error());
                     return false;
                 }
-                if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||
+                if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::MemberCallExpr>(id) ||
+                    ast.is<intermediate::AssignmentExpr>(id) ||
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
                     ast.is<intermediate::SubscriptExpr>(id) ||

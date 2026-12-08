@@ -2,6 +2,8 @@
 
 #include "intermediate/parser.hpp"
 
+#include <vector>
+
 namespace intermediate {
 
     struct SubscriptExpr {
@@ -20,9 +22,23 @@ namespace intermediate {
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };
 
+    struct MemberCallExpr {
+        using Kind = frontend::Token::Kind;
+
+        Expr::ID object{};
+        frontend::Token::Symbol member{};
+        bool through_pointer = false;
+        bool requests_mutable_access = false;
+        core::SourceSpan span{};
+        std::vector<Expr::ID> arguments;
+
+        static constexpr auto grammar = grammar::token<Kind::none>();
+    };
+
     namespace detail {
         template<typename AST>
-        core::Result<Expr::ID> parse_member_access(Parser& parser, AST& ast, Expr::ID object) {
+        core::Result<Expr::ID> parse_member_access(Parser& parser, AST& ast, Expr::ID object,
+                                                   bool requests_mutable_access = false) {
             while (true) {
                 bool through_pointer = false;
                 if (parser.match(frontend::Token::Kind::punc_dot)) {
@@ -41,8 +57,32 @@ namespace intermediate {
                 }
                 auto member = parser.expect(frontend::Token::Kind::identifier);
                 if (!member) return std::unexpected(member.error());
-                object = ast.template emplace<MemberExpr>(
-                    MemberExpr{object, member->text, through_pointer, parser.span(*member)});
+                const core::SourceSpan member_span = parser.span(*member);
+                if (parser.match(frontend::Token::Kind::punc_lparen)) {
+                    MemberCallExpr call;
+                    call.object = object;
+                    call.member = member->text;
+                    call.through_pointer = through_pointer;
+                    call.requests_mutable_access = requests_mutable_access;
+                    call.span = member_span;
+                    while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
+                        auto argument = parse_assignment_expression(parser, ast);
+                        if (!argument) return std::unexpected(argument.error());
+                        call.arguments.push_back(*argument);
+                        if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                    }
+                    auto close = parser.expect(frontend::Token::Kind::punc_rparen);
+                    if (!close) return std::unexpected(close.error());
+                    object = ast.template emplace<MemberCallExpr>(std::move(call));
+                    requests_mutable_access = false;
+                } else {
+                    object = ast.template emplace<MemberExpr>(
+                        MemberExpr{object, member->text, through_pointer, member_span});
+                }
+            }
+            if (requests_mutable_access) {
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                    parser.current_span(), "'@' before a receiver requires a member call"));
             }
             return object;
         }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "intermediate/constant_expression.hpp"
+#include "intermediate/expr/function.hpp"
 #include "intermediate/parser.hpp"
 
 #include <optional>
@@ -24,10 +25,16 @@ namespace intermediate {
         std::optional<Expr::ID> initializer;
     };
 
+    struct MemberFunctionDecl {
+        Expr::ID function{};
+        MemberAccess access = MemberAccess::none;
+    };
+
     struct ClassDecl {
         frontend::Token::Symbol name{};
         core::SourceSpan name_span{};
         std::vector<DataMemberDecl> data_members;
+        std::vector<MemberFunctionDecl> member_functions;
         bool is_definition = false;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_class>();
@@ -78,11 +85,31 @@ namespace intermediate {
                 }
 
                 const auto next_kind = parser.peek_kind();
-                if (next_kind && (*next_kind == frontend::Token::Kind::kw_fn ||
-                                  *next_kind == frontend::Token::Kind::kw_op ||
+                if (next_kind && *next_kind == frontend::Token::Kind::kw_fn) {
+                    auto function = FunctionDecl::parse(parser, ast, declaration.name);
+                    if (!function) return std::unexpected(function.error());
+                    const FunctionDecl& member_function = ast.template get<FunctionDecl>(*function);
+                    const auto& interner = parser.token_buffer().string_interner();
+                    if (interner.find(member_function.name) == interner.find(declaration.name)) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
+                            member_function.name_span,
+                            "Constructors are not supported by this bootstrap compiler yet"));
+                    }
+                    for (const MemberFunctionDecl& existing : declaration.member_functions) {
+                        const FunctionDecl& existing_function = ast.template get<FunctionDecl>(existing.function);
+                        if (interner.find(existing_function.name) == interner.find(member_function.name)) {
+                            return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
+                                member_function.name_span,
+                                "Overloaded class methods are not supported by this bootstrap compiler yet"));
+                        }
+                    }
+                    declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
+                    continue;
+                }
+                if (next_kind && (*next_kind == frontend::Token::Kind::kw_op ||
                                   *next_kind == frontend::Token::Kind::punc_tilde)) {
                     return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
-                                                       "Class functions, constructors, destructors, and operators are not supported yet"));
+                                                       "Class operators and destructors are not supported yet"));
                 }
 
                 DataMemberDecl member = DataMemberDecl();

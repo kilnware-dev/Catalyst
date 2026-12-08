@@ -408,6 +408,7 @@ namespace intermediate {
 
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
                 std::unordered_set<u64> diagnosed_pointer_differences;
+                std::unordered_set<u64> diagnosed_member_calls;
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
@@ -431,6 +432,87 @@ namespace intermediate {
                         const auto found = functions.find(name);
                         if (found != functions.end()) return found->second->return_type;
                         return std::nullopt;
+                    }
+                    if (ast.template is<MemberCallExpr>(expression)) {
+                        const MemberCallExpr& call = ast.template get<MemberCallExpr>(expression);
+                        const auto receiver_type = expression_type(call.object);
+                        if (!receiver_type) return std::nullopt;
+                        TypeSyntax object_type = *receiver_type;
+                        if (call.through_pointer) {
+                            if (object_type.pointer_depth == 0) return std::nullopt;
+                            --object_type.pointer_depth;
+                        } else if (object_type.pointer_depth != 0) {
+                            return std::nullopt;
+                        }
+                        const auto class_decl = classes.find(object_type.name);
+                        if (class_decl == classes.end() || !class_decl->second->is_definition) return std::nullopt;
+                        const MemberFunctionDecl* selected = nullptr;
+                        for (const MemberFunctionDecl& method : class_decl->second->member_functions) {
+                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                            if (interner.find(candidate.name) == interner.find(call.member)) {
+                                selected = &method;
+                                break;
+                            }
+                        }
+                        if (!selected) return std::nullopt;
+                        const FunctionDecl& method = ast.template get<FunctionDecl>(selected->function);
+                        const u64 expression_key =
+                            (static_cast<u64>(expression.kind.index()) << 32) |
+                            static_cast<u64>(expression.index.index());
+                        if (diagnosed_member_calls.insert(expression_key).second) {
+                            const bool accessible = selected->access == MemberAccess::public_access ||
+                                (function.owner_class &&
+                                 interner.find(*function.owner_class) == object_type.name);
+                            if (!accessible) {
+                                add_semantic_error(diagnostics, call.span,
+                                    "The selected class method is not accessible here");
+                            }
+                            if (method.has_object_parameter &&
+                                method.object_is_mutable != call.requests_mutable_access) {
+                                add_semantic_error(diagnostics, call.span,
+                                    method.object_is_mutable
+                                        ? "A mutable member call requires '@' before its receiver"
+                                        : "'@' is only valid for a member call requiring mutable access");
+                            } else if (!method.has_object_parameter && call.requests_mutable_access) {
+                                add_semantic_error(diagnostics, call.span,
+                                    "'@' cannot be used with a static member function");
+                            }
+                            if (method.object_is_mutable && object_type.is_const) {
+                                add_semantic_error(diagnostics, call.span,
+                                    "A mutable member function cannot be called on a const object");
+                            }
+                            const usize first_argument = method.has_object_parameter ? 1 : 0;
+                            const usize expected_arguments = method.parameters.size() - first_argument;
+                            if (call.arguments.size() != expected_arguments) {
+                                add_semantic_error(diagnostics, call.span,
+                                    "Class method argument count does not match its declaration");
+                            }
+                            const usize count = std::min(call.arguments.size(), expected_arguments);
+                            for (usize index = 0; index < count; ++index) {
+                                const Expr::ID argument = call.arguments[index];
+                                const TypeSyntax& expected = method.parameters[index + first_argument].type;
+                                bool compatible = false;
+                                if (ast.template is<IntegerExpr>(argument)) {
+                                    const auto integer_type = core::find_integer_type(expected.name);
+                                    compatible = expected.pointer_depth == 0 && integer_type &&
+                                        integer_type->can_represent(
+                                            ast.template get<IntegerExpr>(argument).value);
+                                } else if (ast.template is<BooleanExpr>(argument)) {
+                                    compatible = expected.pointer_depth == 0 && expected.name == "bool";
+                                } else if (ast.template is<StringExpr>(argument)) {
+                                    compatible = expected.pointer_depth == 1 &&
+                                        (expected.name == "char" || expected.name == "void");
+                                } else if (const auto argument_type = expression_type(argument)) {
+                                    compatible = implicitly_convertible(*argument_type, expected);
+                                }
+                                if (!compatible) {
+                                    add_semantic_error(diagnostics, call.span,
+                                        "A class method argument does not match its parameter type " +
+                                        describe_type(expected));
+                                }
+                            }
+                        }
+                        return method.return_type;
                     }
                     if (ast.template is<SubscriptExpr>(expression)) {
                         const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(expression);
@@ -604,7 +686,10 @@ namespace intermediate {
 
                     for (const DataMemberDecl& member : class_decl->second->data_members) {
                         if (interner.find(member.name) != interner.find(access.member)) continue;
-                        if (member.access != MemberAccess::public_access) return std::nullopt;
+                        const bool accessible = member.access == MemberAccess::public_access ||
+                            (function.owner_class &&
+                             interner.find(*function.owner_class) == object_type->name);
+                        if (!accessible) return std::nullopt;
                         TypeSyntax result = member.type;
                         result.is_const = result.is_const || object_type->is_const;
                         return result;
@@ -982,6 +1067,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, call.callee_span,
                                                    "Call result type does not match the variable type");
                             }
+                        } else if (declaration.initializer &&
+                                   ast.template is<MemberCallExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Member call result does not match the variable type");
+                            }
                         } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
@@ -1007,6 +1099,10 @@ namespace intermediate {
                     }
                     if (ast.template is<CallExpr>(statement_id)) {
                         check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
+                        return;
+                    }
+                    if (ast.template is<MemberCallExpr>(statement_id)) {
+                        expression_type(statement_id);
                         return;
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
@@ -1196,6 +1292,14 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, initializer.callee_span,
                                                    "Call result type does not match the variable type");
                             }
+                        } else if (declaration.initializer &&
+                                   ast.template is<MemberCallExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*source_type, declaration.type))) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Member call result does not match the variable type");
+                            }
                         } else if (declaration.initializer && ast.template is<CastExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || (!declaration.is_inferred &&
@@ -1247,6 +1351,10 @@ namespace intermediate {
 
                     if (ast.template is<CallExpr>(statement_id)) {
                         check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
+                        continue;
+                    }
+                    if (ast.template is<MemberCallExpr>(statement_id)) {
+                        expression_type(statement_id);
                         continue;
                     }
                     if (ast.template is<BinaryExpr>(statement_id)) {
@@ -1410,6 +1518,12 @@ namespace intermediate {
                         } else if (!implicitly_convertible(target->second->return_type, function.return_type)) {
                             add_semantic_error(diagnostics, call.callee_span,
                                                "Call result type does not match the function return type");
+                        }
+                    } else if (ast.template is<MemberCallExpr>(return_value)) {
+                        const auto result_type = expression_type(return_value);
+                        if (!result_type || !implicitly_convertible(*result_type, function.return_type)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Member call result does not match the function return type");
                         }
                     } else if (ast.template is<CastExpr>(return_value)) {
                         const auto value_type = expression_type(return_value);
