@@ -74,6 +74,9 @@ namespace intermediate {
                     : detail::parse_assignment_expression(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
+            } else if (parser.check(frontend::Token::Kind::punc_lbrace)) {
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                    parser.current_span(), "A braced initializer must be written with '='"));
             }
 
             auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
