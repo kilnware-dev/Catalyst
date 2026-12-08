@@ -42,6 +42,7 @@ namespace intermediate {
         SwitchStmt,
         DiscardStmt,
         FunctionDecl,
+        OperatorDecl,
         ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
@@ -51,7 +52,7 @@ namespace intermediate {
                       DoWhileStmt, ForStmt, JumpStmt,
                       SwitchStmt,
                       DiscardStmt,
-                      FunctionDecl, ExternalFunctionDecl>(tokens);
+                      FunctionDecl, OperatorDecl, ExternalFunctionDecl>(tokens);
     }
 
 } // namespace intermediate

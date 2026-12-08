@@ -201,7 +201,7 @@ namespace intermediate {
             std::unordered_set<std::string> defined_functions;
 
             for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                const std::string name(interner.find(function.name));
+                const std::string name(function.link_name(interner));
                 const auto [found, inserted] = functions.emplace(name, &function);
                 if (!inserted) {
                     const FunctionDecl& previous = *found->second;
@@ -246,12 +246,28 @@ namespace intermediate {
                                            "C linkage functions cannot accept class values by value");
                     }
                 }
+                if (function.operator_kind) {
+                    if (function.parameters.size() != 2) {
+                        add_semantic_error(diagnostics, function.name_span,
+                                           "A binary operator overload requires exactly two parameters");
+                    } else {
+                        const auto is_primitive = [](const TypeSyntax& type) {
+                            return type.pointer_depth == 0 && (type.name == "void" || type.name == "bool" ||
+                                type.name == "char" || core::find_integer_type(type.name).has_value());
+                        };
+                        if (is_primitive(function.parameters[0].type) &&
+                            is_primitive(function.parameters[1].type)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "At least one operator operand must have a non-primitive type");
+                        }
+                    }
+                }
             }
 
             for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 if (!function.is_definition) continue;
 
-                const std::string function_name(interner.find(function.name));
+                const std::string function_name(function.link_name(interner));
                 std::unordered_map<std::string, TypeSyntax> locals;
                 for (const FunctionParameter& parameter : function.parameters) {
                     const std::string name(interner.find(parameter.name));
@@ -284,7 +300,40 @@ namespace intermediate {
                         return std::nullopt;
                     }
                     if (ast.template is<BinaryExpr>(expression)) {
-                        const auto operation = ast.template get<BinaryExpr>(expression).operation;
+                        const BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
+                        const auto operation = binary.operation;
+                        const auto matches_operand = [&](Expr::ID operand, const TypeSyntax& parameter_type) {
+                            if (ast.template is<IntegerExpr>(operand)) {
+                                const auto integer_type = core::find_integer_type(parameter_type.name);
+                                return parameter_type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(ast.template get<IntegerExpr>(operand).value);
+                            }
+                            if (ast.template is<BooleanExpr>(operand)) {
+                                return parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                            }
+                            const auto operand_type = expression_type(operand);
+                            return operand_type && same_type(*operand_type, parameter_type);
+                        };
+                        const FunctionDecl* selected_operator = nullptr;
+                        bool ambiguous_operator = false;
+                        for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
+                            if (!candidate.operator_kind || *candidate.operator_kind != operation ||
+                                candidate.parameters.size() != 2) continue;
+                            if (matches_operand(binary.left, candidate.parameters[0].type) &&
+                                matches_operand(binary.right, candidate.parameters[1].type)) {
+                                if (selected_operator) ambiguous_operator = true;
+                                selected_operator = &candidate;
+                            }
+                        }
+                        if (selected_operator && !ambiguous_operator) return selected_operator->return_type;
+                        const auto left_type = expression_type(binary.left);
+                        const auto right_type = expression_type(binary.right);
+                        const auto is_class = [&](const std::optional<TypeSyntax>& type) {
+                            return type && type->pointer_depth == 0 && classes.contains(type->name);
+                        };
+                        if (ambiguous_operator || is_class(left_type) || is_class(right_type)) {
+                            return std::nullopt;
+                        }
                         using Kind = frontend::Token::Kind;
                         if (operation == Kind::punc_equalequal || operation == Kind::punc_exclamationequal ||
                             operation == Kind::punc_lchevron || operation == Kind::punc_rchevron ||
@@ -292,7 +341,7 @@ namespace intermediate {
                             operation == Kind::punc_ampersandampersand || operation == Kind::punc_pipepipe) {
                             return TypeSyntax{"bool"};
                         }
-                        return expression_type(ast.template get<BinaryExpr>(expression).left);
+                        return left_type;
                     }
                     if (ast.template is<UnaryExpr>(expression)) {
                         const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
@@ -719,8 +768,11 @@ namespace intermediate {
                                    declaration.type.pointer_depth == 0 &&
                                    !core::find_integer_type(declaration.type.name).has_value() &&
                                    declaration.type.name != "bool") {
-                            add_semantic_error(diagnostics, declaration.name_span,
-                                               "A numeric expression cannot initialize " + describe_type(declaration.type));
+                            const auto result_type = expression_type(*declaration.initializer);
+                            if (!result_type || !same_type(*result_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The binary expression has no matching result for " + describe_type(declaration.type));
+                            }
                         }
                         locals.emplace(name, declaration.type);
                         continue;
@@ -730,7 +782,20 @@ namespace intermediate {
                         check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
                         continue;
                     }
-                    if (ast.template is<BinaryExpr>(statement_id) || ast.template is<UnaryExpr>(statement_id) ||
+                    if (ast.template is<BinaryExpr>(statement_id)) {
+                        const BinaryExpr& binary = ast.template get<BinaryExpr>(statement_id);
+                        const auto left_type = expression_type(binary.left);
+                        const auto right_type = expression_type(binary.right);
+                        const bool has_class_operand =
+                            (left_type && left_type->pointer_depth == 0 && classes.contains(left_type->name)) ||
+                            (right_type && right_type->pointer_depth == 0 && classes.contains(right_type->name));
+                        if (has_class_operand && !expression_type(statement_id)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "No matching operator for this binary expression");
+                        }
+                        continue;
+                    }
+                    if (ast.template is<UnaryExpr>(statement_id) ||
                         ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
@@ -824,10 +889,17 @@ namespace intermediate {
                                                "Call result type does not match the function return type");
                         }
                     } else if (ast.template is<BinaryExpr>(return_value)) {
-                        if (function.return_type.pointer_depth != 0 ||
-                            (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
+                        const auto result_type = expression_type(return_value);
+                        if (result_type) {
+                            if (!same_type(*result_type, function.return_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Binary expression result does not match " + describe_type(function.return_type));
+                            }
+                        } else if (function.return_type.pointer_depth != 0 ||
+                                   (!core::find_integer_type(function.return_type.name) &&
+                                    function.return_type.name != "bool")) {
                             add_semantic_error(diagnostics, function.name_span,
-                                               "A numeric expression cannot return " + describe_type(function.return_type));
+                                "A numeric expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<UnaryExpr>(return_value)) {
                         if (function.return_type.pointer_depth != 0 ||

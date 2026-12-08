@@ -235,7 +235,7 @@ namespace backend {
         }
 
         for (const auto& declaration : ast.pool<intermediate::FunctionDecl>()) {
-            const std::string name(interner.find(declaration.name));
+            const std::string name(declaration.link_name(interner));
             llvm::Type* result_type = lower_type(declaration.return_type, context, class_types);
             if (!result_type) {
                 return std::unexpected(unsupported("Unsupported return type in " + name));
@@ -264,7 +264,7 @@ namespace backend {
 
         for (const auto& function : ast.pool<intermediate::FunctionDecl>()) {
             if (!function.is_definition) continue;
-            const std::string function_name(interner.find(function.name));
+            const std::string function_name(function.link_name(interner));
             llvm::Function* llvm_function = module.getFunction(function_name);
             if (!llvm_function || !llvm_function->empty()) {
                 return std::unexpected(unsupported("Duplicate function definition: " + function_name));
@@ -631,6 +631,60 @@ namespace backend {
                 if (ast.is<intermediate::BinaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::BinaryExpr>(id);
                     const auto operation = expression.operation;
+                    const auto matches_operator_operand = [&](intermediate::Expr::ID operand,
+                                                               const intermediate::TypeSyntax& parameter_type) {
+                        if (ast.is<intermediate::IntegerExpr>(operand)) {
+                            const auto integer_type = core::find_integer_type(parameter_type.name);
+                            return parameter_type.pointer_depth == 0 && integer_type &&
+                                integer_type->can_represent(ast.get<intermediate::IntegerExpr>(operand).value);
+                        }
+                        if (ast.is<intermediate::BooleanExpr>(operand)) {
+                            return parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                        }
+                        auto operand_type = type_of(operand);
+                        return operand_type && operand_type->name == parameter_type.name &&
+                            operand_type->pointer_depth == parameter_type.pointer_depth;
+                    };
+                    const intermediate::FunctionDecl* selected_operator = nullptr;
+                    bool ambiguous_operator = false;
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (!candidate.operator_kind || *candidate.operator_kind != operation ||
+                            candidate.parameters.size() != 2) {
+                            continue;
+                        }
+                        if (matches_operator_operand(expression.left, candidate.parameters[0].type) &&
+                            matches_operator_operand(expression.right, candidate.parameters[1].type)) {
+                            if (selected_operator) {
+                                ambiguous_operator = true;
+                            }
+                            selected_operator = &candidate;
+                        }
+                    }
+                    if (ambiguous_operator) {
+                        return std::unexpected(unsupported("Ambiguous binary operator overload"));
+                    }
+                    if (selected_operator) {
+                        const std::string name(selected_operator->link_name(interner));
+                        llvm::Function* target = module.getFunction(name);
+                        if (!target) {
+                            return std::unexpected(unsupported("Missing binary operator function: " + name));
+                        }
+                        std::vector<llvm::Value*> arguments;
+                        for (usize index = 0; index < 2; ++index) {
+                            auto argument = emit(index == 0 ? expression.left : expression.right,
+                                                 target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
+                            if (!argument) {
+                                return std::unexpected(argument.error());
+                            }
+                            arguments.push_back(*argument);
+                        }
+                        const std::string call_name = target->getReturnType()->isVoidTy() ? "" : "operator.call";
+                        llvm::Value* result = builder.CreateCall(target, arguments, call_name);
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Operator result type does not match its context"));
+                        }
+                        return result;
+                    }
                     const bool logical = is_logical_operator(operation);
                     const bool comparison = is_comparison_operator(operation);
                     if (logical) {

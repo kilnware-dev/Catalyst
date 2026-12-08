@@ -3,6 +3,7 @@
 #include "intermediate/parser.hpp"
 
 #include <string>
+#include <optional>
 #include <vector>
 
 namespace intermediate {
@@ -24,8 +25,92 @@ namespace intermediate {
         bool is_definition = false;
         bool c_linkage = false;
         bool is_variadic = false;
+        std::optional<frontend::Token::Kind> operator_kind;
+        std::string operator_link_name;
+
+        std::string link_name(const StringInterner& interner) const {
+            return operator_kind ? operator_link_name : std::string(interner.find(name));
+        }
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
+
+        template<typename AST>
+        static core::Result<Expr::ID> parse_operator(detail::Parser& parser, AST& ast) {
+            auto keyword = parser.expect(frontend::Token::Kind::kw_op);
+            if (!keyword) {
+                return std::unexpected(keyword.error());
+            }
+            auto operation = parser.consume();
+            if (!operation) {
+                return std::unexpected(operation.error());
+            }
+            using Kind = frontend::Token::Kind;
+            const Kind kind = operation->kind;
+            const bool supported = kind == Kind::punc_plus || kind == Kind::punc_minus ||
+                kind == Kind::punc_star || kind == Kind::punc_slash || kind == Kind::punc_percent ||
+                kind == Kind::punc_ampersand || kind == Kind::punc_pipe || kind == Kind::punc_caret ||
+                kind == Kind::punc_lchevron_lchevron || kind == Kind::punc_rchevron_rchevron ||
+                kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal ||
+                kind == Kind::punc_lchevron || kind == Kind::punc_rchevron ||
+                kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;
+            if (!supported) {
+                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*operation),
+                                                   "This binary operator spelling is not supported yet"));
+            }
+
+            FunctionDecl function;
+            function.operator_kind = kind;
+            function.name_span = parser.span(*operation);
+            std::string mangled_name = "__cinnabar_op_" +
+                std::to_string(static_cast<unsigned>(kind));
+            auto open_paren = parser.expect(Kind::punc_lparen);
+            if (!open_paren) {
+                return std::unexpected(open_paren.error());
+            }
+            while (!parser.eof() && !parser.check(Kind::punc_rparen)) {
+                auto parameter_type = detail::parse_type_name(parser);
+                if (!parameter_type) {
+                    return std::unexpected(parameter_type.error());
+                }
+                auto parameter_name = parser.expect(Kind::identifier);
+                if (!parameter_name) {
+                    return std::unexpected(parameter_name.error());
+                }
+                mangled_name += "_" + parameter_type->name +
+                    std::string(parameter_type->pointer_depth, 'p');
+                if (parameter_type->is_const) {
+                    mangled_name += "_c";
+                }
+                function.parameters.push_back(FunctionParameter{
+                    std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
+                if (!parser.match(Kind::punc_comma)) break;
+            }
+            auto close_paren = parser.expect(Kind::punc_rparen);
+            if (!close_paren) {
+                return std::unexpected(close_paren.error());
+            }
+            function.name = operation->text;
+            function.operator_link_name = std::move(mangled_name);
+
+            if (parser.match(Kind::punc_arrow)) {
+                auto return_type = detail::parse_type_name(parser);
+                if (!return_type) {
+                    return std::unexpected(return_type.error());
+                }
+                function.return_type = std::move(*return_type);
+            }
+            if (parser.match(Kind::punc_semicolon)) {
+                function.is_definition = false;
+            } else {
+                function.is_definition = true;
+                std::monostate ignored;
+                auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
+                if (!body) {
+                    return std::unexpected(body.error());
+                }
+            }
+            return ast.template emplace<FunctionDecl>(std::move(function));
+        }
 
         template<typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
@@ -81,6 +166,15 @@ namespace intermediate {
                 if (!body) return std::unexpected(body.error());
             }
             return ast.template emplace<FunctionDecl>(std::move(function));
+        }
+    };
+
+    struct OperatorDecl {
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_op>();
+
+        template<typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            return FunctionDecl::parse_operator(parser, ast);
         }
     };
 
