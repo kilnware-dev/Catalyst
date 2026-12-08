@@ -229,21 +229,18 @@ namespace intermediate {
                 for (const DataMemberDecl& member : declaration.data_members) {
                     const std::string member_name(interner.find(member.name));
                     const std::string type_name = member.type.name;
-                    const bool integer_type = core::find_integer_type(type_name).has_value();
-                    const bool builtin_type = integer_type || type_name == "bool" || type_name == "char" ||
-                                              (type_name == "void" && member.type.pointer_depth > 0);
                     const auto member_class = classes.find(type_name);
 
-                    if (!builtin_type && member_class == classes.end()) {
-                        add_semantic_error(diagnostics, member.span,
-                                           "Unknown data member type: " + describe_type(member.type));
-                    } else if (type_name == "void" && member.type.pointer_depth == 0) {
+                    if (type_name == "void" && member.type.pointer_depth == 0) {
                         add_semantic_error(diagnostics, member.span,
                                            "A data member cannot have type void");
                     } else if (member_class != classes.end() && member.type.pointer_depth == 0 &&
                                !member_class->second->is_definition) {
                         add_semantic_error(diagnostics, member.span,
                                            "A data member cannot have incomplete class type " + type_name);
+                    } else if (!supported_type(member.type, false, classes)) {
+                        add_semantic_error(diagnostics, member.span,
+                                           "Unsupported data member type: " + describe_type(member.type));
                     }
 
                     if (member.type.name == class_name && member.type.pointer_depth == 0) {

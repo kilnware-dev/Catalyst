@@ -1,5 +1,6 @@
 #pragma once
 
+#include "intermediate/constant_expression.hpp"
 #include "intermediate/parser.hpp"
 
 #include <optional>
@@ -96,6 +97,21 @@ namespace intermediate {
                 if (!member_name) return std::unexpected(member_name.error());
                 member.name = member_name->text;
                 member.span = parser.span(*member_name);
+
+                while (parser.match(frontend::Token::Kind::punc_lbracket)) {
+                    auto bound = detail::parse_assignment_expression(parser, ast);
+                    if (!bound) return std::unexpected(bound.error());
+                    auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
+                    if (!close) return std::unexpected(close.error());
+                    const auto count = evaluate_integer_constant(ast, *bound);
+                    if (!count || *count <= 0 ||
+                        static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
+                        return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
+                            parser.current_span(),
+                            "A data-member array bound must be a positive integer constant expression"));
+                    }
+                    member.type.array_extents.push_back(static_cast<usize>(*count));
+                }
 
                 if (parser.match(frontend::Token::Kind::punc_equal)) {
                     auto initializer = detail::parse_expression(parser, ast);
