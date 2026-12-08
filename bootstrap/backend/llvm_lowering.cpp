@@ -749,10 +749,76 @@ namespace backend {
                     locals = saved_locals;
                     return false;
                 }
+                if (ast.is<intermediate::SwitchStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::SwitchStmt>(id);
+                    auto condition = emit(statement.condition, nullptr);
+                    if (!condition) return std::unexpected(condition.error());
+                    if (!(*condition)->getType()->isIntegerTy()) {
+                        return std::unexpected(unsupported("A switch condition must have an integer type"));
+                    }
+
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* exit_block = llvm::BasicBlock::Create(context, "switch.end", parent);
+                    std::vector<llvm::BasicBlock*> clause_blocks;
+                    clause_blocks.reserve(statement.clauses.size());
+                    for (usize index = 0; index < statement.clauses.size(); ++index) {
+                        clause_blocks.push_back(llvm::BasicBlock::Create(context, "switch.case", parent));
+                    }
+
+                    llvm::BasicBlock* default_block = exit_block;
+                    for (usize index = 0; index < statement.clauses.size(); ++index) {
+                        const auto& clause = statement.clauses[index];
+                        if (!clause.value) {
+                            default_block = clause_blocks[index];
+                            continue;
+                        }
+                        if (!ast.is<intermediate::IntegerExpr>(*clause.value)) {
+                            return std::unexpected(unsupported("Only integer constant case labels are supported"));
+                        }
+                    }
+
+                    auto* dispatch = builder.CreateSwitch(*condition, default_block,
+                        static_cast<unsigned>(statement.clauses.size()));
+                    for (usize index = 0; index < statement.clauses.size(); ++index) {
+                        const auto& clause = statement.clauses[index];
+                        if (!clause.value) continue;
+                        const u64 value = ast.get<intermediate::IntegerExpr>(*clause.value).value;
+                        auto* integer_type = llvm::cast<llvm::IntegerType>((*condition)->getType());
+                        dispatch->addCase(llvm::ConstantInt::get(integer_type, value), clause_blocks[index]);
+                    }
+
+                    const auto saved_locals = locals;
+                    loop_targets.emplace_back(exit_block, nullptr);
+                    for (usize index = 0; index < statement.clauses.size(); ++index) {
+                        builder.SetInsertPoint(clause_blocks[index]);
+                        bool terminated = false;
+                        for (const intermediate::Expr::ID nested : statement.clauses[index].statements) {
+                            auto result = emit_statement(nested);
+                            if (!result) return std::unexpected(result.error());
+                            if (*result) {
+                                terminated = true;
+                                break;
+                            }
+                        }
+                        if (!terminated) {
+                            builder.CreateBr(index + 1 < clause_blocks.size() ? clause_blocks[index + 1] : exit_block);
+                        }
+                    }
+                    loop_targets.pop_back();
+                    locals = saved_locals;
+                    builder.SetInsertPoint(exit_block);
+                    return false;
+                }
                 if (ast.is<intermediate::JumpStmt>(id)) {
-                    if (loop_targets.empty()) return std::unexpected(unsupported("Loop jump outside a loop"));
-                    const auto& target = loop_targets.back();
-                    builder.CreateBr(ast.get<intermediate::JumpStmt>(id).is_continue ? target.second : target.first);
+                    if (loop_targets.empty()) return std::unexpected(unsupported("Loop jump outside a loop or switch"));
+                    if (!ast.get<intermediate::JumpStmt>(id).is_continue) {
+                        builder.CreateBr(loop_targets.back().first);
+                    } else {
+                        const auto target = std::find_if(loop_targets.rbegin(), loop_targets.rend(),
+                            [](const auto& candidate) { return candidate.second != nullptr; });
+                        if (target == loop_targets.rend()) return std::unexpected(unsupported("continue outside a loop"));
+                        builder.CreateBr(target->second);
+                    }
                     return true;
                 }
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||

@@ -185,6 +185,59 @@ namespace intermediate {
         }
     };
 
+    struct SwitchStmt {
+        struct Clause {
+            std::optional<Expr::ID> value;
+            std::vector<Expr::ID> statements;
+        };
+
+        Expr::ID condition{};
+        std::vector<Clause> clauses;
+
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_switch>();
+
+        template<typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            auto keyword = parser.expect(frontend::Token::Kind::kw_switch);
+            if (!keyword) return std::unexpected(keyword.error());
+            auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
+            if (!open_paren) return std::unexpected(open_paren.error());
+            auto condition = detail::parse_expression(parser, ast);
+            if (!condition) return std::unexpected(condition.error());
+            auto close_paren = parser.expect(frontend::Token::Kind::punc_rparen);
+            if (!close_paren) return std::unexpected(close_paren.error());
+            auto open_brace = parser.expect(frontend::Token::Kind::punc_lbrace);
+            if (!open_brace) return std::unexpected(open_brace.error());
+
+            SwitchStmt statement = SwitchStmt();
+            statement.condition = *condition;
+            while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
+                Clause clause = Clause();
+                if (parser.match(frontend::Token::Kind::kw_case)) {
+                    auto value = detail::parse_expression(parser, ast);
+                    if (!value) return std::unexpected(value.error());
+                    clause.value = *value;
+                } else if (!parser.match(frontend::Token::Kind::kw_default)) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "Expected 'case' or 'default' in switch body"));
+                }
+                auto colon = parser.expect(frontend::Token::Kind::punc_colon);
+                if (!colon) return std::unexpected(colon.error());
+                while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace) &&
+                       !parser.check(frontend::Token::Kind::kw_case) &&
+                       !parser.check(frontend::Token::Kind::kw_default)) {
+                    auto nested = detail::parse_statement(parser, ast);
+                    if (!nested) return std::unexpected(nested.error());
+                    clause.statements.push_back(*nested);
+                }
+                statement.clauses.push_back(std::move(clause));
+            }
+            auto close_brace = parser.expect(frontend::Token::Kind::punc_rbrace);
+            if (!close_brace) return std::unexpected(close_brace.error());
+            return ast.template emplace<SwitchStmt>(std::move(statement));
+        }
+    };
+
     namespace detail {
 
         template<typename AST>
@@ -212,6 +265,7 @@ namespace intermediate {
             if (*kind == frontend::Token::Kind::kw_while) return WhileStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_do) return DoWhileStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_for) return ForStmt::parse(parser, ast);
+            if (*kind == frontend::Token::Kind::kw_switch) return SwitchStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_break || *kind == frontend::Token::Kind::kw_continue) return JumpStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_return) return ReturnStmt::parse(parser, ast);
 

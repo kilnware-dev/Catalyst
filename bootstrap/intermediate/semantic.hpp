@@ -348,6 +348,7 @@ namespace intermediate {
                 };
                 std::function<void(Expr::ID)> analyze_nested;
                 usize loop_depth = 0;
+                usize switch_depth = 0;
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<BlockStmt>(statement_id)) {
                         const auto saved_locals = locals;
@@ -421,12 +422,48 @@ namespace intermediate {
                         return;
                     }
                     if (ast.template is<JumpStmt>(statement_id)) {
-                        if (loop_depth == 0) {
-                            const JumpStmt& jump = ast.template get<JumpStmt>(statement_id);
+                        const JumpStmt& jump = ast.template get<JumpStmt>(statement_id);
+                        if ((jump.is_continue && loop_depth == 0) ||
+                            (!jump.is_continue && loop_depth == 0 && switch_depth == 0)) {
                             add_semantic_error(diagnostics, function.name_span,
                                 jump.is_continue ? "continue is only valid inside a loop" :
                                                    "break is only valid inside a loop or switch");
                         }
+                        return;
+                    }
+                    if (ast.template is<SwitchStmt>(statement_id)) {
+                        const SwitchStmt& selection = ast.template get<SwitchStmt>(statement_id);
+                        const auto condition_type = expression_type(selection.condition);
+                        if (!ast.template is<IntegerExpr>(selection.condition) &&
+                            (!condition_type || (condition_type->name != "bool" &&
+                             !core::find_integer_type(condition_type->name)))) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A switch condition must have an integer or enumeration type");
+                        }
+                        std::unordered_set<u64> case_values;
+                        bool has_default = false;
+                        const auto saved_locals = locals;
+                        ++switch_depth;
+                        for (const SwitchStmt::Clause& clause : selection.clauses) {
+                            if (!clause.value) {
+                                if (has_default) {
+                                    add_semantic_error(diagnostics, function.name_span,
+                                                       "A switch may contain at most one default label");
+                                }
+                                has_default = true;
+                            } else if (ast.template is<IntegerExpr>(*clause.value)) {
+                                if (!case_values.insert(ast.template get<IntegerExpr>(*clause.value).value).second) {
+                                    add_semantic_error(diagnostics, function.name_span,
+                                                       "Duplicate case value in switch");
+                                }
+                            } else {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "A case label must be an integer constant expression");
+                            }
+                            for (const Expr::ID nested : clause.statements) analyze_nested(nested);
+                        }
+                        --switch_depth;
+                        locals = saved_locals;
                         return;
                     }
                     if (ast.template is<VariableDecl>(statement_id)) {
@@ -554,24 +591,19 @@ namespace intermediate {
                     }
 
                     if (ast.template is<IfStmt>(statement_id)) {
-                        const IfStmt& statement = ast.template get<IfStmt>(statement_id);
-                        if (!is_condition(statement.condition)) {
-                            add_semantic_error(diagnostics, function.name_span,
-                                               "An if condition must be implicitly convertible to bool");
-                        }
+                        analyze_nested(statement_id);
                         if (always_returns(statement_id)) saw_return = true;
                         continue;
                     }
                     if (ast.template is<WhileStmt>(statement_id)) {
-                        const WhileStmt& statement = ast.template get<WhileStmt>(statement_id);
-                        if (!is_condition(statement.condition)) {
-                            add_semantic_error(diagnostics, function.name_span,
-                                               "A while condition must be implicitly convertible to bool");
-                        }
+                        analyze_nested(statement_id);
                         continue;
                     }
-                    if (ast.template is<DoWhileStmt>(statement_id) || ast.template is<ForStmt>(statement_id)) {
+                    if (ast.template is<DoWhileStmt>(statement_id) || ast.template is<ForStmt>(statement_id) ||
+                        ast.template is<SwitchStmt>(statement_id) || ast.template is<BlockStmt>(statement_id) ||
+                        ast.template is<JumpStmt>(statement_id)) {
                         analyze_nested(statement_id);
+                        if (always_returns(statement_id)) saw_return = true;
                         continue;
                     }
 
