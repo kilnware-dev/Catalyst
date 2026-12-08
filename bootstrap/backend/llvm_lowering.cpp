@@ -1133,6 +1133,30 @@ namespace backend {
                     llvm::Type* type = lower_type(declaration.type, context, class_types);
                     if (!type || type->isVoidTy()) return std::unexpected(unsupported("Unsupported local type: " + declaration.type.name));
                     if (locals.contains(name)) return std::unexpected(unsupported("Duplicate local variable: " + name));
+                    if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
+                            *declaration.initializer)) {
+                        if (declaration.type.array_extents.size() != 1 || !type->isArrayTy()) {
+                            return std::unexpected(unsupported(
+                                "Braced initialization currently requires a one-dimensional array"));
+                        }
+                        auto* slot = builder.CreateAlloca(type, nullptr, name);
+                        builder.CreateStore(llvm::Constant::getNullValue(type), slot);
+                        llvm::Type* element_type = llvm::cast<llvm::ArrayType>(type)->getElementType();
+                        const auto& initializer = ast.get<intermediate::InitializerListExpr>(
+                            *declaration.initializer);
+                        for (usize index = 0; index < initializer.elements.size(); ++index) {
+                            auto value = emit(initializer.elements[index], element_type);
+                            if (!value) return std::unexpected(value.error());
+                            llvm::Value* indices[] = {
+                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                            llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                type, slot, indices, "array.initializer.element");
+                            builder.CreateStore(*value, element_address);
+                        }
+                        locals.emplace(name, LocalValue{slot, declaration.type});
+                        return false;
+                    }
                     llvm::Value* initial_value = nullptr;
                     if (declaration.initializer) {
                         auto initial = emit(*declaration.initializer, type);

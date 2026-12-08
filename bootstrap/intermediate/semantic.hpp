@@ -576,6 +576,76 @@ namespace intermediate {
                     return type && (type->pointer_depth != 0 || type->name == "bool" ||
                                     core::find_integer_type(type->name).has_value());
                 };
+                auto validate_array_initializer = [&](VariableDecl& declaration) {
+                    const InitializerListExpr& initializer = ast.template get<InitializerListExpr>(
+                        *declaration.initializer);
+                    if (declaration.type.array_extents.size() != 1) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Braced initialization currently requires a one-dimensional array");
+                        return;
+                    }
+                    if (initializer.elements.size() > declaration.type.array_extents.front()) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Too many elements in fixed-array initializer");
+                        return;
+                    }
+
+                    TypeSyntax element_type = declaration.type;
+                    element_type.array_extents.clear();
+                    for (const Expr::ID element : initializer.elements) {
+                        bool compatible = false;
+                        if (ast.template is<BooleanExpr>(element)) {
+                            if (element_type.name == "bool" && element_type.pointer_depth == 0) {
+                                compatible = true;
+                            } else if (const auto integer_type = core::find_integer_type(element_type.name)) {
+                                const bool value = ast.template get<BooleanExpr>(element).value;
+                                compatible = element_type.pointer_depth == 0 &&
+                                    integer_type->can_represent(value ? 1 : 0);
+                            }
+                        } else if (const auto value = evaluate_integer_constant(ast, element)) {
+                            if (element_type.pointer_depth == 0) {
+                                const auto integer_type = core::find_integer_type(element_type.name);
+                                if (!integer_type) {
+                                    add_semantic_error(diagnostics, declaration.name_span,
+                                        "Array initializer element does not match " +
+                                        describe_type(element_type));
+                                    continue;
+                                }
+                                if (integer_type->is_signed) {
+                                    const unsigned width = integer_type->bit_width;
+                                    const i64 maximum = width >= 64
+                                        ? std::numeric_limits<i64>::max()
+                                        : (static_cast<i64>(1) << (width - 1)) - 1;
+                                    const i64 minimum = width >= 64
+                                        ? std::numeric_limits<i64>::min()
+                                        : -maximum - 1;
+                                    compatible = *value >= minimum && *value <= maximum;
+                                } else {
+                                    compatible = *value >= 0 &&
+                                        integer_type->can_represent(static_cast<u64>(*value));
+                                }
+                            }
+                        } else if (ast.template is<NameExpr>(element)) {
+                            const std::string source_name(interner.find(ast.template get<NameExpr>(element).name));
+                            const auto source = locals.find(source_name);
+                            compatible = source != locals.end() &&
+                                implicitly_convertible(source->second, element_type);
+                        } else if (ast.template is<CallExpr>(element)) {
+                            const CallExpr& call = ast.template get<CallExpr>(element);
+                            check_call(ast, call, functions, locals, tokens, diagnostics);
+                            const std::string callee(interner.find(call.callee));
+                            const auto target = functions.find(callee);
+                            compatible = target != functions.end() &&
+                                implicitly_convertible(target->second->return_type, element_type);
+                        } else if (const auto source = expression_type(element)) {
+                            compatible = implicitly_convertible(*source, element_type);
+                        }
+                        if (!compatible) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                "Array initializer element does not match " + describe_type(element_type));
+                        }
+                    }
+                };
                 std::function<bool(Expr::ID)> always_returns;
                 always_returns = [&](Expr::ID statement_id) {
                     if (ast.template is<ReturnStmt>(statement_id)) return true;
@@ -773,7 +843,11 @@ namespace intermediate {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
-                        if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer)) {
+                        if (declaration.initializer &&
+                            ast.template is<InitializerListExpr>(*declaration.initializer)) {
+                            validate_array_initializer(declaration);
+                        } else if (declaration.initializer &&
+                                   ast.template is<IntegerExpr>(*declaration.initializer)) {
                             const auto integer_type = core::find_integer_type(declaration.type.name);
                             const u64 literal = ast.template get<IntegerExpr>(*declaration.initializer).value;
                             if (!integer_type || !integer_type->can_represent(literal)) {
@@ -954,7 +1028,11 @@ namespace intermediate {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
-                        if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer) &&
+                        if (declaration.initializer &&
+                            ast.template is<InitializerListExpr>(*declaration.initializer)) {
+                            validate_array_initializer(declaration);
+                        } else if (declaration.initializer &&
+                                   ast.template is<IntegerExpr>(*declaration.initializer) &&
                             declaration.type.pointer_depth == 0) {
                             const auto integer_type = core::find_integer_type(declaration.type.name);
                             const auto& literal = ast.template get<IntegerExpr>(*declaration.initializer);

@@ -8,6 +8,7 @@
 #include "expr/conditional.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
+#include "expr/initializer_list.hpp"
 #include "expr/integer.hpp"
 #include "expr/member.hpp"
 #include "expr/name.hpp"
@@ -24,6 +25,7 @@ namespace intermediate {
         BooleanExpr,
         FalseExpr,
         StringExpr,
+        InitializerListExpr,
         NameExpr,
         CallExpr,
         BinaryExpr,
@@ -49,7 +51,7 @@ namespace intermediate {
         ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
-        return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, CastExpr, UnaryExpr,
+        return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr, BinaryExpr, CastExpr, UnaryExpr,
                       AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, ConditionalExpr,
                       BlockStmt, IfStmt, WhileStmt,
                       DoWhileStmt, ForStmt, JumpStmt,

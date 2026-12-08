@@ -2,6 +2,7 @@
 
 #include "intermediate/parser.hpp"
 #include "intermediate/constant_expression.hpp"
+#include "intermediate/expr/initializer_list.hpp"
 
 #include <limits>
 #include <optional>
@@ -54,12 +55,22 @@ namespace intermediate {
                 }
             }
 
-            if (declaration.is_inferred || parser.match(frontend::Token::Kind::punc_equal)) {
-                if (declaration.is_inferred && !parser.match(frontend::Token::Kind::punc_equal)) {
+            if (declaration.is_inferred) {
+                if (!parser.match(frontend::Token::Kind::punc_equal)) {
                     return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
                                                        "An inferred variable requires an initializer"));
                 }
                 auto initializer = detail::parse_assignment_expression(parser, ast);
+                if (!initializer) return std::unexpected(initializer.error());
+                declaration.initializer = *initializer;
+            } else if (parser.match(frontend::Token::Kind::punc_equal)) {
+                core::Result<Expr::ID> initializer = parser.check(frontend::Token::Kind::punc_lbrace)
+                    ? InitializerListExpr::parse(parser, ast)
+                    : detail::parse_assignment_expression(parser, ast);
+                if (!initializer) return std::unexpected(initializer.error());
+                declaration.initializer = *initializer;
+            } else if (parser.check(frontend::Token::Kind::punc_lbrace)) {
+                auto initializer = InitializerListExpr::parse(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
             }
