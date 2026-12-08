@@ -38,6 +38,7 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 - User decision recorded in this work: a numeric literal alone cannot determine an inferred `var` type; `var result = 42;` is ill-formed. The compiler diagnoses this. The spec’s representation and value-selection rules for number literals remain open.
 - The spec itself leaves character encodings/code-unit selection, storage-duration categories, general constructor selection, constructor failure inference/handling, and several lifetime/materialization rules open.
 - The spec marks pointer/reference/array declarator syntax, namespace declarations/qualified names, conversion-function syntax, numeric conversion rankings/tie-breakers, and portions of union/enum syntax as open. Implementing those beyond the current published rules requires a spec decision.
+- The spec uses “constant expression” for case labels and array bounds but does not define its grammar or evaluation rules. This prevents a faithful implementation beyond the currently supported literal case labels and blocks general constant-expression evaluation.
 
 ## Current checkpoint
 
