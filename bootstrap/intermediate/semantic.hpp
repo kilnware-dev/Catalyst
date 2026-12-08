@@ -556,6 +556,16 @@ namespace intermediate {
                         return conditional.else_branch.has_value() && always_returns(conditional.then_branch) &&
                                always_returns(*conditional.else_branch);
                     }
+                    if (ast.template is<SwitchStmt>(statement_id)) {
+                        const SwitchStmt& switch_statement = ast.template get<SwitchStmt>(statement_id);
+                        bool has_default = false;
+                        for (const SwitchStmt::Clause& clause : switch_statement.clauses) {
+                            has_default = has_default || !clause.value.has_value();
+                            if (clause.statements.empty() ||
+                                !ast.template is<ReturnStmt>(clause.statements.back())) return false;
+                        }
+                        return has_default;
+                    }
                     return false;
                 };
                 std::function<void(Expr::ID)> analyze_nested;

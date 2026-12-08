@@ -1346,6 +1346,17 @@ namespace backend {
                     loop_targets.pop_back();
                     locals = saved_locals;
                     builder.SetInsertPoint(exit_block);
+                    bool has_default = false;
+                    bool every_clause_returns = true;
+                    for (const intermediate::SwitchStmt::Clause& clause : statement.clauses) {
+                        has_default = has_default || !clause.value.has_value();
+                        every_clause_returns = every_clause_returns && !clause.statements.empty() &&
+                            ast.is<intermediate::ReturnStmt>(clause.statements.back());
+                    }
+                    if (has_default && every_clause_returns) {
+                        builder.CreateUnreachable();
+                        return true;
+                    }
                     return false;
                 }
                 if (ast.is<intermediate::JumpStmt>(id)) {
