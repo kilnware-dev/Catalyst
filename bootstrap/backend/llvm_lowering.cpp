@@ -783,6 +783,67 @@ namespace backend {
                         }
                         return result;
                     }
+                    if (operation == frontend::Token::Kind::punc_minus) {
+                        const auto left_type = type_of(expression.left);
+                        const auto right_type = type_of(expression.right);
+                        if (left_type && right_type && left_type->pointer_depth > 0 &&
+                            right_type->pointer_depth > 0) {
+                            const bool same_pointer_type = left_type->name == right_type->name &&
+                                left_type->pointer_depth == right_type->pointer_depth &&
+                                left_type->is_const == right_type->is_const;
+                            if (!same_pointer_type || left_type->name == "void") {
+                                return std::unexpected(unsupported(
+                                    "Pointer subtraction requires matching pointers to an object type"));
+                            }
+                            auto left = emit(expression.left, nullptr);
+                            if (!left) return std::unexpected(left.error());
+                            auto right = emit(expression.right, nullptr);
+                            if (!right) return std::unexpected(right.error());
+                            intermediate::TypeSyntax element_type = *left_type;
+                            --element_type.pointer_depth;
+                            llvm::Type* element_llvm_type = lower_type(element_type, context, class_types);
+                            if (!element_llvm_type || !element_llvm_type->isSized()) {
+                                return std::unexpected(unsupported(
+                                    "Pointer subtraction requires a complete pointed-to type"));
+                            }
+                            const llvm::DataLayout& layout = module.getDataLayout();
+                            const unsigned pointer_width = layout.getPointerSizeInBits(0);
+                            llvm::Type* pointer_integer_type = llvm::IntegerType::get(context, pointer_width);
+                            llvm::Value* left_address = builder.CreatePtrToInt(
+                                *left, pointer_integer_type, "pointer.difference.left");
+                            llvm::Value* right_address = builder.CreatePtrToInt(
+                                *right, pointer_integer_type, "pointer.difference.right");
+                            llvm::Value* byte_difference = builder.CreateSub(
+                                left_address, right_address, "pointer.difference.bytes");
+                            const llvm::TypeSize element_size = layout.getTypeAllocSize(element_llvm_type);
+                            if (element_size.isScalable()) {
+                                return std::unexpected(unsupported(
+                                    "Pointer subtraction does not support scalable element types"));
+                            }
+                            const u64 size = element_size.getFixedValue();
+                            if (size == 0) {
+                                return std::unexpected(unsupported("Pointer element type has zero size"));
+                            }
+                            llvm::Value* difference = byte_difference;
+                            if (size != 1) {
+                                llvm::Value* divisor = llvm::ConstantInt::get(pointer_integer_type, size);
+                                difference = builder.CreateSDiv(byte_difference, divisor, "pointer.difference");
+                            }
+                            llvm::Type* result_type = lower_type(intermediate::TypeSyntax{"ptrdiff"},
+                                                                 context, class_types);
+                            if (!result_type || !result_type->isIntegerTy()) {
+                                return std::unexpected(unsupported("Unsupported ptrdiff representation"));
+                            }
+                            if (difference->getType() != result_type) {
+                                difference = builder.CreateSExtOrTrunc(difference, result_type,
+                                                                        "pointer.difference.converted");
+                            }
+                            if (expected && expected != result_type) {
+                                return std::unexpected(unsupported("Pointer difference result type mismatch"));
+                            }
+                            return difference;
+                        }
+                    }
                     const bool logical = is_logical_operator(operation);
                     const bool comparison = is_comparison_operator(operation);
                     if (logical) {

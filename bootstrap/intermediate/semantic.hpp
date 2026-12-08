@@ -326,6 +326,7 @@ namespace intermediate {
                 }
 
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
+                std::unordered_set<u64> diagnosed_pointer_differences;
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
@@ -386,6 +387,23 @@ namespace intermediate {
                         if (selected_operator && !ambiguous_operator) return selected_operator->return_type;
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
+                        if (operation == frontend::Token::Kind::punc_minus &&
+                            ((left_type && left_type->pointer_depth > 0) ||
+                             (right_type && right_type->pointer_depth > 0))) {
+                            if (left_type && right_type && left_type->pointer_depth > 0 &&
+                                right_type->pointer_depth > 0 && same_type(*left_type, *right_type) &&
+                                left_type->name != "void") {
+                                return TypeSyntax{"ptrdiff"};
+                            }
+                            const u64 expression_key =
+                                (static_cast<u64>(expression.kind.index()) << 32) |
+                                static_cast<u64>(expression.index.index());
+                            if (diagnosed_pointer_differences.insert(expression_key).second) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Pointer subtraction requires matching pointers to an object type");
+                            }
+                            return std::nullopt;
+                        }
                         const auto is_class = [&](const std::optional<TypeSyntax>& type) {
                             return type && type->pointer_depth == 0 && classes.contains(type->name);
                         };
@@ -636,6 +654,9 @@ namespace intermediate {
                     }
                     if (ast.template is<VariableDecl>(statement_id)) {
                         VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
+                        if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
+                            expression_type(*declaration.initializer);
+                        }
                         const std::string name(interner.find(declaration.name));
                         bool has_resolved_type = !declaration.is_inferred;
                         if (declaration.is_inferred && declaration.initializer) {
@@ -721,6 +742,9 @@ namespace intermediate {
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        if (ast.template is<BinaryExpr>(assignment.value)) {
+                            expression_type(assignment.value);
+                        }
                         std::optional<TypeSyntax> target_type;
                         if (ast.template is<NameExpr>(assignment.target)) {
                             const NameExpr& target = ast.template get<NameExpr>(assignment.target);
@@ -804,6 +828,9 @@ namespace intermediate {
 
                     if (ast.template is<VariableDecl>(statement_id)) {
                         VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
+                        if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
+                            expression_type(*declaration.initializer);
+                        }
                         const std::string name(interner.find(declaration.name));
                         bool has_resolved_type = !declaration.is_inferred;
                         if (declaration.is_inferred && declaration.initializer) {
@@ -913,6 +940,7 @@ namespace intermediate {
                     }
                     if (ast.template is<BinaryExpr>(statement_id)) {
                         const BinaryExpr& binary = ast.template get<BinaryExpr>(statement_id);
+                        expression_type(statement_id);
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
                         const bool has_class_operand =
@@ -937,6 +965,9 @@ namespace intermediate {
                     if (ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        if (ast.template is<BinaryExpr>(assignment.value)) {
+                            expression_type(assignment.value);
+                        }
                         std::optional<TypeSyntax> target_type;
                         core::SourceSpan target_span = function.name_span;
                         if (ast.template is<NameExpr>(assignment.target)) {
