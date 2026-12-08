@@ -130,8 +130,10 @@ namespace intermediate {
         };
 
         template<typename AST> core::Result<Expr::ID> parse_expression(Parser&, AST&);
+        template<typename AST> core::Result<Expr::ID> parse_binary_expression(Parser&, AST&, int);
         template<typename AST> core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
         template<typename AST> core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
+        template<typename AST> core::Result<Expr::ID> parse_conditional_expression(Parser&, AST&, Expr::ID);
         template<typename AST> bool is_declared_class_type(const AST&, const frontend::TokenBuffer&,
                                                             std::string_view);
         core::Result<TypeSyntax> parse_type_name(Parser&);
@@ -453,17 +455,17 @@ namespace intermediate {
             case Kind::punc_starequal: case Kind::punc_slashequal: case Kind::punc_percentequal:
             case Kind::punc_ampersandequal: case Kind::punc_pipeequal: case Kind::punc_caretequal:
             case Kind::punc_lchevron_lchevron_equal: case Kind::punc_rchevron_rchevron_equal: return 0;
-            case Kind::punc_pipepipe: return 1;
-            case Kind::punc_ampersandampersand: return 2;
-            case Kind::punc_equalequal: case Kind::punc_exclamationequal: return 3;
+            case Kind::punc_pipepipe: return 2;
+            case Kind::punc_ampersandampersand: return 3;
+            case Kind::punc_pipe: return 4;
+            case Kind::punc_caret: return 5;
+            case Kind::punc_ampersand: return 6;
+            case Kind::punc_equalequal: case Kind::punc_exclamationequal: return 7;
             case Kind::punc_lchevron: case Kind::punc_rchevron:
-            case Kind::punc_lchevron_equal: case Kind::punc_rchevron_equal: return 4;
-            case Kind::punc_pipe: return 5;
-            case Kind::punc_caret: return 6;
-            case Kind::punc_ampersand: return 7;
-            case Kind::punc_lchevron_lchevron: case Kind::punc_rchevron_rchevron: return 8;
-            case Kind::punc_plus: case Kind::punc_minus: return 9;
-            case Kind::punc_star: case Kind::punc_slash: case Kind::punc_percent: return 10;
+            case Kind::punc_lchevron_equal: case Kind::punc_rchevron_equal: return 8;
+            case Kind::punc_lchevron_lchevron: case Kind::punc_rchevron_rchevron: return 9;
+            case Kind::punc_plus: case Kind::punc_minus: return 10;
+            case Kind::punc_star: case Kind::punc_slash: case Kind::punc_percent: return 11;
             default: return -1;
             }
         }
@@ -479,7 +481,7 @@ namespace intermediate {
                               *next_kind == frontend::Token::Kind::punc_tilde)) {
                 auto operation = parser.consume();
                 if (!operation) return std::unexpected(operation.error());
-                auto operand = parse_binary_expression(parser, ast, 11);
+                auto operand = parse_binary_expression(parser, ast, 12);
                 if (!operand) return std::unexpected(operand.error());
                 left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *operand});
             } else if (parser.match(frontend::Token::Kind::punc_lparen)) {
@@ -500,6 +502,11 @@ namespace intermediate {
             while (!parser.eof()) {
                 const auto kind = parser.peek_kind();
                 if (!kind) break;
+                if (*kind == frontend::Token::Kind::punc_question && minimum_precedence <= 1) {
+                    left = parse_conditional_expression(parser, ast, *left);
+                    if (!left) return std::unexpected(left.error());
+                    continue;
+                }
                 const int precedence = binary_precedence(*kind);
                 if (precedence < minimum_precedence) break;
                 auto operation = parser.consume();

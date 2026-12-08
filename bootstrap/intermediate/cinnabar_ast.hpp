@@ -4,6 +4,7 @@
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
 #include "expr/class.hpp"
+#include "expr/conditional.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
 #include "expr/integer.hpp"
@@ -28,12 +29,13 @@ namespace intermediate {
         ReturnStmt,
         ClassDecl,
         MemberExpr,
+        ConditionalExpr,
         FunctionDecl,
         ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
         return parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
-                      AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr,
+                      AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr, ConditionalExpr,
                       FunctionDecl, ExternalFunctionDecl>(tokens);
     }
 

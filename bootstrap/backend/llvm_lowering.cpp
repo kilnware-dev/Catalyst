@@ -401,6 +401,50 @@ namespace backend {
                     }
                     return stored_value;
                 }
+                if (ast.is<intermediate::ConditionalExpr>(id)) {
+                    const auto& expression = ast.get<intermediate::ConditionalExpr>(id);
+                    auto condition = emit(expression.condition, nullptr);
+                    if (!condition) return std::unexpected(condition.error());
+                    if (!(*condition)->getType()->isIntegerTy()) {
+                        return std::unexpected(unsupported("A conditional expression requires an integer condition"));
+                    }
+                    llvm::Value* condition_value = *condition;
+                    if (!condition_value->getType()->isIntegerTy(1)) {
+                        auto* zero = llvm::ConstantInt::get(condition_value->getType(), 0);
+                        condition_value = builder.CreateICmpNE(condition_value, zero, "condition");
+                    }
+
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* when_true_block = llvm::BasicBlock::Create(context, "conditional.true", parent);
+                    auto* when_false_block = llvm::BasicBlock::Create(context, "conditional.false", parent);
+                    auto* merge_block = llvm::BasicBlock::Create(context, "conditional.merge", parent);
+                    builder.CreateCondBr(condition_value, when_true_block, when_false_block);
+
+                    builder.SetInsertPoint(when_true_block);
+                    auto when_true = emit(expression.when_true, expected);
+                    if (!when_true) return std::unexpected(when_true.error());
+                    llvm::Type* result_type = expected ? expected : (*when_true)->getType();
+                    if ((*when_true)->getType() != result_type) {
+                        return std::unexpected(unsupported("The true branch of a conditional has the wrong type"));
+                    }
+                    auto* true_end = builder.GetInsertBlock();
+                    builder.CreateBr(merge_block);
+
+                    builder.SetInsertPoint(when_false_block);
+                    auto when_false = emit(expression.when_false, result_type);
+                    if (!when_false) return std::unexpected(when_false.error());
+                    if ((*when_false)->getType() != result_type) {
+                        return std::unexpected(unsupported("The false branch of a conditional has the wrong type"));
+                    }
+                    auto* false_end = builder.GetInsertBlock();
+                    builder.CreateBr(merge_block);
+
+                    builder.SetInsertPoint(merge_block);
+                    auto* result = builder.CreatePHI(result_type, 2, "conditional.result");
+                    result->addIncoming(*when_true, true_end);
+                    result->addIncoming(*when_false, false_end);
+                    return result;
+                }
                 if (ast.is<intermediate::BinaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::BinaryExpr>(id);
                     const auto operation = expression.operation;
@@ -545,6 +589,7 @@ namespace backend {
                     continue;
                 }
                 if (ast.is<intermediate::AssignmentExpr>(id) || ast.is<intermediate::BinaryExpr>(id) ||
+                    ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id)) {
                     auto result = emit(id, nullptr);
                     if (!result) return std::unexpected(result.error());

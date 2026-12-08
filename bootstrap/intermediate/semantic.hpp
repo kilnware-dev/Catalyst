@@ -6,6 +6,7 @@
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
 #include "expr/class.hpp"
+#include "expr/conditional.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
 #include "expr/integer.hpp"
@@ -268,6 +269,19 @@ namespace intermediate {
                         if (found != locals.end()) return found->second;
                         return std::nullopt;
                     }
+                    if (ast.template is<CallExpr>(expression)) {
+                        const std::string name(interner.find(ast.template get<CallExpr>(expression).callee));
+                        const auto found = functions.find(name);
+                        if (found != functions.end()) return found->second->return_type;
+                        return std::nullopt;
+                    }
+                    if (ast.template is<ConditionalExpr>(expression)) {
+                        const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
+                        const auto true_type = expression_type(conditional.when_true);
+                        const auto false_type = expression_type(conditional.when_false);
+                        if (true_type && false_type && same_type(*true_type, *false_type)) return true_type;
+                        return std::nullopt;
+                    }
                     if (!ast.template is<MemberExpr>(expression)) return std::nullopt;
 
                     const MemberExpr& access = ast.template get<MemberExpr>(expression);
@@ -353,7 +367,8 @@ namespace intermediate {
                         check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
                         continue;
                     }
-                    if (ast.template is<BinaryExpr>(statement_id) || ast.template is<UnaryExpr>(statement_id)) continue;
+                    if (ast.template is<BinaryExpr>(statement_id) || ast.template is<UnaryExpr>(statement_id) ||
+                        ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
                         std::optional<TypeSyntax> target_type;
@@ -450,6 +465,24 @@ namespace intermediate {
                             (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A unary expression cannot return " + describe_type(function.return_type));
+                        }
+                    } else if (ast.template is<ConditionalExpr>(return_value)) {
+                        const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(return_value);
+                        const bool numeric_return = function.return_type.pointer_depth == 0 &&
+                            (core::find_integer_type(function.return_type.name).has_value() ||
+                             function.return_type.name == "bool");
+                        if (!numeric_return) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A conditional expression cannot return " + describe_type(function.return_type));
+                        }
+                        for (const Expr::ID branch : {conditional.when_true, conditional.when_false}) {
+                            if (!ast.template is<IntegerExpr>(branch)) continue;
+                            const auto integer_type = core::find_integer_type(function.return_type.name);
+                            const u64 literal = ast.template get<IntegerExpr>(branch).value;
+                            if (!integer_type || !integer_type->can_represent(literal)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "A conditional branch does not fit the return type");
+                            }
                         }
                     } else if (ast.template is<AssignmentExpr>(return_value)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(return_value);
