@@ -57,6 +57,15 @@ namespace intermediate {
                    (left.pointer_depth == 0 || left.is_const == right.is_const);
         }
 
+        inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
+            if (same_type(source, target)) {
+                return true;
+            }
+            const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
+            return source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
+                   target.name == "void" && source.is_const == target.is_const;
+        }
+
         template<typename AST>
         void check_call(const AST& ast, const CallExpr& call,
                         const std::unordered_map<std::string, const FunctionDecl*>& functions,
@@ -82,7 +91,8 @@ namespace intermediate {
                 const TypeSyntax& expected = function.parameters[index].type;
                 bool compatible = false;
                 if (ast.template is<StringExpr>(argument)) {
-                    compatible = expected.name == "char" && expected.pointer_depth == 1;
+                    compatible = expected.pointer_depth == 1 &&
+                        (expected.name == "char" || expected.name == "void");
                 } else if (ast.template is<IntegerExpr>(argument)) {
                     const auto type = core::find_integer_type(expected.name);
                     compatible = expected.pointer_depth == 0 && type &&
@@ -90,7 +100,7 @@ namespace intermediate {
                 } else if (ast.template is<NameExpr>(argument)) {
                     const auto local = locals.find(std::string(tokens.string_interner().find(
                         ast.template get<NameExpr>(argument).name)));
-                    compatible = local != locals.end() && same_type(local->second, expected);
+                    compatible = local != locals.end() && implicitly_convertible(local->second, expected);
                 }
                 if (!compatible) {
                     core::SourceSpan argument_span = call.callee_span;
@@ -625,7 +635,7 @@ namespace intermediate {
                             if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + source_name);
-                            } else if (!same_type(source->second, declaration.type)) {
+                            } else if (!implicitly_convertible(source->second, declaration.type)) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
                                                        describe_type(source->second));
@@ -635,13 +645,14 @@ namespace intermediate {
                             check_call(ast, call, functions, locals, tokens, diagnostics);
                             const std::string callee(interner.find(call.callee));
                             const auto target = functions.find(callee);
-                            if (target != functions.end() && !same_type(target->second->return_type, declaration.type)) {
+                            if (target != functions.end() &&
+                                !implicitly_convertible(target->second->return_type, declaration.type)) {
                                 add_semantic_error(diagnostics, call.callee_span,
                                                    "Call result type does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || !same_type(*source_type, declaration.type)) {
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics,
                                     ast.template get<MemberExpr>(*declaration.initializer).span,
                                     "Member type does not match the variable type or is inaccessible");
@@ -668,6 +679,16 @@ namespace intermediate {
                             add_semantic_error(diagnostics, function.name_span, "Unknown or inaccessible assignment target");
                         } else if (target_type->is_const) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<NameExpr>(assignment.value)) {
+                            const NameExpr& source_name = ast.template get<NameExpr>(assignment.value);
+                            const auto source = locals.find(std::string(interner.find(source_name.name)));
+                            if (source != locals.end() &&
+                                !implicitly_convertible(source->second, *target_type)) {
+                                add_semantic_error(diagnostics, source_name.span,
+                                    "Cannot assign " + describe_type(source->second) + " to " +
+                                    describe_type(*target_type));
+                            }
                         }
                         return;
                     }
@@ -770,7 +791,7 @@ namespace intermediate {
                             if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + initializer_name);
-                            } else if (!same_type(source->second, declaration.type)) {
+                            } else if (!implicitly_convertible(source->second, declaration.type)) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
                                                        describe_type(source->second));
@@ -781,7 +802,7 @@ namespace intermediate {
                             const std::string callee(interner.find(initializer.callee));
                             const auto target = functions.find(callee);
                             if (target != functions.end() && !declaration.is_inferred &&
-                                !same_type(target->second->return_type, declaration.type)) {
+                                !implicitly_convertible(target->second->return_type, declaration.type)) {
                                 add_semantic_error(diagnostics, initializer.callee_span,
                                                    "Call result type does not match the variable type");
                             }
@@ -791,7 +812,8 @@ namespace intermediate {
                                 add_semantic_error(diagnostics,
                                     ast.template get<MemberExpr>(*declaration.initializer).span,
                                     "Unknown or inaccessible class member in initializer");
-                            } else if (!declaration.is_inferred && !same_type(*source_type, declaration.type)) {
+                            } else if (!declaration.is_inferred &&
+                                       !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics,
                                     ast.template get<MemberExpr>(*declaration.initializer).span,
                                     "Member type does not match the variable type");
@@ -868,6 +890,16 @@ namespace intermediate {
                         } else if (target_type->is_const) {
                             add_semantic_error(diagnostics, target_span,
                                                "Cannot assign to a const value");
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<NameExpr>(assignment.value)) {
+                            const NameExpr& source_name = ast.template get<NameExpr>(assignment.value);
+                            const auto source = locals.find(std::string(interner.find(source_name.name)));
+                            if (source != locals.end() &&
+                                !implicitly_convertible(source->second, *target_type)) {
+                                add_semantic_error(diagnostics, source_name.span,
+                                    "Cannot assign " + describe_type(source->second) + " to " +
+                                    describe_type(*target_type));
+                            }
                         }
                         continue;
                     }
@@ -908,7 +940,7 @@ namespace intermediate {
                         if (local == locals.end()) {
                             add_semantic_error(diagnostics, value.span,
                                                "Unknown local variable: " + name);
-                        } else if (!same_type(local->second, function.return_type)) {
+                        } else if (!implicitly_convertible(local->second, function.return_type)) {
                             add_semantic_error(diagnostics, value.span,
                                                "Cannot return " + describe_type(local->second) + " from a function returning " +
                                                    describe_type(function.return_type));
@@ -919,7 +951,7 @@ namespace intermediate {
                             add_semantic_error(diagnostics,
                                                ast.template get<MemberExpr>(return_value).span,
                                                "Unknown or inaccessible class member in return expression");
-                        } else if (!same_type(*value_type, function.return_type)) {
+                        } else if (!implicitly_convertible(*value_type, function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Cannot return " + describe_type(*value_type) + " from a function returning " +
                                                    describe_type(function.return_type));
@@ -932,7 +964,7 @@ namespace intermediate {
                         if (target == functions.end()) {
                             add_semantic_error(diagnostics, call.callee_span,
                                                "Unknown function: " + callee);
-                        } else if (!same_type(target->second->return_type, function.return_type)) {
+                        } else if (!implicitly_convertible(target->second->return_type, function.return_type)) {
                             add_semantic_error(diagnostics, call.callee_span,
                                                "Call result type does not match the function return type");
                         }
