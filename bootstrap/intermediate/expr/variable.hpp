@@ -3,9 +3,11 @@
 #include "intermediate/parser.hpp"
 #include "intermediate/constant_expression.hpp"
 #include "intermediate/expr/initializer_list.hpp"
+#include "intermediate/expr/function.hpp"
 
 #include <limits>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace intermediate {
@@ -28,6 +30,7 @@ namespace intermediate {
         std::vector<Expr::ID> direct_arguments;
         bool has_direct_initializer = false;
         bool is_inferred = false;
+        std::optional<std::string> selected_constructor;
 
         static constexpr auto grammar = grammar::type_name();
 
@@ -69,19 +72,8 @@ namespace intermediate {
             while (true) {
                 VariableDecl current = VariableDecl();
                 current.type = base_type;
-                while (parser.match(frontend::Token::Kind::punc_lbracket)) {
-                    auto bound = detail::parse_assignment_expression(parser, ast);
-                    if (!bound) return std::unexpected(bound.error());
-                    auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
-                    if (!close) return std::unexpected(close.error());
-                    const auto count = evaluate_integer_constant(ast, *bound);
-                    if (!count || *count <= 0 ||
-                        static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
-                        return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
-                            parser.current_span(), "An array bound must be a positive integer constant expression"));
-                    }
-                    current.type.array_extents.push_back(static_cast<usize>(*count));
-                }
+                auto suffixes = detail::parse_type_suffixes(parser, ast, current.type);
+                if (!suffixes) return std::unexpected(suffixes.error());
 
                 auto name = parser.expect(frontend::Token::Kind::identifier);
                 if (!name) return std::unexpected(name.error());

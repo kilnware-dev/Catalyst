@@ -564,6 +564,7 @@ namespace intermediate {
                               *next_kind == frontend::Token::Kind::punc_minusminus ||
                               *next_kind == frontend::Token::Kind::punc_star ||
                               *next_kind == frontend::Token::Kind::punc_ampersand ||
+                              *next_kind == frontend::Token::Kind::punc_dollar ||
                               *next_kind == frontend::Token::Kind::punc_exclamation ||
                               *next_kind == frontend::Token::Kind::punc_tilde)) {
                 auto operation = parser.consume();

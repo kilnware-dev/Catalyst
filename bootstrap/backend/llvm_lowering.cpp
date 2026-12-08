@@ -94,8 +94,23 @@ namespace backend {
                 base = llvm::ArrayType::get(base, *extent);
             }
 
-            if (type.array_parameter_pointer) {
-                base = llvm::PointerType::get(context, 0);
+            if (type.is_slice) {
+                const auto usize_type = core::find_integer_type("usize");
+                if (!usize_type) return nullptr;
+                std::string slice_name = "__cinnabar.slice." + type.name + ".p" +
+                    std::to_string(type.pointer_depth) + (type.is_const ? ".c" : ".m") +
+                    (type.is_mutable_qualified ? ".mut" : ".const");
+                for (const usize extent : type.array_extents) {
+                    slice_name += ".a" + std::to_string(extent);
+                }
+                auto* slice_type = llvm::StructType::getTypeByName(context, slice_name);
+                if (!slice_type) {
+                    slice_type = llvm::StructType::create(context, slice_name);
+                    slice_type->setBody({
+                        llvm::PointerType::get(context, 0),
+                        llvm::IntegerType::get(context, usize_type->bit_width)});
+                }
+                base = slice_type;
             }
 
             return base;
@@ -264,7 +279,9 @@ namespace backend {
                 const auto& parameter = declaration.parameters[index];
                 llvm::Type* parameter_type = declaration.has_object_parameter && index == 0
                     ? llvm::PointerType::get(context, 0)
-                    : lower_type(parameter.type, context, class_types);
+                    : parameter.type.is_mutable_qualified && !parameter.type.is_slice
+                        ? llvm::PointerType::get(context, 0)
+                        : lower_type(parameter.type, context, class_types);
                 if (!parameter_type || parameter_type->isVoidTy()) {
                     return std::unexpected(unsupported("Unsupported parameter type in " + name));
                 }
@@ -299,7 +316,8 @@ namespace backend {
                 const auto& parameter = function.parameters[index];
                 const std::string name(interner.find(parameter.name));
                 argument->setName(name);
-                if (function.has_object_parameter && index == 0) {
+                if ((function.has_object_parameter && index == 0) ||
+                    (parameter.type.is_mutable_qualified && !parameter.type.is_slice)) {
                     locals.emplace(name, LocalValue{&*argument, parameter.type});
                 } else {
                     auto* slot = builder.CreateAlloca(lower_type(parameter.type, context, class_types), nullptr, name);
@@ -349,12 +367,22 @@ namespace backend {
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     return local->second.type;
                 }
+                if (ast.is<intermediate::OperatorCallExpr>(id)) {
+                    const auto& call = ast.get<intermediate::OperatorCallExpr>(id);
+                    if (!call.selected_link_name) {
+                        return std::unexpected(unsupported("Explicit operator call has no selected overload"));
+                    }
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (candidate.link_name(interner) == *call.selected_link_name) return candidate.return_type;
+                    }
+                    return std::unexpected(unsupported("Selected operator overload metadata is missing"));
+                }
                 if (ast.is<intermediate::SubscriptExpr>(id)) {
                     const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
                     auto object_type = type_of(subscript.object);
                     if (!object_type) return std::unexpected(object_type.error());
-                    if (object_type->array_parameter_pointer) {
-                        object_type->array_parameter_pointer = false;
+                    if (object_type->is_slice) {
+                        object_type->is_slice = false;
                         return *object_type;
                     }
                     if (!object_type->array_extents.empty()) {
@@ -369,6 +397,13 @@ namespace backend {
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& unary = ast.get<intermediate::UnaryExpr>(id);
+                    if (unary.operation == frontend::Token::Kind::punc_dollar) {
+                        auto operand_type = type_of(unary.operand);
+                        if (!operand_type || operand_type->array_extents.empty()) {
+                            return std::unexpected(unsupported("Relocation is currently supported for arrays only"));
+                        }
+                        return *operand_type;
+                    }
                     auto operand_type = type_of(unary.operand);
                     if (!operand_type) return std::unexpected(operand_type.error());
                     if (unary.operation == frontend::Token::Kind::punc_star) {
@@ -448,17 +483,18 @@ namespace backend {
                     auto index = emit(subscript.index, nullptr);
                     if (!index) return std::unexpected(index.error());
                     llvm::Value* element_address = nullptr;
-                    if (object_type->array_parameter_pointer) {
+                    if (object_type->is_slice) {
                         intermediate::TypeSyntax element_type = *object_type;
-                        element_type.array_parameter_pointer = false;
+                        element_type.is_slice = false;
                         llvm::Type* llvm_element_type = lower_type(element_type, context, class_types);
                         if (!llvm_element_type) {
                             return std::unexpected(unsupported("Invalid array parameter element type"));
                         }
-                        auto pointer = emit(subscript.object, nullptr);
-                        if (!pointer) return std::unexpected(pointer.error());
+                        auto slice = emit(subscript.object, nullptr);
+                        if (!slice) return std::unexpected(slice.error());
+                        llvm::Value* pointer = builder.CreateExtractValue(*slice, 0, "slice.data");
                         element_address = builder.CreateInBoundsGEP(
-                            llvm_element_type, *pointer, *index, "array.parameter.element.addr");
+                            llvm_element_type, pointer, *index, "slice.element.addr");
                     } else if (!object_type->array_extents.empty()) {
                         auto array = emit_lvalue(subscript.object);
                         if (!array) return std::unexpected(array.error());
@@ -517,6 +553,38 @@ namespace backend {
                 return std::pair<llvm::Value*, intermediate::TypeSyntax>{field, *field_type};
             };
             emit = [&](intermediate::Expr::ID id, llvm::Type* expected) -> core::Result<llvm::Value*> {
+                const bool expected_slice = expected && expected->isStructTy() &&
+                    llvm::cast<llvm::StructType>(expected)->hasName() &&
+                    llvm::cast<llvm::StructType>(expected)->getName().starts_with("__cinnabar.slice.");
+                if (expected_slice) {
+                    auto source_type = type_of(id);
+                    if (source_type && !source_type->array_extents.empty() &&
+                        !source_type->is_slice) {
+                        auto array = emit_lvalue(id);
+                        if (!array) return std::unexpected(array.error());
+                        llvm::Type* array_type = lower_type(*source_type, context, class_types);
+                        if (!array_type || !array_type->isArrayTy()) {
+                            return std::unexpected(unsupported("Invalid array-to-slice conversion"));
+                        }
+                        intermediate::TypeSyntax element_syntax = *source_type;
+                        const usize length = element_syntax.array_extents.front();
+                        element_syntax.array_extents.erase(element_syntax.array_extents.begin());
+                        llvm::Type* element_type = lower_type(element_syntax, context, class_types);
+                        if (!element_type) return std::unexpected(unsupported("Invalid slice element type"));
+                        const std::array<llvm::Value*, 2> indices{
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
+                        llvm::Value* data = builder.CreateInBoundsGEP(
+                            array_type, array->first, indices, "slice.data");
+                        llvm::Value* result = llvm::UndefValue::get(expected);
+                        result = builder.CreateInsertValue(result, data, 0, "slice.with.data");
+                        const auto usize_type = core::find_integer_type("usize");
+                        if (!usize_type) return std::unexpected(unsupported("Missing usize type"));
+                        llvm::Value* count = llvm::ConstantInt::get(
+                            llvm::IntegerType::get(context, usize_type->bit_width), length);
+                        return builder.CreateInsertValue(result, count, 1, "slice.with.length");
+                    }
+                }
                 if (ast.is<intermediate::BooleanExpr>(id)) {
                     llvm::Value* value = llvm::ConstantInt::getBool(context,
                         ast.get<intermediate::BooleanExpr>(id).value);
@@ -581,28 +649,64 @@ namespace backend {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
-                    if (!local->second.type.array_extents.empty() && expected && expected->isPointerTy()) {
-                        llvm::Type* array_type = lower_type(local->second.type, context, class_types);
-                        if (!array_type || !array_type->isArrayTy()) {
-                            return std::unexpected(unsupported("Invalid array argument type"));
-                        }
-                        intermediate::TypeSyntax element_syntax = local->second.type;
-                        element_syntax.array_extents.erase(element_syntax.array_extents.begin());
-                        llvm::Type* element_type = lower_type(element_syntax, context, class_types);
-                        if (!element_type) return std::unexpected(unsupported("Invalid array element type"));
-                        const std::array<llvm::Value*, 2> indices{
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
-                        llvm::Value* pointer = builder.CreateInBoundsGEP(
-                            array_type, local->second.slot, indices, "array.argument");
-                        if (pointer->getType() != expected) {
-                            return std::unexpected(unsupported("Array argument element type mismatch"));
-                        }
-                        return pointer;
-                    }
                     llvm::Type* type = lower_type(local->second.type, context, class_types);
                     if (expected && expected != type) return std::unexpected(unsupported("Local type mismatch: " + name));
                     return builder.CreateLoad(type, local->second.slot, "load." + std::to_string(temporary_index++));
+                }
+                if (ast.is<intermediate::OperatorCallExpr>(id)) {
+                    const auto& call = ast.get<intermediate::OperatorCallExpr>(id);
+                    if (!call.selected_link_name) {
+                        return std::unexpected(unsupported("Explicit operator call has no selected overload"));
+                    }
+                    llvm::Function* target = module.getFunction(*call.selected_link_name);
+                    if (!target) {
+                        return std::unexpected(unsupported("Selected operator overload is missing from the module"));
+                    }
+                    std::vector<intermediate::Expr::ID> operands;
+                    if (call.receiver) {
+                        operands.push_back(*call.receiver);
+                    }
+                    operands.insert(operands.end(), call.arguments.begin(), call.arguments.end());
+                    if (operands.size() != target->arg_size()) {
+                        return std::unexpected(unsupported("Selected operator overload arity mismatch"));
+                    }
+                    const intermediate::FunctionDecl* declaration = nullptr;
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (candidate.link_name(interner) == *call.selected_link_name) {
+                            declaration = &candidate;
+                            break;
+                        }
+                    }
+                    if (!declaration || declaration->parameters.size() != operands.size()) {
+                        return std::unexpected(unsupported("Selected operator parameter metadata is missing"));
+                    }
+                    std::vector<llvm::Value*> arguments;
+                    for (usize index = 0; index < operands.size(); ++index) {
+                        const bool object_parameter = index == 0 && declaration->has_object_parameter;
+                        if (object_parameter && call.receiver_through_pointer) {
+                            auto pointer = emit(operands[index],
+                                target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
+                            if (!pointer) return std::unexpected(pointer.error());
+                            arguments.push_back(*pointer);
+                        } else if (object_parameter ||
+                                   (declaration->parameters[index].type.is_mutable_qualified &&
+                                    !declaration->parameters[index].type.is_slice)) {
+                            auto location = emit_lvalue(operands[index]);
+                            if (!location) return std::unexpected(location.error());
+                            arguments.push_back(location->first);
+                        } else {
+                            auto value = emit(operands[index],
+                                target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
+                            if (!value) return std::unexpected(value.error());
+                            arguments.push_back(*value);
+                        }
+                    }
+                    const std::string call_name = target->getReturnType()->isVoidTy() ? "" : "operator.call";
+                    llvm::Value* result = builder.CreateCall(target, arguments, call_name);
+                    if (expected && result->getType() != expected) {
+                        return std::unexpected(unsupported("Operator call result type mismatch"));
+                    }
+                    return result;
                 }
                 if (ast.is<intermediate::MemberExpr>(id)) {
                     auto location = emit_lvalue(id);
@@ -629,6 +733,13 @@ namespace backend {
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::UnaryExpr>(id);
                     using Kind = frontend::Token::Kind;
+                    if (expression.operation == Kind::punc_dollar) {
+                        auto operand_type = type_of(expression.operand);
+                        if (!operand_type || operand_type->array_extents.empty()) {
+                            return std::unexpected(unsupported("Relocation is currently supported for arrays only"));
+                        }
+                        return emit(expression.operand, expected);
+                    }
                     const intermediate::FunctionDecl* selected_operator = nullptr;
                     bool ambiguous_operator = false;
                     for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
@@ -638,17 +749,28 @@ namespace backend {
                         }
                         const auto& parameter_type = candidate.parameters.front().type;
                         bool matches = false;
+                        const bool requires_mutable = candidate.has_object_parameter
+                            ? candidate.object_is_mutable : parameter_type.is_mutable_qualified;
                         if (ast.is<intermediate::IntegerExpr>(expression.operand)) {
                             const auto integer_type = core::find_integer_type(parameter_type.name);
-                            matches = parameter_type.pointer_depth == 0 && integer_type &&
+                            matches = !requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
                                 integer_type->can_represent(
                                     ast.get<intermediate::IntegerExpr>(expression.operand).value);
                         } else if (ast.is<intermediate::BooleanExpr>(expression.operand)) {
-                            matches = parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                            matches = !requires_mutable && parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
                         } else {
                             auto operand_type = type_of(expression.operand);
                             matches = operand_type && operand_type->name == parameter_type.name &&
                                 operand_type->pointer_depth == parameter_type.pointer_depth;
+                            if (matches && requires_mutable) {
+                                const bool lvalue = ast.is<intermediate::NameExpr>(expression.operand) ||
+                                    ast.is<intermediate::MemberExpr>(expression.operand) ||
+                                    ast.is<intermediate::SubscriptExpr>(expression.operand) ||
+                                    (ast.is<intermediate::UnaryExpr>(expression.operand) &&
+                                     ast.get<intermediate::UnaryExpr>(expression.operand).operation == Kind::punc_star);
+                                matches = lvalue && !operand_type->is_binding_const &&
+                                    !(operand_type->is_const && operand_type->pointer_depth == 0);
+                            }
                         }
                         if (matches) {
                             if (selected_operator) {
@@ -666,12 +788,19 @@ namespace backend {
                         if (!target) {
                             return std::unexpected(unsupported("Missing unary operator function: " + name));
                         }
-                        auto argument = emit(expression.operand,
-                            target->getFunctionType()->getParamType(0));
-                        if (!argument) {
-                            return std::unexpected(argument.error());
+                        llvm::Value* argument = nullptr;
+                        if (selected_operator->has_object_parameter ||
+                            (selected_operator->parameters.front().type.is_mutable_qualified &&
+                             !selected_operator->parameters.front().type.is_slice)) {
+                            auto location = emit_lvalue(expression.operand);
+                            if (!location) return std::unexpected(location.error());
+                            argument = location->first;
+                        } else {
+                            auto value = emit(expression.operand, target->getFunctionType()->getParamType(0));
+                            if (!value) return std::unexpected(value.error());
+                            argument = *value;
                         }
-                        llvm::Value* result = builder.CreateCall(target, {*argument}, "operator.call");
+                        llvm::Value* result = builder.CreateCall(target, {argument}, "operator.call");
                         if (expected && result->getType() != expected) {
                             return std::unexpected(unsupported("Operator result type does not match its context"));
                         }
@@ -878,18 +1007,26 @@ namespace backend {
                     const auto& expression = ast.get<intermediate::BinaryExpr>(id);
                     const auto operation = expression.operation;
                     const auto matches_operator_operand = [&](intermediate::Expr::ID operand,
-                                                               const intermediate::TypeSyntax& parameter_type) {
+                                                               const intermediate::TypeSyntax& parameter_type,
+                                                               bool requires_mutable) {
                         if (ast.is<intermediate::IntegerExpr>(operand)) {
                             const auto integer_type = core::find_integer_type(parameter_type.name);
-                            return parameter_type.pointer_depth == 0 && integer_type &&
+                            return !requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
                                 integer_type->can_represent(ast.get<intermediate::IntegerExpr>(operand).value);
                         }
                         if (ast.is<intermediate::BooleanExpr>(operand)) {
-                            return parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                            return !requires_mutable && parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
                         }
                         auto operand_type = type_of(operand);
-                        return operand_type && operand_type->name == parameter_type.name &&
+                        const bool same = operand_type && operand_type->name == parameter_type.name &&
                             operand_type->pointer_depth == parameter_type.pointer_depth;
+                        if (!same || !requires_mutable) return same;
+                        const bool lvalue = ast.is<intermediate::NameExpr>(operand) ||
+                            ast.is<intermediate::MemberExpr>(operand) || ast.is<intermediate::SubscriptExpr>(operand) ||
+                            (ast.is<intermediate::UnaryExpr>(operand) &&
+                             ast.get<intermediate::UnaryExpr>(operand).operation == frontend::Token::Kind::punc_star);
+                        return lvalue && !operand_type->is_binding_const &&
+                            !(operand_type->is_const && operand_type->pointer_depth == 0);
                     };
                     const intermediate::FunctionDecl* selected_operator = nullptr;
                     bool ambiguous_operator = false;
@@ -898,8 +1035,11 @@ namespace backend {
                             candidate.parameters.size() != 2) {
                             continue;
                         }
-                        if (matches_operator_operand(expression.left, candidate.parameters[0].type) &&
-                            matches_operator_operand(expression.right, candidate.parameters[1].type)) {
+                        const bool left_mutable = candidate.has_object_parameter
+                            ? candidate.object_is_mutable : candidate.parameters[0].type.is_mutable_qualified;
+                        if (matches_operator_operand(expression.left, candidate.parameters[0].type, left_mutable) &&
+                            matches_operator_operand(expression.right, candidate.parameters[1].type,
+                                candidate.parameters[1].type.is_mutable_qualified)) {
                             if (selected_operator) {
                                 ambiguous_operator = true;
                             }
@@ -917,12 +1057,21 @@ namespace backend {
                         }
                         std::vector<llvm::Value*> arguments;
                         for (usize index = 0; index < 2; ++index) {
-                            auto argument = emit(index == 0 ? expression.left : expression.right,
-                                                 target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
-                            if (!argument) {
-                                return std::unexpected(argument.error());
+                            const intermediate::Expr::ID operand = index == 0 ? expression.left : expression.right;
+                            llvm::Value* argument = nullptr;
+                            if ((index == 0 && selected_operator->has_object_parameter) ||
+                                (selected_operator->parameters[index].type.is_mutable_qualified &&
+                                 !selected_operator->parameters[index].type.is_slice)) {
+                                auto location = emit_lvalue(operand);
+                                if (!location) return std::unexpected(location.error());
+                                argument = location->first;
+                            } else {
+                                auto value = emit(operand,
+                                    target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
+                                if (!value) return std::unexpected(value.error());
+                                argument = *value;
                             }
-                            arguments.push_back(*argument);
+                            arguments.push_back(argument);
                         }
                         const std::string call_name = target->getReturnType()->isVoidTy() ? "" : "operator.call";
                         llvm::Value* result = builder.CreateCall(target, arguments, call_name);
@@ -1251,27 +1400,100 @@ namespace backend {
                     llvm::Type* type = lower_type(declaration.type, context, class_types);
                     if (!type || type->isVoidTy()) return std::unexpected(unsupported("Unsupported local type: " + declaration.type.name));
                     if (locals.contains(name)) return std::unexpected(unsupported("Duplicate local variable: " + name));
-                    if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
-                            *declaration.initializer)) {
-                        if (declaration.type.array_extents.size() != 1 || !type->isArrayTy()) {
-                            return std::unexpected(unsupported(
-                                "Braced initialization currently requires a one-dimensional array"));
+                    if (declaration.selected_constructor) {
+                        llvm::Function* target = module.getFunction(*declaration.selected_constructor);
+                        if (!target || target->arg_size() == 0) {
+                            return std::unexpected(unsupported("Selected constructor is missing its object parameter"));
                         }
                         auto* slot = builder.CreateAlloca(type, nullptr, name);
-                        builder.CreateStore(llvm::Constant::getNullValue(type), slot);
-                        llvm::Type* element_type = llvm::cast<llvm::ArrayType>(type)->getElementType();
+                        std::vector<llvm::Value*> arguments{slot};
+                        std::vector<intermediate::Expr::ID> initializer_arguments;
+                        if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
+                                *declaration.initializer)) {
+                            initializer_arguments = ast.get<intermediate::InitializerListExpr>(
+                                *declaration.initializer).elements;
+                        } else if (declaration.initializer) {
+                            initializer_arguments.push_back(*declaration.initializer);
+                        } else {
+                            initializer_arguments = declaration.direct_arguments;
+                        }
+                        for (usize index = 0; index < initializer_arguments.size(); ++index) {
+                            if (index + 1 >= target->arg_size()) {
+                                return std::unexpected(unsupported("Selected constructor arity changed after semantic analysis"));
+                            }
+                            auto value = emit(initializer_arguments[index],
+                                target->getFunctionType()->getParamType(static_cast<unsigned>(index + 1)));
+                            if (!value) return std::unexpected(value.error());
+                            arguments.push_back(*value);
+                        }
+                        if (arguments.size() != target->arg_size()) {
+                            return std::unexpected(unsupported("Selected constructor arity changed after semantic analysis"));
+                        }
+                        builder.CreateCall(target, arguments);
+                        locals.emplace(name, LocalValue{slot, declaration.type});
+                        return false;
+                    }
+                    if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
+                            *declaration.initializer)) {
+                        if (!declaration.type.array_extents.empty() && type->isArrayTy()) {
+                            auto* slot = builder.CreateAlloca(type, nullptr, name);
+                            std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
+                                                              intermediate::Expr::ID)> initialize_array;
+                            initialize_array = [&](const intermediate::TypeSyntax& array_syntax,
+                                                   llvm::Value* array_slot,
+                                                   intermediate::Expr::ID initializer_id) -> core::Result<void> {
+                                if (array_syntax.array_extents.empty() || array_syntax.is_slice ||
+                                    !ast.is<intermediate::InitializerListExpr>(initializer_id)) {
+                                    return std::unexpected(unsupported("Invalid nested array initializer"));
+                                }
+                                llvm::Type* array_type = lower_type(array_syntax, context, class_types);
+                                if (!array_type || !array_type->isArrayTy()) {
+                                    return std::unexpected(unsupported("Invalid nested array type"));
+                                }
+                                builder.CreateStore(llvm::Constant::getNullValue(array_type), array_slot);
+                                intermediate::TypeSyntax element_syntax = array_syntax;
+                                element_syntax.array_extents.erase(element_syntax.array_extents.begin());
+                                const auto& initializer = ast.get<intermediate::InitializerListExpr>(initializer_id);
+                                for (usize index = 0; index < initializer.elements.size(); ++index) {
+                                    const std::array<llvm::Value*, 2> indices{
+                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                    llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                        array_type, array_slot, indices, "array.initializer.element");
+                                    const intermediate::Expr::ID element = initializer.elements[index];
+                                    if (!element_syntax.array_extents.empty() &&
+                                        ast.is<intermediate::InitializerListExpr>(element)) {
+                                        auto nested = initialize_array(element_syntax, element_address, element);
+                                        if (!nested) return std::unexpected(nested.error());
+                                    } else {
+                                        llvm::Type* element_type = lower_type(element_syntax, context, class_types);
+                                        if (!element_type) return std::unexpected(unsupported("Invalid array element type"));
+                                        auto value = emit(element, element_type);
+                                        if (!value) return std::unexpected(value.error());
+                                        builder.CreateStore(*value, element_address);
+                                    }
+                                }
+                                return {};
+                            };
+                            auto initialized = initialize_array(declaration.type, slot, *declaration.initializer);
+                            if (!initialized) return std::unexpected(initialized.error());
+                            locals.emplace(name, LocalValue{slot, declaration.type});
+                            return false;
+                        }
                         const auto& initializer = ast.get<intermediate::InitializerListExpr>(
                             *declaration.initializer);
-                        for (usize index = 0; index < initializer.elements.size(); ++index) {
-                            auto value = emit(initializer.elements[index], element_type);
-                            if (!value) return std::unexpected(value.error());
-                            llvm::Value* indices[] = {
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
-                            llvm::Value* element_address = builder.CreateInBoundsGEP(
-                                type, slot, indices, "array.initializer.element");
-                            builder.CreateStore(*value, element_address);
+                        llvm::Value* initial_value = nullptr;
+                        if (initializer.elements.empty()) {
+                            initial_value = llvm::Constant::getNullValue(type);
+                        } else if (initializer.elements.size() == 1) {
+                            auto initial = emit(initializer.elements.front(), type);
+                            if (!initial) return std::unexpected(initial.error());
+                            initial_value = *initial;
+                        } else {
+                            return std::unexpected(unsupported("A scalar initializer list accepts at most one element"));
                         }
+                        auto* slot = builder.CreateAlloca(type, nullptr, name);
+                        builder.CreateStore(initial_value, slot);
                         locals.emplace(name, LocalValue{slot, declaration.type});
                         return false;
                     }
@@ -1554,6 +1776,7 @@ namespace backend {
                     return false;
                 }
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::MemberCallExpr>(id) ||
+                    ast.is<intermediate::OperatorCallExpr>(id) ||
                     ast.is<intermediate::AssignmentExpr>(id) ||
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||

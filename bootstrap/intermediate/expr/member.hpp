@@ -1,5 +1,6 @@
 #pragma once
 
+#include "intermediate/expr/call.hpp"
 #include "intermediate/parser.hpp"
 
 #include <vector>
@@ -58,6 +59,24 @@ namespace intermediate {
                 auto member = parser.expect(frontend::Token::Kind::identifier);
                 if (!member) return std::unexpected(member.error());
                 const core::SourceSpan member_span = parser.span(*member);
+                if (parser.text(*member) == "operator") {
+                    auto operation = parser.consume();
+                    if (!operation) return std::unexpected(operation.error());
+                    if (!is_operator_spelling(operation->kind)) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                            parser.span(*operation), "Expected an operator spelling after 'operator'"));
+                    }
+                    OperatorCallExpr call;
+                    call.operation = operation->kind;
+                    call.receiver = object;
+                    call.receiver_through_pointer = through_pointer;
+                    call.receiver_requires_mutable_access = requests_mutable_access;
+                    auto arguments = parse_operator_arguments(parser, ast, call);
+                    if (!arguments) return std::unexpected(arguments.error());
+                    object = ast.template emplace<OperatorCallExpr>(std::move(call));
+                    requests_mutable_access = false;
+                    continue;
+                }
                 if (parser.match(frontend::Token::Kind::punc_lparen)) {
                     MemberCallExpr call;
                     call.object = object;

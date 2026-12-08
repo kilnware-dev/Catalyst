@@ -84,32 +84,40 @@ namespace intermediate {
                                                        "A class member requires an explicit access label"));
                 }
 
+                const bool is_implicit = parser.match(frontend::Token::Kind::kw_implicit);
                 const auto next_kind = parser.peek_kind();
                 if (next_kind && *next_kind == frontend::Token::Kind::kw_fn) {
-                    auto function = FunctionDecl::parse(parser, ast, declaration.name);
+                    auto function = FunctionDecl::parse(parser, ast, declaration.name, is_implicit);
                     if (!function) return std::unexpected(function.error());
                     const FunctionDecl& member_function = ast.template get<FunctionDecl>(*function);
                     const auto& interner = parser.token_buffer().string_interner();
-                    if (interner.find(member_function.name) == interner.find(declaration.name)) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
-                            member_function.name_span,
-                            "Constructors are not supported by this bootstrap compiler yet"));
-                    }
-                    for (const MemberFunctionDecl& existing : declaration.member_functions) {
-                        const FunctionDecl& existing_function = ast.template get<FunctionDecl>(existing.function);
-                        if (interner.find(existing_function.name) == interner.find(member_function.name)) {
-                            return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
-                                member_function.name_span,
-                                "Overloaded class methods are not supported by this bootstrap compiler yet"));
+                    if (!member_function.is_constructor) {
+                        for (const MemberFunctionDecl& existing : declaration.member_functions) {
+                            const FunctionDecl& existing_function = ast.template get<FunctionDecl>(existing.function);
+                            if (!existing_function.is_constructor &&
+                                interner.find(existing_function.name) == interner.find(member_function.name)) {
+                                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
+                                    member_function.name_span,
+                                    "Overloaded class methods are not supported by this bootstrap compiler yet"));
+                            }
                         }
                     }
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }
-                if (next_kind && (*next_kind == frontend::Token::Kind::kw_op ||
-                                  *next_kind == frontend::Token::Kind::punc_tilde)) {
+                if (is_implicit) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                        "Expected a constructor declaration after 'implicit'"));
+                }
+                if (next_kind && *next_kind == frontend::Token::Kind::kw_op) {
+                    auto function = FunctionDecl::parse_operator(parser, ast, declaration.name);
+                    if (!function) return std::unexpected(function.error());
+                    declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
+                    continue;
+                }
+                if (next_kind && *next_kind == frontend::Token::Kind::punc_tilde) {
                     return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
-                                                       "Class operators and destructors are not supported yet"));
+                                                       "Destructors are not supported yet"));
                 }
 
                 DataMemberDecl member = DataMemberDecl();
@@ -119,21 +127,8 @@ namespace intermediate {
                 auto member_type = detail::parse_type_name(parser);
                 if (!member_type) return std::unexpected(member_type.error());
                 member.type = std::move(*member_type);
-
-                while (parser.match(frontend::Token::Kind::punc_lbracket)) {
-                    auto bound = detail::parse_assignment_expression(parser, ast);
-                    if (!bound) return std::unexpected(bound.error());
-                    auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
-                    if (!close) return std::unexpected(close.error());
-                    const auto count = evaluate_integer_constant(ast, *bound);
-                    if (!count || *count <= 0 ||
-                        static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
-                        return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
-                            parser.current_span(),
-                            "A data-member array bound must be a positive integer constant expression"));
-                    }
-                    member.type.array_extents.push_back(static_cast<usize>(*count));
-                }
+                auto suffixes = detail::parse_type_suffixes(parser, ast, member.type);
+                if (!suffixes) return std::unexpected(suffixes.error());
 
                 auto member_name = parser.expect(frontend::Token::Kind::identifier);
                 if (!member_name) return std::unexpected(member_name.error());
