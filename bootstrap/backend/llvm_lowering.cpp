@@ -465,9 +465,11 @@ namespace backend {
                         llvm::Value* updated = nullptr;
                         if (type->isIntegerTy()) {
                             llvm::Value* one = llvm::ConstantInt::get(type, 1);
+                            const auto integer_type = core::find_integer_type(location->second.name);
+                            const bool signed_operation = integer_type && integer_type->is_signed;
                             updated = expression.operation == Kind::punc_plusplus
-                                ? builder.CreateAdd(previous, one, "increment")
-                                : builder.CreateSub(previous, one, "decrement");
+                                ? builder.CreateAdd(previous, one, "increment", false, signed_operation)
+                                : builder.CreateSub(previous, one, "decrement", false, signed_operation);
                         } else if (type->isPointerTy()) {
                             auto pointer_type = type_of(expression.operand);
                             if (!pointer_type || pointer_type->pointer_depth == 0) {
@@ -496,11 +498,24 @@ namespace backend {
                     llvm::Value* result = nullptr;
                     switch (expression.operation) {
                     case Kind::punc_plus: result = *operand; break;
-                    case Kind::punc_minus: result = builder.CreateNeg(*operand, "neg"); break;
+                    case Kind::punc_minus: {
+                        const auto operand_type = type_of(expression.operand);
+                        const auto integer_type = operand_type ? core::find_integer_type(operand_type->name) : std::nullopt;
+                        result = integer_type && integer_type->is_signed
+                            ? builder.CreateNSWNeg(*operand, "neg")
+                            : builder.CreateNeg(*operand, "neg");
+                        break;
+                    }
                     case Kind::punc_tilde: result = builder.CreateNot(*operand, "not"); break;
                     case Kind::punc_exclamation: {
-                        auto* zero = llvm::ConstantInt::get((*operand)->getType(), 0);
-                        result = builder.CreateICmpEQ(*operand, zero, "logical.not");
+                        if ((*operand)->getType()->isPointerTy()) {
+                            result = builder.CreateIsNull(*operand, "logical.not");
+                        } else if ((*operand)->getType()->isIntegerTy()) {
+                            auto* zero = llvm::ConstantInt::get((*operand)->getType(), 0);
+                            result = builder.CreateICmpEQ(*operand, zero, "logical.not");
+                        } else {
+                            return std::unexpected(unsupported("Logical negation requires a scalar operand"));
+                        }
                         break;
                     }
                     default: return std::unexpected(unsupported("Unsupported unary operator"));
@@ -522,22 +537,26 @@ namespace backend {
                     llvm::Value* stored_value = *value;
                     if (assignment.operation != frontend::Token::Kind::punc_equal) {
                         auto* current = builder.CreateLoad(type, location->first, "assign.current");
+                        const auto integer_type = core::find_integer_type(location->second.name);
+                        const bool signed_operation = integer_type && integer_type->is_signed;
                         using Kind = frontend::Token::Kind;
                         switch (assignment.operation) {
                         case Kind::punc_plusequal:
-                            stored_value = builder.CreateAdd(current, *value, "add.assign");
+                            stored_value = builder.CreateAdd(current, *value, "add.assign", false, signed_operation);
                             break;
                         case Kind::punc_minusequal:
-                            stored_value = builder.CreateSub(current, *value, "sub.assign");
+                            stored_value = builder.CreateSub(current, *value, "sub.assign", false, signed_operation);
                             break;
                         case Kind::punc_starequal:
-                            stored_value = builder.CreateMul(current, *value, "mul.assign");
+                            stored_value = builder.CreateMul(current, *value, "mul.assign", false, signed_operation);
                             break;
                         case Kind::punc_slashequal:
-                            stored_value = builder.CreateSDiv(current, *value, "div.assign");
+                            stored_value = signed_operation ? builder.CreateSDiv(current, *value, "div.assign")
+                                                            : builder.CreateUDiv(current, *value, "div.assign");
                             break;
                         case Kind::punc_percentequal:
-                            stored_value = builder.CreateSRem(current, *value, "rem.assign");
+                            stored_value = signed_operation ? builder.CreateSRem(current, *value, "rem.assign")
+                                                            : builder.CreateURem(current, *value, "rem.assign");
                             break;
                         case Kind::punc_ampersandequal:
                             stored_value = builder.CreateAnd(current, *value, "and.assign");
@@ -552,7 +571,8 @@ namespace backend {
                             stored_value = builder.CreateShl(current, *value, "shl.assign");
                             break;
                         case Kind::punc_rchevron_rchevron_equal:
-                            stored_value = builder.CreateAShr(current, *value, "shr.assign");
+                            stored_value = signed_operation ? builder.CreateAShr(current, *value, "shr.assign")
+                                                            : builder.CreateLShr(current, *value, "shr.assign");
                             break;
                         default:
                             return std::unexpected(unsupported("Unsupported compound assignment"));
@@ -678,22 +698,32 @@ namespace backend {
                     }
 
                     llvm::Value* result = nullptr;
+                    bool signed_integer_operation = true;
+                    if (const auto operand_type = type_of(expression.left)) {
+                        if (const auto integer_type = core::find_integer_type(operand_type->name)) {
+                            signed_integer_operation = integer_type->is_signed;
+                        } else if (operand_type->name == "bool") {
+                            signed_integer_operation = false;
+                        }
+                    }
                     using Kind = frontend::Token::Kind;
                     switch (operation) {
                     case Kind::punc_plus:
-                        result = builder.CreateAdd(*left, *right, "add");
+                        result = builder.CreateAdd(*left, *right, "add", false, signed_integer_operation);
                         break;
                     case Kind::punc_minus:
-                        result = builder.CreateSub(*left, *right, "sub");
+                        result = builder.CreateSub(*left, *right, "sub", false, signed_integer_operation);
                         break;
                     case Kind::punc_star:
-                        result = builder.CreateMul(*left, *right, "mul");
+                        result = builder.CreateMul(*left, *right, "mul", false, signed_integer_operation);
                         break;
                     case Kind::punc_slash:
-                        result = builder.CreateSDiv(*left, *right, "div");
+                        result = signed_integer_operation ? builder.CreateSDiv(*left, *right, "div")
+                                                         : builder.CreateUDiv(*left, *right, "div");
                         break;
                     case Kind::punc_percent:
-                        result = builder.CreateSRem(*left, *right, "rem");
+                        result = signed_integer_operation ? builder.CreateSRem(*left, *right, "rem")
+                                                         : builder.CreateURem(*left, *right, "rem");
                         break;
                     case Kind::punc_ampersand:
                         result = builder.CreateAnd(*left, *right, "and");
@@ -708,7 +738,8 @@ namespace backend {
                         result = builder.CreateShl(*left, *right, "shl");
                         break;
                     case Kind::punc_rchevron_rchevron:
-                        result = builder.CreateAShr(*left, *right, "shr");
+                        result = signed_integer_operation ? builder.CreateAShr(*left, *right, "shr")
+                                                         : builder.CreateLShr(*left, *right, "shr");
                         break;
                     case Kind::punc_equalequal:
                         result = builder.CreateICmpEQ(*left, *right, "eq");
@@ -717,16 +748,20 @@ namespace backend {
                         result = builder.CreateICmpNE(*left, *right, "ne");
                         break;
                     case Kind::punc_lchevron:
-                        result = builder.CreateICmpSLT(*left, *right, "lt");
+                        result = signed_integer_operation ? builder.CreateICmpSLT(*left, *right, "lt")
+                                                         : builder.CreateICmpULT(*left, *right, "lt");
                         break;
                     case Kind::punc_rchevron:
-                        result = builder.CreateICmpSGT(*left, *right, "gt");
+                        result = signed_integer_operation ? builder.CreateICmpSGT(*left, *right, "gt")
+                                                         : builder.CreateICmpUGT(*left, *right, "gt");
                         break;
                     case Kind::punc_lchevron_equal:
-                        result = builder.CreateICmpSLE(*left, *right, "le");
+                        result = signed_integer_operation ? builder.CreateICmpSLE(*left, *right, "le")
+                                                         : builder.CreateICmpULE(*left, *right, "le");
                         break;
                     case Kind::punc_rchevron_equal:
-                        result = builder.CreateICmpSGE(*left, *right, "ge");
+                        result = signed_integer_operation ? builder.CreateICmpSGE(*left, *right, "ge")
+                                                         : builder.CreateICmpUGE(*left, *right, "ge");
                         break;
                     case Kind::punc_ampersandampersand: {
                         auto* zero = llvm::ConstantInt::get((*left)->getType(), 0);
