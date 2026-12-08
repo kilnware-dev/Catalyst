@@ -1,0 +1,18 @@
+
+# Build Directories
+
+.build/
+build/
+.out/
+out/
+
+# Editor
+.vs/
+.obsidian/
+
+# Local Files
+.local/
+local/
+
+# Files
+*.exe
