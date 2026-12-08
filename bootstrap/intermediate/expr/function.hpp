@@ -48,6 +48,7 @@ namespace intermediate {
             } else {
                 type.array_parameter_pointer = true;
             }
+            if (!type.is_mutable_qualified) type.is_const = true;
             return {};
         }
     } // namespace detail

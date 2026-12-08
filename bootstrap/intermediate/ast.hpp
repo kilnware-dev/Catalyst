@@ -18,6 +18,7 @@ namespace intermediate {
         std::string name;
         usize pointer_depth = 0;
         bool is_const = false;
+        bool is_mutable_qualified = false;
         std::vector<usize> array_extents;
         bool array_parameter_pointer = false;
         bool is_binding_const = false;

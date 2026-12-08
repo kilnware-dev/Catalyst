@@ -289,6 +289,7 @@ namespace intermediate {
             type.name = std::string(parser.text(*token));
             while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
             type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
+            type.is_mutable_qualified = is_mutable;
             return type;
         }
 

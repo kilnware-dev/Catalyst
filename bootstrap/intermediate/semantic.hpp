@@ -68,7 +68,8 @@ namespace intermediate {
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
-                   (left.pointer_depth == 0 || left.is_const == right.is_const) &&
+                   ((left.pointer_depth == 0 && !left.array_parameter_pointer) ||
+                    left.is_const == right.is_const) &&
                    left.array_extents == right.array_extents &&
                    left.array_parameter_pointer == right.array_parameter_pointer;
         }
@@ -87,7 +88,7 @@ namespace intermediate {
             }
             if (source.array_extents.size() == 1 && target.array_extents.empty() &&
                 !target.array_parameter_pointer && target.pointer_depth == source.pointer_depth + 1 &&
-                target.name == source.name && target.is_const == source.is_const) {
+                target.name == source.name && (!source.is_const || target.is_const)) {
                 return true;
             }
             if (target.array_parameter_pointer &&
@@ -95,7 +96,7 @@ namespace intermediate {
                 std::equal(target.array_extents.begin(), target.array_extents.end(),
                            source.array_extents.begin() + 1) &&
                 target.pointer_depth == source.pointer_depth && target.name == source.name &&
-                target.is_const == source.is_const) {
+                (!source.is_const || target.is_const)) {
                 return true;
             }
             const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
