@@ -1,0 +1,43 @@
+# Catalyst compiler status against the Cinnabar specification
+
+Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status describes the bootstrap compiler in `bootstrap/`; it is not a claim of conformance. Update it with each feature checkpoint.
+
+## Implemented in the bootstrap compiler
+
+- Cross-platform LLVM object/executable backend and system-linker invocation.
+- Lexing of identifiers, keywords, punctuation, C++ comments, integer bases and separators, character/string token forms, raw strings, and multiline strings.
+- Top-level free function declarations/definitions, C linkage declarations, parameters, calls, and omitted return type as `void`.
+- Integer and Boolean expressions, arithmetic/bitwise/comparison operations for the supported integer subset, conditional expressions, short-circuit logical operations, assignment, address-of, indirection, integer/pointer increment, and class-field access.
+- Class forward declarations and definitions containing data fields, access labels, and nested by-value field layouts.
+- Typed local variables, restricted `var` inference, default zero initialization for supported local scalar types, and member-field reads/writes.
+- `if`, `while`, `do`, `for`, `switch`, `break`, `continue`, `return`, and `discard` for the supported AST/value subset.
+- Semantic diagnostics for supported declarations, control-flow conditions, duplicate definitions/cases, invalid jumps, and several type/access errors.
+
+## Partially implemented
+
+- **Lexical literals:** the lexer recognizes character, floating-point, prefixed, raw, and multiline forms; the parser/backend do not implement every corresponding type and value rule. Narrow string decoding supports the common escapes, octal/hex escapes, universal escapes, raw strings, and multiline strings. Encoding and prefixed code-unit semantics remain incomplete.
+- **Expressions:** implemented precedence covers only a subset. `<=>`, comma, scope resolution, pointer-to-member, casts, `sizeof`, `alignof`, `typeid`, `noexcept`, deletion, result dispatch, relocation, and construction expressions are not implemented. Some syntax is defined while its operation semantics remain open in the spec.
+- **Classes:** data layout and field access work. Class methods, explicit object parameters, constructors, initializer lists, constructor failure, destructors, and member-call mutability are not implemented.
+- **Types and conversions:** primitive integer, Boolean, character/pointer, `void`, and class types are only partially supported. `const` and `mut` qualification is incomplete. Built-in numeric/pointer conversions and user-defined conversions/overload resolution are incomplete.
+- **Control flow:** basic switch dispatch and fallthrough work for integer literal case labels in compound switch bodies. General constant-expression cases, enum cases, switch bodies in every grammatical form, and full object cleanup on control transfer are incomplete.
+- **Calls:** arguments are lowered in source order. Member calls and `@` mutability checks are not implemented.
+
+## Not implemented yet
+
+- Union, tagged-union, and enumeration declarations and their specified object/selection behavior.
+- Namespaces, qualified names, globals, static data members, arrays, and full declarator forms.
+- References and temporary references, object identity, destruction responsibility transfer, physical relocation, abandonment, and lifetime/access enforcement.
+- `new` expressions, `raise`, `yield`, result-dispatch expressions, constructor failure propagation/handling, and scope-exit destruction.
+- Operator declarations and overload candidate selection; conversion functions and implicit user-defined conversion sequences.
+- Full default construction and class construction, member/base construction order, cleanup on failure, and destructor rules.
+- Floating-point expression semantics and complete integer conversion/result-type rules.
+
+## Decisions and open spec items
+
+- User decision recorded in this work: a numeric literal alone cannot determine an inferred `var` type; `var result = 42;` is ill-formed. The compiler diagnoses this. The spec’s representation and value-selection rules for number literals remain open.
+- The spec itself leaves character encodings/code-unit selection, storage-duration categories, general constructor selection, constructor failure inference/handling, and several lifetime/materialization rules open.
+- The spec marks pointer/reference/array declarator syntax, namespace declarations/qualified names, conversion-function syntax, numeric conversion rankings/tie-breakers, and portions of union/enum syntax as open. Implementing those beyond the current published rules requires a spec decision.
+
+## Current checkpoint
+
+The compiler builds on the configured Linux/LLVM environment. Recent pushed commits on `codex/ember` add `if`/loop/switch lowering, `discard`, Boolean/pointer unary operations, short-circuit logic, signed integer arithmetic behavior, and the explicit ill-formed numeric-literal inference diagnostic. This checkpoint does not implement the full specification.
