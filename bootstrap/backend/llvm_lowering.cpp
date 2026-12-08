@@ -65,6 +65,10 @@ namespace backend {
                 base = llvm::Type::getInt8Ty(context);
             } else if (type.name == "bool") {
                 base = llvm::Type::getInt1Ty(context);
+            } else if (type.name == "f32") {
+                base = llvm::Type::getFloatTy(context);
+            } else if (type.name == "f64") {
+                base = llvm::Type::getDoubleTy(context);
             } else if (const auto integer = core::find_integer_type(type.name)) {
                 base = llvm::IntegerType::get(context, integer->bit_width);
             } else if (const auto class_type = class_types.find(type.name); class_type != class_types.end()) {

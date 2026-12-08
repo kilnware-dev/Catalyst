@@ -44,13 +44,14 @@ namespace intermediate {
                                    const std::unordered_map<std::string, const ClassDecl*>& classes) {
             if (type.pointer_depth != 0) {
                 return type.name == "char" || type.name == "void" || core::find_integer_type(type.name).has_value() ||
-                       classes.contains(type.name);
+                       type.name == "f32" || type.name == "f64" || classes.contains(type.name);
             }
             if (allow_void && type.name == "void") return true;
             if (const auto found = classes.find(type.name); found != classes.end()) {
                 return found->second->is_definition;
             }
-            return type.name == "bool" || type.name == "char" || core::find_integer_type(type.name).has_value();
+            return type.name == "bool" || type.name == "char" || type.name == "f32" ||
+                   type.name == "f64" || core::find_integer_type(type.name).has_value();
         }
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
@@ -302,7 +303,8 @@ namespace intermediate {
                     } else {
                         const auto is_primitive = [](const TypeSyntax& type) {
                             return type.pointer_depth == 0 && (type.name == "void" || type.name == "bool" ||
-                                type.name == "char" || core::find_integer_type(type.name).has_value());
+                                type.name == "char" || type.name == "f32" || type.name == "f64" ||
+                                core::find_integer_type(type.name).has_value());
                         };
                         if (std::all_of(function.parameters.begin(), function.parameters.end(),
                                 [&](const FunctionParameter& parameter) { return is_primitive(parameter.type); })) {
