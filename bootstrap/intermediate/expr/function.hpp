@@ -57,7 +57,7 @@ namespace intermediate {
                 kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;
             if (!supported) {
                 return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*operation),
-                                                   "This binary operator spelling is not supported yet"));
+                                                   "This operator spelling is not supported yet"));
             }
 
             FunctionDecl function;
