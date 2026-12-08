@@ -11,6 +11,22 @@ namespace intermediate {
         template<typename AST> bool starts_variable_declaration(Parser& parser, const AST& ast);
     }
 
+    struct DiscardStmt {
+        Expr::ID value{};
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_discard>();
+
+        template<typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            auto keyword = parser.expect(frontend::Token::Kind::kw_discard);
+            if (!keyword) return std::unexpected(keyword.error());
+            auto value = detail::parse_expression(parser, ast);
+            if (!value) return std::unexpected(value.error());
+            auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+            if (!semicolon) return std::unexpected(semicolon.error());
+            return ast.template emplace<DiscardStmt>(DiscardStmt{*value});
+        }
+    };
+
     struct BlockStmt {
         std::vector<Expr::ID> statements;
 
@@ -266,6 +282,7 @@ namespace intermediate {
             if (*kind == frontend::Token::Kind::kw_do) return DoWhileStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_for) return ForStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_switch) return SwitchStmt::parse(parser, ast);
+            if (*kind == frontend::Token::Kind::kw_discard) return DiscardStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_break || *kind == frontend::Token::Kind::kw_continue) return JumpStmt::parse(parser, ast);
             if (*kind == frontend::Token::Kind::kw_return) return ReturnStmt::parse(parser, ast);
 

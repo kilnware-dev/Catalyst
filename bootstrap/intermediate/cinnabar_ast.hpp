@@ -38,6 +38,7 @@ namespace intermediate {
         ForStmt,
         JumpStmt,
         SwitchStmt,
+        DiscardStmt,
         FunctionDecl,
         ExternalFunctionDecl>;
 
@@ -47,6 +48,7 @@ namespace intermediate {
                       BlockStmt, IfStmt, WhileStmt,
                       DoWhileStmt, ForStmt, JumpStmt,
                       SwitchStmt,
+                      DiscardStmt,
                       FunctionDecl, ExternalFunctionDecl>(tokens);
     }
 

@@ -31,6 +31,7 @@ namespace frontend {
             kw_continue,     // "continue"
             kw_decltype,     // "decltype"
             kw_default,      // "default"
+            kw_discard,      // "discard"
             kw_do,           // "do"
             kw_else,         // "else"
             kw_enum,         // "enum"

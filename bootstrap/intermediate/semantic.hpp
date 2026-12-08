@@ -466,6 +466,19 @@ namespace intermediate {
                         locals = saved_locals;
                         return;
                     }
+                    if (ast.template is<DiscardStmt>(statement_id)) {
+                        const Expr::ID value = ast.template get<DiscardStmt>(statement_id).value;
+                        if (ast.template is<CallExpr>(value)) {
+                            check_call(ast, ast.template get<CallExpr>(value), functions, locals, tokens, diagnostics);
+                        } else if (ast.template is<NameExpr>(value)) {
+                            const std::string name(interner.find(ast.template get<NameExpr>(value).name));
+                            if (!locals.contains(name)) {
+                                add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
+                                                   "Unknown local variable: " + name);
+                            }
+                        }
+                        return;
+                    }
                     if (ast.template is<VariableDecl>(statement_id)) {
                         VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
                         const std::string name(interner.find(declaration.name));
@@ -601,7 +614,7 @@ namespace intermediate {
                     }
                     if (ast.template is<DoWhileStmt>(statement_id) || ast.template is<ForStmt>(statement_id) ||
                         ast.template is<SwitchStmt>(statement_id) || ast.template is<BlockStmt>(statement_id) ||
-                        ast.template is<JumpStmt>(statement_id)) {
+                        ast.template is<JumpStmt>(statement_id) || ast.template is<DiscardStmt>(statement_id)) {
                         analyze_nested(statement_id);
                         if (always_returns(statement_id)) saw_return = true;
                         continue;

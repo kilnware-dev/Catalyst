@@ -821,6 +821,11 @@ namespace backend {
                     }
                     return true;
                 }
+                if (ast.is<intermediate::DiscardStmt>(id)) {
+                    auto value = emit(ast.get<intermediate::DiscardStmt>(id).value, nullptr);
+                    if (!value) return std::unexpected(value.error());
+                    return false;
+                }
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||
                     ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
                     ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
