@@ -7,7 +7,7 @@
 #include <string_view>
 
 namespace intermediate {
-    template<typename AST> 
+    template<typename AST>
     struct ParseResult;
 }
 

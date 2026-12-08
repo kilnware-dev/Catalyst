@@ -1,18 +1,6 @@
 #include "llvm_backend.hpp"
-
-#include "core/integer_type.hpp"
+#include "llvm_lowering.hpp"
 #include "intermediate/ast.hpp"
-#include "intermediate/expr/assignment.hpp"
-#include "intermediate/expr/binary.hpp"
-#include "intermediate/expr/call.hpp"
-#include "intermediate/expr/external_function.hpp"
-#include "intermediate/expr/function.hpp"
-#include "intermediate/expr/integer.hpp"
-#include "intermediate/expr/name.hpp"
-#include "intermediate/expr/return.hpp"
-#include "intermediate/expr/string.hpp"
-#include "intermediate/expr/unary.hpp"
-#include "intermediate/expr/variable.hpp"
 
 #include <llvm/ADT/SmallVector.h>
 #if defined(_MSC_VER)
@@ -23,18 +11,11 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 
-#include <llvm/IR/BasicBlock.h>
-#include <llvm/IR/Constants.h>
-#include <llvm/IR/Function.h>
-#include <llvm/IR/GlobalValue.h>
-#include <llvm/IR/GlobalVariable.h>
-#include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
-#include <llvm/Support/Alignment.h>
 #include <llvm/Support/Error.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBufferRef.h>
@@ -49,12 +30,10 @@ LLD_HAS_DRIVER(coff);
 
 #include <filesystem>
 #include <memory>
-#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -103,7 +82,7 @@ namespace backend {
         llvm::Triple target_triple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
         set_module_target_triple(module, target_triple);
 
-        auto lowered = lower(parsed.ast, tokens, module);
+        auto lowered = lower_to_llvm(parsed.ast, tokens, module);
         if (!lowered) {
             return std::unexpected(lowered.error());
         }
@@ -127,7 +106,7 @@ namespace backend {
 
         std::unique_ptr<llvm::TargetMachine> target_machine = std::unique_ptr<llvm::TargetMachine>(
             target->createTargetMachine(module.getTargetTriple(), llvm::sys::getHostCPUName(), "",
-                                        target_options, std::nullopt));
+                                        target_options, llvm::Reloc::PIC_));
         if (target_machine == nullptr) {
             return std::unexpected(unsupported("Could not create an LLVM target machine"));
         }
@@ -256,11 +235,7 @@ namespace backend {
         return core::Result<void>();
     }
 
-    template core::Result<void> compile(const intermediate::ParseResult<intermediate::AbstractSyntaxTree<
-        intermediate::IntegerExpr, intermediate::StringExpr, intermediate::NameExpr,
-                intermediate::CallExpr, intermediate::BinaryExpr, intermediate::UnaryExpr,
-        intermediate::AssignmentExpr, intermediate::VariableDecl, intermediate::ReturnStmt,
-        intermediate::FunctionDecl, intermediate::ExternalFunctionDecl>>&,
+    template core::Result<void> compile(const intermediate::ParseResult<intermediate::CinnabarAST>&,
         const frontend::TokenBuffer&, const std::filesystem::path&);
 
 } // namespace backend

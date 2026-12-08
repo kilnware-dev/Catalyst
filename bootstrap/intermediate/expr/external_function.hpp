@@ -5,7 +5,7 @@
 namespace intermediate {
 
     struct ExternalFunctionDecl {
-        static constexpr auto grammar = intermediate::grammar::token<frontend::Token::Kind::kw_extern>();
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_extern>();
 
         template<typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {

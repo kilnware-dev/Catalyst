@@ -18,6 +18,10 @@ namespace intermediate {
         std::string name;
         usize pointer_depth = 0;
         bool is_const = false;
+        bool is_mutable_qualified = false;
+        std::vector<usize> array_extents;
+        bool is_slice = false;
+        bool is_binding_const = false;
     };
 
     struct Expr {
@@ -69,7 +73,9 @@ namespace intermediate {
 
         template <typename T> T& get(Expr::ID id) {
             if (!is<T>(id)) {
-                throw std::invalid_argument("Invalid expression kind");
+                throw std::invalid_argument("Invalid expression kind: expected pool " +
+                    std::to_string(type_index<T>()) + ", got pool " +
+                    std::to_string(id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
@@ -77,7 +83,9 @@ namespace intermediate {
 
         template <typename T> const T& get(Expr::ID id) const {
             if (!is<T>(id)) {
-                throw std::invalid_argument("Invalid expression kind");
+                throw std::invalid_argument("Invalid expression kind: expected pool " +
+                    std::to_string(type_index<T>()) + ", got pool " +
+                    std::to_string(id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());

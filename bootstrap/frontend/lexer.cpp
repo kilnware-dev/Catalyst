@@ -21,6 +21,7 @@ namespace frontend {
         {"continue", Token::Kind::kw_continue},
         {"decltype", Token::Kind::kw_decltype},
         {"default", Token::Kind::kw_default},
+        {"discard", Token::Kind::kw_discard},
         {"do", Token::Kind::kw_do},
         {"else", Token::Kind::kw_else},
         {"enum", Token::Kind::kw_enum},
