@@ -5,9 +5,11 @@
 #include "expr/assignment.hpp"
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
+#include "expr/class.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
 #include "expr/integer.hpp"
+#include "expr/member.hpp"
 #include "expr/name.hpp"
 #include "expr/return.hpp"
 #include "expr/string.hpp"
@@ -15,6 +17,7 @@
 #include "expr/variable.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,9 +28,8 @@ namespace intermediate {
     namespace detail {
 
         inline core::SourceSpan symbol_span(frontend::Token::Symbol symbol, const frontend::TokenBuffer& tokens) {
-            const std::string_view spelling = tokens.string_interner().find(symbol);
             for (const frontend::Token& token : tokens) {
-                if (tokens.string_interner().find(token.text) == spelling) {
+                if (token.text.index() == symbol.index()) {
                     return {token.offset, token.length};
                 }
             }
@@ -45,16 +47,22 @@ namespace intermediate {
             return result;
         }
 
-        inline bool supported_type(const TypeSyntax& type, bool allow_void = false) {
+        inline bool supported_type(const TypeSyntax& type, bool allow_void,
+                                   const std::unordered_map<std::string, const ClassDecl*>& classes) {
             if (type.pointer_depth != 0) {
-                return type.name == "char" || type.name == "void" || core::find_integer_type(type.name).has_value();
+                return type.name == "char" || type.name == "void" || core::find_integer_type(type.name).has_value() ||
+                       classes.contains(type.name);
             }
             if (allow_void && type.name == "void") return true;
+            if (const auto found = classes.find(type.name); found != classes.end()) {
+                return found->second->is_definition;
+            }
             return type.name == "bool" || type.name == "char" || core::find_integer_type(type.name).has_value();
         }
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
-            return left.name == right.name && left.pointer_depth == right.pointer_depth;
+            return left.name == right.name && left.pointer_depth == right.pointer_depth &&
+                   left.is_const == right.is_const;
         }
 
         template<typename AST>
@@ -104,6 +112,93 @@ namespace intermediate {
         core::Diagnostics analyze_semantics(const AST& ast, const frontend::TokenBuffer& tokens) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
+            std::unordered_map<std::string, const ClassDecl*> classes;
+            std::unordered_set<std::string> defined_classes;
+
+            for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
+                const std::string name(interner.find(declaration.name));
+                const auto existing = classes.find(name);
+                if (existing == classes.end() || (!existing->second->is_definition && declaration.is_definition)) {
+                    classes[name] = &declaration;
+                }
+                if (declaration.is_definition && !defined_classes.insert(name).second) {
+                    add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                                       "Duplicate class definition: " + name);
+                }
+            }
+
+            for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
+                if (!declaration.is_definition) continue;
+
+                const std::string class_name(interner.find(declaration.name));
+                std::unordered_set<std::string> member_names;
+                for (const DataMemberDecl& member : declaration.data_members) {
+                    const std::string member_name(interner.find(member.name));
+                    const std::string type_name = member.type.name;
+                    const bool integer_type = core::find_integer_type(type_name).has_value();
+                    const bool builtin_type = integer_type || type_name == "bool" || type_name == "char" ||
+                                              (type_name == "void" && member.type.pointer_depth > 0);
+                    const auto member_class = classes.find(type_name);
+
+                    if (!builtin_type && member_class == classes.end()) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "Unknown data member type: " + describe_type(member.type));
+                    } else if (type_name == "void" && member.type.pointer_depth == 0) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "A data member cannot have type void");
+                    } else if (member_class != classes.end() && member.type.pointer_depth == 0 &&
+                               !member_class->second->is_definition) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "A data member cannot have incomplete class type " + type_name);
+                    }
+
+                    if (member.type.name == class_name && member.type.pointer_depth == 0) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "A class cannot contain itself by value");
+                    }
+                    if (member.is_static) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "Static data members are not supported by this bootstrap compiler");
+                    }
+                    if (member.initializer.has_value()) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "Data member initializers are not supported by this bootstrap compiler");
+                    }
+                    if (!member_names.insert(member_name).second) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "Duplicate data member: " + member_name);
+                    }
+                }
+            }
+
+            std::unordered_map<std::string, unsigned char> layout_states;
+            std::function<void(const ClassDecl&)> visit_layout = [&](const ClassDecl& declaration) {
+                const std::string class_name(interner.find(declaration.name));
+                layout_states[class_name] = 1;
+                for (const DataMemberDecl& member : declaration.data_members) {
+                    if (member.type.pointer_depth != 0) continue;
+                    const auto dependency = classes.find(member.type.name);
+                    if (dependency == classes.end() || !dependency->second->is_definition) continue;
+
+                    const std::string dependency_name = member.type.name;
+                    const unsigned char state = layout_states[dependency_name];
+                    if (state == 1) {
+                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                                           "Cyclic by-value class member layout involving " + dependency_name);
+                    } else if (state == 0) {
+                        visit_layout(*dependency->second);
+                    }
+                }
+                layout_states[class_name] = 2;
+            };
+            for (const auto& [name, declaration] : classes) {
+                static_cast<void>(name);
+                const std::string class_name(interner.find(declaration->name));
+                if (declaration->is_definition && layout_states[class_name] == 0) {
+                    visit_layout(*declaration);
+                }
+            }
+
             std::unordered_map<std::string, const FunctionDecl*> functions;
             std::unordered_set<std::string> defined_functions;
 
@@ -113,7 +208,9 @@ namespace intermediate {
                 if (!inserted) {
                     const FunctionDecl& previous = *found->second;
                     bool compatible = same_type(previous.return_type, function.return_type) &&
-                                      previous.parameters.size() == function.parameters.size();
+                                      previous.parameters.size() == function.parameters.size() &&
+                                      previous.is_variadic == function.is_variadic &&
+                                      previous.c_linkage == function.c_linkage;
                     if (compatible) {
                         for (usize index = 0; index < function.parameters.size(); ++index) {
                             compatible = compatible && same_type(previous.parameters[index].type,
@@ -131,14 +228,24 @@ namespace intermediate {
                                        "Duplicate function definition: " + name);
                 }
 
-                if (!supported_type(function.return_type, true)) {
+                if (!supported_type(function.return_type, true, classes)) {
                     add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                        "Unsupported return type: " + describe_type(function.return_type));
                 }
+                if (function.c_linkage && function.return_type.pointer_depth == 0 &&
+                    classes.contains(function.return_type.name)) {
+                    add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                                       "C linkage functions cannot return class values by value");
+                }
                 for (const FunctionParameter& parameter : function.parameters) {
-                    if (!supported_type(parameter.type)) {
+                    if (!supported_type(parameter.type, false, classes)) {
                         add_semantic_error(diagnostics, symbol_span(parameter.name, tokens),
                                            "Unsupported parameter type: " + describe_type(parameter.type));
+                    }
+                    if (function.c_linkage && parameter.type.pointer_depth == 0 &&
+                        classes.contains(parameter.type.name)) {
+                        add_semantic_error(diagnostics, symbol_span(parameter.name, tokens),
+                                           "C linkage functions cannot accept class values by value");
                     }
                 }
             }
@@ -156,6 +263,38 @@ namespace intermediate {
                     }
                 }
 
+                std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
+                expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                    if (ast.template is<NameExpr>(expression)) {
+                        const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
+                        const auto found = locals.find(name);
+                        if (found != locals.end()) return found->second;
+                        return std::nullopt;
+                    }
+                    if (!ast.template is<MemberExpr>(expression)) return std::nullopt;
+
+                    const MemberExpr& access = ast.template get<MemberExpr>(expression);
+                    auto object_type = expression_type(access.object);
+                    if (!object_type) return std::nullopt;
+                    if (access.through_pointer) {
+                        if (object_type->pointer_depth == 0) return std::nullopt;
+                        --object_type->pointer_depth;
+                    } else if (object_type->pointer_depth != 0) {
+                        return std::nullopt;
+                    }
+                    const auto class_decl = classes.find(object_type->name);
+                    if (class_decl == classes.end() || !class_decl->second->is_definition) return std::nullopt;
+
+                    for (const DataMemberDecl& member : class_decl->second->data_members) {
+                        if (interner.find(member.name) != interner.find(access.member)) continue;
+                        if (member.access != MemberAccess::public_access) return std::nullopt;
+                        TypeSyntax result = member.type;
+                        result.is_const = result.is_const || object_type->is_const;
+                        return result;
+                    }
+                    return std::nullopt;
+                };
+
                 bool saw_return = false;
                 for (const Expr::ID statement_id : function.body) {
                     if (saw_return) {
@@ -167,27 +306,49 @@ namespace intermediate {
                     if (ast.template is<VariableDecl>(statement_id)) {
                         const VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
                         const std::string name(interner.find(declaration.name));
-                        if (!supported_type(declaration.type)) {
+                        if (!supported_type(declaration.type, false, classes)) {
                             add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
-                        if (!locals.emplace(name, declaration.type).second) {
+                        if (locals.contains(name)) {
                             add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
                                                "Duplicate local variable: " + name);
                         }
-                        if (ast.template is<IntegerExpr>(declaration.initializer) &&
+                        if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer) &&
                             declaration.type.pointer_depth == 0) {
                             const auto integer_type = core::find_integer_type(declaration.type.name);
-                            const auto& literal = ast.template get<IntegerExpr>(declaration.initializer);
+                            const auto& literal = ast.template get<IntegerExpr>(*declaration.initializer);
                             if (integer_type && !integer_type->can_represent(literal.value)) {
                                 add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
-                        } else if (ast.template is<StringExpr>(declaration.initializer) &&
+                        } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0) {
                             add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
                                                "A string literal requires a pointer destination");
+                        } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
+                            const NameExpr& initializer = ast.template get<NameExpr>(*declaration.initializer);
+                            const std::string initializer_name(interner.find(initializer.name));
+                            const auto source = locals.find(initializer_name);
+                            if (source == locals.end()) {
+                                add_semantic_error(diagnostics, symbol_span(initializer.name, tokens),
+                                                   "Unknown local variable: " + initializer_name);
+                            } else if (!same_type(source->second, declaration.type)) {
+                                add_semantic_error(diagnostics, symbol_span(initializer.name, tokens),
+                                                   "Cannot initialize " + describe_type(declaration.type) + " from " +
+                                                       describe_type(source->second));
+                            }
+                        } else if (declaration.initializer && ast.template is<CallExpr>(*declaration.initializer)) {
+                            const CallExpr& initializer = ast.template get<CallExpr>(*declaration.initializer);
+                            check_call(ast, initializer, functions, locals, tokens, diagnostics);
+                        } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer) &&
+                                   declaration.type.pointer_depth == 0 &&
+                                   !core::find_integer_type(declaration.type.name).has_value() &&
+                                   declaration.type.name != "bool") {
+                            add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                                               "A numeric expression cannot initialize " + describe_type(declaration.type));
                         }
+                        locals.emplace(name, declaration.type);
                         continue;
                     }
 
@@ -195,8 +356,32 @@ namespace intermediate {
                         check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
                         continue;
                     }
-                    if (ast.template is<BinaryExpr>(statement_id) || ast.template is<UnaryExpr>(statement_id) ||
-                        ast.template is<AssignmentExpr>(statement_id)) continue;
+                    if (ast.template is<BinaryExpr>(statement_id) || ast.template is<UnaryExpr>(statement_id)) continue;
+                    if (ast.template is<AssignmentExpr>(statement_id)) {
+                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        std::optional<TypeSyntax> target_type;
+                        core::SourceSpan target_span = symbol_span(function.name, tokens);
+                        if (ast.template is<NameExpr>(assignment.target)) {
+                            const frontend::Token::Symbol symbol = ast.template get<NameExpr>(assignment.target).name;
+                            const std::string name(interner.find(symbol));
+                            target_span = symbol_span(symbol, tokens);
+                            const auto target = locals.find(name);
+                            if (target != locals.end()) target_type = target->second;
+                        } else {
+                            target_type = expression_type(assignment.target);
+                            if (ast.template is<MemberExpr>(assignment.target)) {
+                                target_span = ast.template get<MemberExpr>(assignment.target).span;
+                            }
+                        }
+                        if (!target_type) {
+                            add_semantic_error(diagnostics, target_span,
+                                               "Unknown or inaccessible assignment target");
+                        } else if (target_type->is_const) {
+                            add_semantic_error(diagnostics, target_span,
+                                               "Cannot assign to a const value");
+                        }
+                        continue;
+                    }
                     if (!ast.template is<ReturnStmt>(statement_id)) {
                         add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                            "Unsupported statement in function: " + function_name);
@@ -222,6 +407,17 @@ namespace intermediate {
                         } else if (!same_type(local->second, function.return_type)) {
                             add_semantic_error(diagnostics, symbol_span(value.name, tokens),
                                                "Cannot return " + describe_type(local->second) + " from a function returning " +
+                                                   describe_type(function.return_type));
+                        }
+                    } else if (ast.template is<MemberExpr>(statement.value)) {
+                        const auto value_type = expression_type(statement.value);
+                        if (!value_type) {
+                            add_semantic_error(diagnostics,
+                                               ast.template get<MemberExpr>(statement.value).span,
+                                               "Unknown or inaccessible class member in return expression");
+                        } else if (!same_type(*value_type, function.return_type)) {
+                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                                               "Cannot return " + describe_type(*value_type) + " from a function returning " +
                                                    describe_type(function.return_type));
                         }
                     } else if (ast.template is<CallExpr>(statement.value)) {

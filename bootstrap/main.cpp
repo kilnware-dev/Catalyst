@@ -1,16 +1,6 @@
 #include "backend/llvm_backend.hpp"
 #include "frontend/lexer.hpp"
-#include "intermediate/expr/assignment.hpp"
-#include "intermediate/expr/binary.hpp"
-#include "intermediate/expr/call.hpp"
-#include "intermediate/expr/external_function.hpp"
-#include "intermediate/expr/function.hpp"
-#include "intermediate/expr/integer.hpp"
-#include "intermediate/expr/name.hpp"
-#include "intermediate/expr/return.hpp"
-#include "intermediate/expr/string.hpp"
-#include "intermediate/expr/unary.hpp"
-#include "intermediate/expr/variable.hpp"
+#include "intermediate/cinnabar_ast.hpp"
 #include "intermediate/semantic.hpp"
 
 #include <filesystem>
@@ -19,8 +9,6 @@
 #include <iterator>
 #include <string>
 #include <string_view>
-
-using namespace intermediate;
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 4) {
@@ -54,9 +42,7 @@ int main(int argc, char** argv) {
     const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     const auto tokens = frontend::lex(source);
 
-    auto parsed = intermediate::parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr,
-                                      UnaryExpr, AssignmentExpr, VariableDecl, ReturnStmt,
-                                      FunctionDecl, ExternalFunctionDecl>(tokens);
+    auto parsed = intermediate::parse_cinnabar(tokens);
 
     core::render_diagnostics(source, parsed.diagnostics, std::cerr);
     if (parsed.diagnostics.has_errors()) {

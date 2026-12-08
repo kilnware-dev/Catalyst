@@ -1,0 +1,40 @@
+#pragma once
+
+#include "expr/assignment.hpp"
+#include "expr/binary.hpp"
+#include "expr/call.hpp"
+#include "expr/class.hpp"
+#include "expr/external_function.hpp"
+#include "expr/function.hpp"
+#include "expr/integer.hpp"
+#include "expr/member.hpp"
+#include "expr/name.hpp"
+#include "expr/return.hpp"
+#include "expr/string.hpp"
+#include "expr/unary.hpp"
+#include "expr/variable.hpp"
+
+namespace intermediate {
+
+    using CinnabarAST = AbstractSyntaxTree<
+        IntegerExpr,
+        StringExpr,
+        NameExpr,
+        CallExpr,
+        BinaryExpr,
+        UnaryExpr,
+        AssignmentExpr,
+        VariableDecl,
+        ReturnStmt,
+        ClassDecl,
+        MemberExpr,
+        FunctionDecl,
+        ExternalFunctionDecl>;
+
+    inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
+        return parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
+                      AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr,
+                      FunctionDecl, ExternalFunctionDecl>(tokens);
+    }
+
+} // namespace intermediate

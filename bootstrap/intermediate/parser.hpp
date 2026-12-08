@@ -97,6 +97,7 @@ namespace intermediate {
             core::Result<void> terminate() { auto result = expect(semicolon_kind); if (!result) return std::unexpected(result.error()); return {}; }
 
             std::string_view text(const frontend::Token& token) const { return tokens.string_interner().find(token.text); }
+            const frontend::TokenBuffer& token_buffer() const { return tokens; }
 
             auto position() const { return current; }
             std::optional<TokenKind> peek_kind(usize lookahead = 0) const {
@@ -129,6 +130,10 @@ namespace intermediate {
         };
 
         template<typename AST> core::Result<Expr::ID> parse_expression(Parser&, AST&);
+        template<typename AST> core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
+        template<typename AST> core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
+        template<typename AST> bool is_declared_class_type(const AST&, const frontend::TokenBuffer&,
+                                                            std::string_view);
         core::Result<TypeSyntax> parse_type_name(Parser&);
         template<typename... Exprs> struct Dispatch;
 
@@ -302,8 +307,12 @@ namespace intermediate {
 
                 template<frontend::Token::Kind Kind>
                 bool insert(grammar::Token<Kind>, int& node) {
-                    node = child(node, Kind);
-                    return true;
+                    if constexpr (Kind == frontend::Token::Kind::none) {
+                        return false;
+                    } else {
+                        node = child(node, Kind);
+                        return true;
+                    }
                 }
                 bool insert(grammar::Expression, int&) { return false; }
                 bool insert(grammar::CompoundBlock, int&) { return false; }
@@ -312,6 +321,7 @@ namespace intermediate {
                     const int next = static_cast<int>(nodes.size());
                     nodes.emplace_back();
                     for (auto kind : grammar::type_name_kinds) {
+                        // Identifier type names are resolved against declarations in the enclosing scope.
                         if (kind != frontend::Token::Kind::identifier) {
                             nodes[static_cast<usize>(parent)].edges[static_cast<usize>(kind)] = next;
                         }
@@ -338,6 +348,9 @@ namespace intermediate {
 
                 template<typename Node>
                 void add() {
+                    if constexpr (requires { Node::grammar; }) {
+                        if (is_disabled_grammar(Node::grammar)) return;
+                    }
                     const int handler_index = static_cast<int>(handlers.size());
                     handlers.push_back(&parse_node<Node, AST>);
                     int node = 0;
@@ -346,6 +359,13 @@ namespace intermediate {
                         throw std::logic_error("Ambiguous identical grammar productions");
                     nodes[static_cast<usize>(node)].handler = handler_index;
                 }
+
+                template<frontend::Token::Kind Kind>
+                static constexpr bool is_disabled_grammar(grammar::Token<Kind>) {
+                    return Kind == frontend::Token::Kind::none;
+                }
+                template<typename Rule>
+                static constexpr bool is_disabled_grammar(const Rule&) { return false; }
 
                 Registry() { (add<Exprs>(), ...); }
             };
@@ -393,11 +413,20 @@ namespace intermediate {
                     for (const auto candidate : grammar::type_name_kinds) {
                         is_declaration = is_declaration || (*kind == candidate && *kind != frontend::Token::Kind::identifier);
                     }
+                    if (*kind == frontend::Token::Kind::identifier) {
+                        if (is_declared_class_type(ast, parser.token_buffer(), parser.text(parser.peek()))) {
+                            usize lookahead = 1;
+                            while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_star) ++lookahead;
+                            is_declaration = parser.peek_kind(lookahead) == frontend::Token::Kind::identifier;
+                        }
+                    }
                 }
 
                 core::Result<Expr::ID> parsed = std::unexpected(
                     core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
-                if (is_declaration || parser.check(frontend::Token::Kind::kw_return)) {
+                if (is_declaration) {
+                    parsed = parse_variable_decl(parser, ast);
+                } else if (parser.check(frontend::Token::Kind::kw_return)) {
                     parsed = [&]<typename... Ts>(std::tuple<Ts...>*) {
                         return Dispatch<Ts...>::parse(parser, ast);
                     }(static_cast<typename AST::Types*>(nullptr));
@@ -464,6 +493,9 @@ namespace intermediate {
                 }(static_cast<typename AST::Types*>(nullptr));
                 if (!left) return std::unexpected(left.error());
             }
+
+            left = parse_member_access(parser, ast, *left);
+            if (!left) return std::unexpected(left.error());
 
             while (!parser.eof()) {
                 const auto kind = parser.peek_kind();

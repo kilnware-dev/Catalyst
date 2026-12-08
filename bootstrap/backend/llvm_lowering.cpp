@@ -4,6 +4,7 @@
 
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
 #include <llvm/IR/GlobalVariable.h>
@@ -52,7 +53,8 @@ namespace backend {
             intermediate::TypeSyntax type;
         };
 
-        llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context) {
+        llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context,
+                               const std::unordered_map<std::string, llvm::StructType*>& class_types) {
             llvm::Type* base = nullptr;
             if (type.name == "void") {
                 base = llvm::Type::getVoidTy(context);
@@ -62,6 +64,8 @@ namespace backend {
                 base = llvm::Type::getInt1Ty(context);
             } else if (const auto integer = core::find_integer_type(type.name)) {
                 base = llvm::IntegerType::get(context, integer->bit_width);
+            } else if (const auto class_type = class_types.find(type.name); class_type != class_types.end()) {
+                base = class_type->second;
             } else {
                 return nullptr;
             }
@@ -71,7 +75,7 @@ namespace backend {
             }
 
             for (usize depth = 0; depth < type.pointer_depth; ++depth) {
-                base = llvm::PointerType::getUnqual(base);
+                base = llvm::PointerType::get(context, 0);
             }
 
             return base;
@@ -117,16 +121,45 @@ namespace backend {
         const auto& interner = tokens.string_interner();
         llvm::IRBuilder<> builder(context);
 
+        std::unordered_map<std::string, llvm::StructType*> class_types;
+        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
+            const std::string name(interner.find(declaration.name));
+            if (!class_types.contains(name)) {
+                class_types.emplace(name, llvm::StructType::create(context, name));
+            }
+        }
+        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
+            if (!declaration.is_definition) continue;
+
+            const std::string name(interner.find(declaration.name));
+            llvm::StructType* class_type = class_types.at(name);
+            if (!class_type->isOpaque()) {
+                return std::unexpected(unsupported("Duplicate class definition: " + name));
+            }
+
+            std::vector<llvm::Type*> fields;
+            fields.reserve(declaration.data_members.size());
+            for (const intermediate::DataMemberDecl& member : declaration.data_members) {
+                if (member.is_static) continue;
+                llvm::Type* field_type = lower_type(member.type, context, class_types);
+                if (!field_type || field_type->isVoidTy()) {
+                    return std::unexpected(unsupported("Unsupported data member type in class " + name));
+                }
+                fields.push_back(field_type);
+            }
+            class_type->setBody(fields, false);
+        }
+
         for (const auto& declaration : ast.pool<intermediate::FunctionDecl>()) {
             const std::string name(interner.find(declaration.name));
-            llvm::Type* result_type = lower_type(declaration.return_type, context);
+            llvm::Type* result_type = lower_type(declaration.return_type, context, class_types);
             if (!result_type) {
                 return std::unexpected(unsupported("Unsupported return type in " + name));
             }
 
             std::vector<llvm::Type*> parameter_types;
             for (const auto& parameter : declaration.parameters) {
-                llvm::Type* parameter_type = lower_type(parameter.type, context);
+                llvm::Type* parameter_type = lower_type(parameter.type, context, class_types);
                 if (!parameter_type || parameter_type->isVoidTy()) {
                     return std::unexpected(unsupported("Unsupported parameter type in " + name));
                 }
@@ -160,7 +193,7 @@ namespace backend {
             for (const auto& parameter : function.parameters) {
                 const std::string name(interner.find(parameter.name));
                 argument->setName(name);
-                auto* slot = builder.CreateAlloca(lower_type(parameter.type, context), nullptr, name);
+                auto* slot = builder.CreateAlloca(lower_type(parameter.type, context, class_types), nullptr, name);
                 builder.CreateStore(&*argument, slot);
                 locals.emplace(name, LocalValue{slot, parameter.type});
                 ++argument;
@@ -168,7 +201,93 @@ namespace backend {
 
             usize temporary_index = 0;
             bool has_return = false;
+            auto class_declaration = [&](const std::string& name) -> const intermediate::ClassDecl* {
+                for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
+                    if (interner.find(declaration.name) == name && declaration.is_definition) return &declaration;
+                }
+                return nullptr;
+            };
+            auto member_index = [&](const intermediate::ClassDecl& declaration,
+                                    frontend::Token::Symbol member) -> std::optional<usize> {
+                usize index = 0;
+                for (const intermediate::DataMemberDecl& field : declaration.data_members) {
+                    if (field.is_static) continue;
+                    if (interner.find(field.name) == interner.find(member)) return index;
+                    ++index;
+                }
+                return std::nullopt;
+            };
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID, llvm::Type*)> emit;
+            std::function<core::Result<intermediate::TypeSyntax>(intermediate::Expr::ID)> type_of;
+            type_of = [&](intermediate::Expr::ID id) -> core::Result<intermediate::TypeSyntax> {
+                if (ast.is<intermediate::NameExpr>(id)) {
+                    const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
+                    const auto local = locals.find(name);
+                    if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
+                    return local->second.type;
+                }
+                if (ast.is<intermediate::MemberExpr>(id)) {
+                    const auto& member = ast.get<intermediate::MemberExpr>(id);
+                    auto object_type = type_of(member.object);
+                    if (!object_type) return std::unexpected(object_type.error());
+                    if (member.through_pointer) {
+                        if (object_type->pointer_depth == 0) {
+                            return std::unexpected(unsupported("The '->' operator requires a pointer object"));
+                        }
+                        --object_type->pointer_depth;
+                    } else if (object_type->pointer_depth != 0) {
+                        return std::unexpected(unsupported("A pointer object requires the '->' operator"));
+                    }
+                    const intermediate::ClassDecl* declaration = class_declaration(object_type->name);
+                    if (!declaration) return std::unexpected(unsupported("Member access requires a class object"));
+                    for (const intermediate::DataMemberDecl& field : declaration->data_members) {
+                        if (interner.find(field.name) == interner.find(member.member)) return field.type;
+                    }
+                    return std::unexpected(unsupported("Unknown class member: " +
+                        std::string(interner.find(member.member))));
+                }
+                return std::unexpected(unsupported("Expression is not an assignable value"));
+            };
+            std::function<core::Result<std::pair<llvm::Value*, intermediate::TypeSyntax>>(
+                intermediate::Expr::ID)> emit_lvalue;
+            emit_lvalue = [&](intermediate::Expr::ID id)
+                -> core::Result<std::pair<llvm::Value*, intermediate::TypeSyntax>> {
+                if (ast.is<intermediate::NameExpr>(id)) {
+                    const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
+                    const auto local = locals.find(name);
+                    if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
+                    return std::pair<llvm::Value*, intermediate::TypeSyntax>{local->second.slot, local->second.type};
+                }
+                if (!ast.is<intermediate::MemberExpr>(id)) {
+                    return std::unexpected(unsupported("Assignment target is not an lvalue"));
+                }
+                const auto& member = ast.get<intermediate::MemberExpr>(id);
+                auto object_type = type_of(member.object);
+                if (!object_type) return std::unexpected(object_type.error());
+                llvm::Value* object_pointer = nullptr;
+                if (member.through_pointer) {
+                    auto pointer = emit(member.object, nullptr);
+                    if (!pointer) return std::unexpected(pointer.error());
+                    object_pointer = *pointer;
+                    --object_type->pointer_depth;
+                } else {
+                    auto object_lvalue = emit_lvalue(member.object);
+                    if (!object_lvalue) return std::unexpected(object_lvalue.error());
+                    object_pointer = object_lvalue->first;
+                }
+                const intermediate::ClassDecl* declaration = class_declaration(object_type->name);
+                const auto index = declaration ? member_index(*declaration, member.member) : std::nullopt;
+                const auto llvm_class = class_types.find(object_type->name);
+                if (!declaration || !index || llvm_class == class_types.end()) {
+                    return std::unexpected(unsupported("Unknown class member: " +
+                        std::string(interner.find(member.member))));
+                }
+                llvm::Value* field = builder.CreateStructGEP(llvm_class->second, object_pointer,
+                                                               static_cast<unsigned>(*index), "member.addr");
+                auto field_type = type_of(id);
+                if (!field_type) return std::unexpected(field_type.error());
+                return std::pair<llvm::Value*, intermediate::TypeSyntax>{field, *field_type};
+            };
             emit = [&](intermediate::Expr::ID id, llvm::Type* expected) -> core::Result<llvm::Value*> {
                 if (ast.is<intermediate::IntegerExpr>(id)) {
                     llvm::Type* type = expected && expected->isIntegerTy() ? expected : llvm::Type::getInt32Ty(context);
@@ -185,9 +304,20 @@ namespace backend {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
-                    llvm::Type* type = lower_type(local->second.type, context);
+                    llvm::Type* type = lower_type(local->second.type, context, class_types);
                     if (expected && expected != type) return std::unexpected(unsupported("Local type mismatch: " + name));
                     return builder.CreateLoad(type, local->second.slot, "load." + std::to_string(temporary_index++));
+                }
+                if (ast.is<intermediate::MemberExpr>(id)) {
+                    auto location = emit_lvalue(id);
+                    if (!location) return std::unexpected(location.error());
+                    llvm::Type* type = lower_type(location->second, context, class_types);
+                    llvm::Value* value = builder.CreateLoad(type, location->first,
+                                                            "member." + std::to_string(temporary_index++));
+                    if (expected && value->getType() != expected) {
+                        return std::unexpected(unsupported("Member expression type mismatch"));
+                    }
+                    return value;
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::UnaryExpr>(id);
@@ -215,19 +345,14 @@ namespace backend {
                 }
                 if (ast.is<intermediate::AssignmentExpr>(id)) {
                     const auto& assignment = ast.get<intermediate::AssignmentExpr>(id);
-                    if (!ast.is<intermediate::NameExpr>(assignment.target)) {
-                        return std::unexpected(unsupported("Assignment target must be a local variable"));
-                    }
-                    const std::string name(interner.find(
-                        ast.get<intermediate::NameExpr>(assignment.target).name));
-                    const auto local = locals.find(name);
-                    if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
-                    llvm::Type* type = lower_type(local->second.type, context);
+                    auto location = emit_lvalue(assignment.target);
+                    if (!location) return std::unexpected(location.error());
+                    llvm::Type* type = lower_type(location->second, context, class_types);
                     auto value = emit(assignment.value, type);
                     if (!value) return std::unexpected(value.error());
                     llvm::Value* stored_value = *value;
                     if (assignment.operation != frontend::Token::Kind::punc_equal) {
-                        auto* current = builder.CreateLoad(type, local->second.slot, "assign.current");
+                        auto* current = builder.CreateLoad(type, location->first, "assign.current");
                         using Kind = frontend::Token::Kind;
                         switch (assignment.operation) {
                         case Kind::punc_plusequal:
@@ -264,7 +389,7 @@ namespace backend {
                             return std::unexpected(unsupported("Unsupported compound assignment"));
                         }
                     }
-                    builder.CreateStore(stored_value, local->second.slot);
+                    builder.CreateStore(stored_value, location->first);
                     if (expected && stored_value->getType() != expected) {
                         return std::unexpected(unsupported("Assignment result type mismatch"));
                     }
@@ -392,17 +517,29 @@ namespace backend {
                 if (ast.is<intermediate::VariableDecl>(id)) {
                     const auto& declaration = ast.get<intermediate::VariableDecl>(id);
                     const std::string name(interner.find(declaration.name));
-                    llvm::Type* type = lower_type(declaration.type, context);
+                    llvm::Type* type = lower_type(declaration.type, context, class_types);
                     if (!type || type->isVoidTy()) return std::unexpected(unsupported("Unsupported local type: " + declaration.type.name));
                     if (locals.contains(name)) return std::unexpected(unsupported("Duplicate local variable: " + name));
-                    auto initial = emit(declaration.initializer, type);
-                    if (!initial) return std::unexpected(initial.error());
+                    llvm::Value* initial_value = nullptr;
+                    if (declaration.initializer) {
+                        auto initial = emit(*declaration.initializer, type);
+                        if (!initial) return std::unexpected(initial.error());
+                        initial_value = *initial;
+                    } else {
+                        initial_value = llvm::Constant::getNullValue(type);
+                    }
                     auto* slot = builder.CreateAlloca(type, nullptr, name);
-                    builder.CreateStore(*initial, slot);
+                    builder.CreateStore(initial_value, slot);
                     locals.emplace(name, LocalValue{slot, declaration.type});
                     continue;
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
+                    auto result = emit(id, nullptr);
+                    if (!result) return std::unexpected(result.error());
+                    continue;
+                }
+                if (ast.is<intermediate::AssignmentExpr>(id) || ast.is<intermediate::BinaryExpr>(id) ||
+                    ast.is<intermediate::UnaryExpr>(id)) {
                     auto result = emit(id, nullptr);
                     if (!result) return std::unexpected(result.error());
                     continue;

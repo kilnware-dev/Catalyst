@@ -106,7 +106,7 @@ namespace backend {
 
         std::unique_ptr<llvm::TargetMachine> target_machine = std::unique_ptr<llvm::TargetMachine>(
             target->createTargetMachine(module.getTargetTriple(), llvm::sys::getHostCPUName(), "",
-                                        target_options, std::nullopt));
+                                        target_options, llvm::Reloc::PIC_));
         if (target_machine == nullptr) {
             return std::unexpected(unsupported("Could not create an LLVM target machine"));
         }
@@ -235,11 +235,7 @@ namespace backend {
         return core::Result<void>();
     }
 
-    template core::Result<void> compile(const intermediate::ParseResult<intermediate::AbstractSyntaxTree<
-        intermediate::IntegerExpr, intermediate::StringExpr, intermediate::NameExpr,
-                intermediate::CallExpr, intermediate::BinaryExpr, intermediate::UnaryExpr,
-        intermediate::AssignmentExpr, intermediate::VariableDecl, intermediate::ReturnStmt,
-        intermediate::FunctionDecl, intermediate::ExternalFunctionDecl>>&,
+    template core::Result<void> compile(const intermediate::ParseResult<intermediate::CinnabarAST>&,
         const frontend::TokenBuffer&, const std::filesystem::path&);
 
 } // namespace backend

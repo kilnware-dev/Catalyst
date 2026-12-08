@@ -2,6 +2,8 @@
 
 #include "intermediate/parser.hpp"
 
+#include <optional>
+
 namespace intermediate {
 
     struct VariableDecl {
@@ -9,28 +11,38 @@ namespace intermediate {
 
         TypeSyntax type{};
         Name name{};
-        Expr::ID initializer{};
+        std::optional<Expr::ID> initializer;
 
-        static constexpr auto type_rule = grammar::capture<&VariableDecl::type>(
-            grammar::type_name());
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
 
-        static constexpr auto name_rule = grammar::capture<&VariableDecl::name>(
-            grammar::token<frontend::Token::Kind::identifier>());
+        template<typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            VariableDecl declaration = VariableDecl();
+            auto type = detail::parse_type_name(parser);
+            if (!type) return std::unexpected(type.error());
+            declaration.type = std::move(*type);
 
-        static constexpr auto equals_token = grammar::token<frontend::Token::Kind::punc_equal>();
+            auto name = parser.expect(frontend::Token::Kind::identifier);
+            if (!name) return std::unexpected(name.error());
+            declaration.name = name->text;
 
-        static constexpr auto initializer_rule = grammar::capture<&VariableDecl::initializer>(
-            grammar::expression());
+            if (parser.match(frontend::Token::Kind::punc_equal)) {
+                auto initializer = detail::parse_expression(parser, ast);
+                if (!initializer) return std::unexpected(initializer.error());
+                declaration.initializer = *initializer;
+            }
 
-        static constexpr auto semicolon_token = grammar::token<frontend::Token::Kind::punc_semicolon>();
-
-        static constexpr auto grammar = grammar::sequence(
-            type_rule,
-            name_rule,
-            equals_token,
-            initializer_rule,
-            semicolon_token
-        );
+            auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+            if (!semicolon) return std::unexpected(semicolon.error());
+            return ast.template emplace<VariableDecl>(std::move(declaration));
+        }
     };
+
+    namespace detail {
+        template<typename AST>
+        core::Result<Expr::ID> parse_variable_decl(Parser& parser, AST& ast) {
+            return VariableDecl::parse(parser, ast);
+        }
+    }
 
 } // namespace intermediate

@@ -7,8 +7,8 @@ namespace intermediate {
     struct NameExpr {
         frontend::Token::Symbol name{};
 
-        static constexpr auto grammar = intermediate::grammar::sequence(
-            intermediate::grammar::capture<&NameExpr::name>(intermediate::grammar::token<frontend::Token::Kind::identifier>())
+        static constexpr auto grammar = grammar::sequence(
+            grammar::capture<&NameExpr::name>(grammar::token<frontend::Token::Kind::identifier>())
         );
     };
 

@@ -10,15 +10,15 @@ namespace intermediate {
         frontend::Token::Symbol callee{};
         std::vector<Expr::ID> arguments;
 
-        static constexpr auto grammar = intermediate::grammar::sequence(
-            intermediate::grammar::capture<&CallExpr::callee>(
-                intermediate::grammar::token<frontend::Token::Kind::identifier>()),
-            intermediate::grammar::token<frontend::Token::Kind::punc_lparen>(),
-            intermediate::grammar::capture<&CallExpr::arguments>(
-                intermediate::grammar::delimited_list<frontend::Token::Kind::punc_comma,
+        static constexpr auto grammar = grammar::sequence(
+            grammar::capture<&CallExpr::callee>(
+                grammar::token<frontend::Token::Kind::identifier>()),
+            grammar::token<frontend::Token::Kind::punc_lparen>(),
+            grammar::capture<&CallExpr::arguments>(
+                grammar::delimited_list<frontend::Token::Kind::punc_comma,
                                                       frontend::Token::Kind::punc_rparen>(
-                    intermediate::grammar::expression())),
-            intermediate::grammar::token<frontend::Token::Kind::punc_rparen>()
+                    grammar::expression())),
+            grammar::token<frontend::Token::Kind::punc_rparen>()
         );
     };
 

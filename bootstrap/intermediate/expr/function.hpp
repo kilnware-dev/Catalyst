@@ -23,7 +23,7 @@ namespace intermediate {
         bool c_linkage = false;
         bool is_variadic = false;
 
-        static constexpr auto grammar = intermediate::grammar::token<frontend::Token::Kind::kw_fn>();
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
 
         template<typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {

@@ -8,8 +8,8 @@ namespace intermediate {
     struct IntegerExpr {
         u64 value;
 
-        static constexpr auto grammar = intermediate::grammar::sequence(
-            intermediate::grammar::capture<&IntegerExpr::value>(intermediate::grammar::token<frontend::Token::Kind::number_literal>())
+        static constexpr auto grammar = grammar::sequence(
+            grammar::capture<&IntegerExpr::value>(grammar::token<frontend::Token::Kind::number_literal>())
         );
     };
 
