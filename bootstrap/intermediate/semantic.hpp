@@ -40,6 +40,7 @@ namespace intermediate {
             for (const usize extent : type.array_extents) {
                 result += "[" + std::to_string(extent) + "]";
             }
+            if (type.array_parameter_pointer) result += "[]";
             return result;
         }
 
@@ -68,7 +69,8 @@ namespace intermediate {
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
                    (left.pointer_depth == 0 || left.is_const == right.is_const) &&
-                   left.array_extents == right.array_extents;
+                   left.array_extents == right.array_extents &&
+                   left.array_parameter_pointer == right.array_parameter_pointer;
         }
 
         inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
@@ -76,7 +78,15 @@ namespace intermediate {
                 return true;
             }
             if (source.array_extents.size() == 1 && target.array_extents.empty() &&
-                target.pointer_depth == source.pointer_depth + 1 && target.name == source.name &&
+                !target.array_parameter_pointer && target.pointer_depth == source.pointer_depth + 1 &&
+                target.name == source.name && target.is_const == source.is_const) {
+                return true;
+            }
+            if (target.array_parameter_pointer &&
+                source.array_extents.size() == target.array_extents.size() + 1 &&
+                std::equal(target.array_extents.begin(), target.array_extents.end(),
+                           source.array_extents.begin() + 1) &&
+                target.pointer_depth == source.pointer_depth && target.name == source.name &&
                 target.is_const == source.is_const) {
                 return true;
             }
@@ -411,6 +421,10 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         TypeSyntax result = *object_type;
+                        if (result.array_parameter_pointer) {
+                            result.array_parameter_pointer = false;
+                            return result;
+                        }
                         if (!result.array_extents.empty()) {
                             result.array_extents.erase(result.array_extents.begin());
                             return result;

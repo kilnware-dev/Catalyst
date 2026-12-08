@@ -19,6 +19,7 @@ namespace intermediate {
         usize pointer_depth = 0;
         bool is_const = false;
         std::vector<usize> array_extents;
+        bool array_parameter_pointer = false;
     };
 
     struct Expr {

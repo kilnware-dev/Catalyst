@@ -94,6 +94,10 @@ namespace backend {
                 base = llvm::ArrayType::get(base, *extent);
             }
 
+            if (type.array_parameter_pointer) {
+                base = llvm::PointerType::get(context, 0);
+            }
+
             return base;
         }
 
@@ -331,6 +335,10 @@ namespace backend {
                     const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
                     auto object_type = type_of(subscript.object);
                     if (!object_type) return std::unexpected(object_type.error());
+                    if (object_type->array_parameter_pointer) {
+                        object_type->array_parameter_pointer = false;
+                        return *object_type;
+                    }
                     if (!object_type->array_extents.empty()) {
                         object_type->array_extents.erase(object_type->array_extents.begin());
                         return *object_type;
@@ -403,7 +411,18 @@ namespace backend {
                     auto index = emit(subscript.index, nullptr);
                     if (!index) return std::unexpected(index.error());
                     llvm::Value* element_address = nullptr;
-                    if (!object_type->array_extents.empty()) {
+                    if (object_type->array_parameter_pointer) {
+                        intermediate::TypeSyntax element_type = *object_type;
+                        element_type.array_parameter_pointer = false;
+                        llvm::Type* llvm_element_type = lower_type(element_type, context, class_types);
+                        if (!llvm_element_type) {
+                            return std::unexpected(unsupported("Invalid array parameter element type"));
+                        }
+                        auto pointer = emit(subscript.object, nullptr);
+                        if (!pointer) return std::unexpected(pointer.error());
+                        element_address = builder.CreateInBoundsGEP(
+                            llvm_element_type, *pointer, *index, "array.parameter.element.addr");
+                    } else if (!object_type->array_extents.empty()) {
                         auto array = emit_lvalue(subscript.object);
                         if (!array) return std::unexpected(array.error());
                         llvm::Type* array_type = lower_type(*object_type, context, class_types);
@@ -526,16 +545,15 @@ namespace backend {
                     const auto local = locals.find(name);
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     if (!local->second.type.array_extents.empty() && expected && expected->isPointerTy()) {
-                        if (local->second.type.array_extents.size() != 1) {
-                            return std::unexpected(unsupported(
-                                "Passing a multidimensional array to a parameter is not supported yet"));
-                        }
                         llvm::Type* array_type = lower_type(local->second.type, context, class_types);
                         if (!array_type || !array_type->isArrayTy()) {
                             return std::unexpected(unsupported("Invalid array argument type"));
                         }
-                        llvm::Type* element_type = llvm::cast<llvm::ArrayType>(array_type)->getElementType();
-                        llvm::Value* indices[] = {
+                        intermediate::TypeSyntax element_syntax = local->second.type;
+                        element_syntax.array_extents.erase(element_syntax.array_extents.begin());
+                        llvm::Type* element_type = lower_type(element_syntax, context, class_types);
+                        if (!element_type) return std::unexpected(unsupported("Invalid array element type"));
+                        const std::array<llvm::Value*, 2> indices{
                             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
                             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
                         llvm::Value* pointer = builder.CreateInBoundsGEP(

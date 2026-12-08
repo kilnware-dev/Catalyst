@@ -28,11 +28,26 @@ namespace intermediate {
                 auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
                 if (!close) return std::unexpected(close.error());
             }
-            if (parser.check(frontend::Token::Kind::punc_lbracket)) {
-                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
-                    parser.current_span(), "Multidimensional array parameters are not supported yet"));
+
+            while (parser.match(frontend::Token::Kind::punc_lbracket)) {
+                auto bound = parse_assignment_expression(parser, ast);
+                if (!bound) return std::unexpected(bound.error());
+                auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
+                if (!close) return std::unexpected(close.error());
+                const auto count = evaluate_integer_constant(ast, *bound);
+                if (!count || *count <= 0 ||
+                    static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
+                        parser.current_span(),
+                        "An inner array parameter bound must be a positive integer constant expression"));
+                }
+                type.array_extents.push_back(static_cast<usize>(*count));
             }
-            ++type.pointer_depth;
+            if (type.array_extents.empty()) {
+                ++type.pointer_depth;
+            } else {
+                type.array_parameter_pointer = true;
+            }
             return {};
         }
     } // namespace detail
