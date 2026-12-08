@@ -7,7 +7,7 @@ namespace intermediate {
     struct VariableDecl {
         using Name = decltype(frontend::Token::text);
 
-        Name type{};
+        TypeSyntax type{};
         Name name{};
         Expr::ID initializer{};
 

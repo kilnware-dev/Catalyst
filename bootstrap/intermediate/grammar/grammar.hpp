@@ -11,6 +11,8 @@ namespace intermediate::grammar {
     struct Expression {};
     struct TypeName {};
     struct CompoundBlock {};
+    template<typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator>
+    struct DelimitedList { Rule rule; };
     template<auto Member, typename Rule> struct Capture { using RuleType = Rule; static constexpr auto member = Member; Rule rule; };
     template<typename... Rules> struct Sequence { std::tuple<Rules...> rules; };
 
@@ -18,10 +20,13 @@ namespace intermediate::grammar {
     constexpr auto expression() { return Expression{}; }
     constexpr auto type_name() { return TypeName{}; }
     constexpr auto compound_block() { return CompoundBlock{}; }
+    template<frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename Rule>
+    constexpr auto delimited_list(Rule rule) { return DelimitedList<Rule, Separator, Terminator>{rule}; }
     template<auto Member, typename Rule> constexpr auto capture(Rule rule) { return Capture<Member, Rule>{rule}; }
     template<typename... Rules> constexpr auto sequence(Rules... rules) { return Sequence<Rules...>{std::tuple<Rules...>{rules...}}; }
 
     inline constexpr auto type_name_kinds = std::array{
+        frontend::Token::Kind::kw_const,
         frontend::Token::Kind::identifier,
         frontend::Token::Kind::kw_bool, frontend::Token::Kind::kw_char,
         frontend::Token::Kind::kw_f32, frontend::Token::Kind::kw_f64, frontend::Token::Kind::kw_float,

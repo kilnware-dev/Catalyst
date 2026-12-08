@@ -6,12 +6,19 @@
 
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace intermediate {
+
+    struct TypeSyntax {
+        std::string name;
+        usize pointer_depth = 0;
+        bool is_const = false;
+    };
 
     struct Expr {
         using Kind = identifier<struct KindTag>;

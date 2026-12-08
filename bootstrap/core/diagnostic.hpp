@@ -2,6 +2,7 @@
 
 #include "types.hpp"
 
+#include <algorithm>
 #include <expected>
 #include <iostream>
 #include <stdexcept>
@@ -87,11 +88,13 @@ namespace core {
             }
             out << label << ": " << (message.empty() ? "diagnostic" : message)
                 << " at " << line << ':' << column << '\n';
-            const usize line_start = source.rfind('\n', offset == 0 ? 0 : offset - 1);
+            const usize line_start = offset == 0 ? std::string_view::npos : source.rfind('\n', offset - 1);
             const usize begin = line_start == std::string_view::npos ? 0 : line_start + 1;
             const usize line_end = source.find('\n', offset);
-            out << source.substr(begin, line_end == std::string_view::npos ? source.size() - begin : line_end - begin) << '\n'
-                << std::string(column - 1, ' ') << '^' << '\n';
+            const usize end = line_end == std::string_view::npos ? source.size() : line_end;
+            const usize width = span.length == 0 ? 1 : std::min(span.length, end > offset ? end - offset : usize{1});
+            out << source.substr(begin, end - begin) << '\n'
+                << std::string(column - 1, ' ') << '^' << std::string(width > 1 ? width - 1 : 0, '~') << '\n';
         };
         for (const auto& error : diagnostics.errors) render("error", error.span(), error.message().empty() ? error.code().message() : error.message());
         for (const auto& warning : diagnostics.warnings) render("warning", warning.span, warning.message);

@@ -5,7 +5,7 @@
       "name": "debug",
       "displayName": "Debug",
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/.build/bootstrap-${presetName}",
+      "binaryDir": "${sourceDir}/.build/${presetName}",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -16,7 +16,7 @@
       "name": "release",
       "displayName": "Release",
       "inherits": "debug",
-      "binaryDir": "${sourceDir}/.build/bootstrap-${presetName}",
+      "binaryDir": "${sourceDir}/.build/${presetName}",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
