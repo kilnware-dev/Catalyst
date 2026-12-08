@@ -31,10 +31,12 @@ namespace core {
         IntegerType{"i16", 16, true},
         IntegerType{"i32", 32, true},
         IntegerType{"i64", 64, true},
+        IntegerType{"i128", 128, true},
         IntegerType{"u08", 8, false},
         IntegerType{"u16", 16, false},
         IntegerType{"u32", 32, false},
         IntegerType{"u64", 64, false},
+        IntegerType{"u128", 128, false},
         IntegerType{"usize", std::numeric_limits<usize>::digits, false},
         IntegerType{"ptrdiff", std::numeric_limits<ptrdiff>::digits + 1, true},
     };

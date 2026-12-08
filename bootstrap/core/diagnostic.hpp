@@ -19,6 +19,7 @@ namespace core {
         ExpectedToken,
         InvalidIntegerLiteral,
         UnregisteredExpression,
+        SemanticError,
         UnsupportedFeature,
     };
 
@@ -32,6 +33,7 @@ namespace core {
                 case ErrorCode::ExpectedToken: return "Expected token";
                 case ErrorCode::InvalidIntegerLiteral: return "Invalid integer literal";
                 case ErrorCode::UnregisteredExpression: return "Unregistered expression";
+                case ErrorCode::SemanticError: return "Semantic error";
                 case ErrorCode::UnsupportedFeature: return "Unsupported feature";
             }
             return "Unknown compiler error";

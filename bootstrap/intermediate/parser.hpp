@@ -112,9 +112,40 @@ namespace intermediate {
             if constexpr (std::is_same_v<Value, frontend::Token::Symbol>) {
                 value = token->text;
             } else if constexpr (std::is_integral_v<Value>) {
-                auto text = parser.text(*token);
-                auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-                if (error != std::errc{} || end != text.data() + text.size())
+                const std::string_view text = parser.text(*token);
+                const bool hexadecimal = text.starts_with("0x") || text.starts_with("0X");
+                const bool binary = text.starts_with("0b") || text.starts_with("0B");
+                const bool floating = hexadecimal
+                    ? text.find_first_of(".pP") != std::string_view::npos
+                    : text.find_first_of(".eE") != std::string_view::npos;
+                if (floating) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*token),
+                                                       "Floating-point literals are recognized but not yet supported by this bootstrap compiler"));
+                }
+
+                unsigned base = 10;
+                if (hexadecimal) {
+                    base = 16;
+                } else if (binary) {
+                    base = 2;
+                } else if (text.size() > 1 && text.front() == '0') {
+                    base = 8;
+                }
+
+                std::string digits = std::string();
+                digits.reserve(text.size());
+                for (const char character : text) {
+                    if (character != '\'') {
+                        digits.push_back(character);
+                    }
+                }
+                if (hexadecimal || binary) {
+                    digits.erase(0, 2);
+                }
+
+                auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value,
+                                                    static_cast<int>(base));
+                if (error != std::errc{} || end != digits.data() + digits.size())
                     return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral, parser.span(*token)));
             }
             return {};

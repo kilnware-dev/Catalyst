@@ -5,6 +5,7 @@
 #include "intermediate/expr/name.hpp"
 #include "intermediate/expr/return.hpp"
 #include "intermediate/expr/variable.hpp"
+#include "intermediate/semantic.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -51,6 +52,12 @@ int main(int argc, char** argv) {
 
     core::render_diagnostics(source, parsed.diagnostics, std::cerr);
     if (parsed.diagnostics.has_errors()) {
+        return 1;
+    }
+
+    const core::Diagnostics semantic_diagnostics = intermediate::analyze(parsed.ast, tokens);
+    core::render_diagnostics(source, semantic_diagnostics, std::cerr);
+    if (semantic_diagnostics.has_errors()) {
         return 1;
     }
 

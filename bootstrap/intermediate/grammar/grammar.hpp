@@ -26,9 +26,10 @@ namespace intermediate::grammar {
         frontend::Token::Kind::kw_bool, frontend::Token::Kind::kw_char,
         frontend::Token::Kind::kw_f32, frontend::Token::Kind::kw_f64, frontend::Token::Kind::kw_float,
         frontend::Token::Kind::kw_i08, frontend::Token::Kind::kw_i16, frontend::Token::Kind::kw_i32,
-        frontend::Token::Kind::kw_i64, frontend::Token::Kind::kw_ptrdiff,
+        frontend::Token::Kind::kw_i64, frontend::Token::Kind::kw_i128, frontend::Token::Kind::kw_ptrdiff,
         frontend::Token::Kind::kw_u08, frontend::Token::Kind::kw_u16, frontend::Token::Kind::kw_u32,
-        frontend::Token::Kind::kw_u64, frontend::Token::Kind::kw_usize
+        frontend::Token::Kind::kw_u64, frontend::Token::Kind::kw_u128, frontend::Token::Kind::kw_usize,
+        frontend::Token::Kind::kw_void, frontend::Token::Kind::kw_wchar, frontend::Token::Kind::kw_wwchar
     };
 
 } // namespace intermediate::grammar

@@ -15,6 +15,7 @@ namespace frontend {
             identifier,
             number_literal,
             string_literal,
+            character_literal,
             end_of_file,
 
             kw_alignas,      // "alignas"
@@ -47,13 +48,16 @@ namespace frontend {
             kw_i16,          // "i16"
             kw_i32,          // "i32"
             kw_i64,          // "i64"
+            kw_i128,         // "i128"
             kw_if,           // "if"
+            kw_implicit,     // "implicit"
             kw_mut,          // "mut"
             kw_namespace,    // "namespace"
             kw_new,          // "new"
             kw_ptrdiff,      // "ptrdiff"
             kw_noexcept,     // "noexcept"
             kw_nullptr,      // "nullptr"
+            kw_op,           // "op"
             kw_private,      // "private"
             kw_protected,    // "protected"
             kw_public,       // "public"
@@ -74,10 +78,14 @@ namespace frontend {
             kw_u16,          // "u16"
             kw_u32,          // "u32"
             kw_u64,          // "u64"
+            kw_u128,         // "u128"
             kw_usize,        // "usize"
             kw_using,        // "using"
             kw_void,         // "void"
             kw_volatile,     // "volatile"
+            kw_var,          // "var"
+            kw_wchar,        // "wchar"
+            kw_wwchar,       // "wwchar"
             kw_while,        // "while"
 
             punc_plus,        // "+"
@@ -125,6 +133,10 @@ namespace frontend {
             punc_rchevron_rchevron,       // ">>"
             punc_lchevron_lchevron_equal, // "<<="
             punc_rchevron_rchevron_equal, // ">>="
+            punc_spaceship,               // "<=>"
+            punc_questionquestion,        // "??"
+            punc_at,                      // "@"
+            punc_dollar,                  // "$"
             punc_arrow,                   // "->"
             punc_left_arrow,              // "<-"
             punc_coloncolon,              // "::"
@@ -138,6 +150,13 @@ namespace frontend {
         static Token make_number_literal(Symbol text) { return Token{.text = text, .kind = Kind::number_literal}; }
 
         static Token make_string_literal(Symbol text) { return Token{.text = text, .kind = Kind::string_literal}; }
+
+        static Token make_character_literal(Symbol text) {
+            Token token = Token();
+            token.text = text;
+            token.kind = Kind::character_literal;
+            return token;
+        }
 
         static Token make_keyword(Kind kind, Symbol text) { return Token{.text = text, .kind = kind}; }
 
