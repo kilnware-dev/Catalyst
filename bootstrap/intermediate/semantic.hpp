@@ -66,12 +66,22 @@ namespace intermediate {
                    target.name == "void" && source.is_const == target.is_const;
         }
 
-        inline bool explicitly_convertible_pointer(const TypeSyntax& source, const TypeSyntax& target) {
+        inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
             if (same_type(source, target)) return true;
-            return source.pointer_depth == 1 && target.pointer_depth == 1 &&
-                   ((source.name == "void" && target.name != "void") ||
-                    (source.name != "void" && target.name == "void")) &&
-                   source.is_const == target.is_const;
+            if (source.pointer_depth > 0 && target.pointer_depth == 1 &&
+                source.name == "void" && target.name != "void") {
+                return source.pointer_depth == 1 && source.is_const == target.is_const;
+            }
+            if (source.pointer_depth > 0 && target.pointer_depth > 0) {
+                return source.pointer_depth == 1 && target.pointer_depth == 1 &&
+                       source.name != target.name &&
+                       (source.name == "void" || target.name == "void") &&
+                       source.is_const == target.is_const;
+            }
+            const bool source_is_pointer = source.pointer_depth > 0;
+            const bool target_is_pointer = target.pointer_depth > 0;
+            return (source_is_pointer && target.pointer_depth == 0 && target.name == "usize") ||
+                   (target_is_pointer && source.pointer_depth == 0 && source.name == "usize");
         }
 
         template<typename AST>
@@ -131,7 +141,7 @@ namespace intermediate {
                         }
                     }
                     compatible = source_type &&
-                        explicitly_convertible_pointer(*source_type, cast.target_type) &&
+                        supported_explicit_cast(*source_type, cast.target_type) &&
                         implicitly_convertible(cast.target_type, expected);
                 }
                 if (!compatible) {
@@ -326,7 +336,7 @@ namespace intermediate {
                         const auto source_type = expression_type(cast.operand);
                         if (!source_type) return std::nullopt;
                         if (same_type(*source_type, cast.target_type)) return cast.target_type;
-                        if (explicitly_convertible_pointer(*source_type, cast.target_type)) {
+                        if (supported_explicit_cast(*source_type, cast.target_type)) {
                             return cast.target_type;
                         }
                         return std::nullopt;

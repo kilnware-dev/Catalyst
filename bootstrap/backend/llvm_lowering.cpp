@@ -425,18 +425,39 @@ namespace backend {
                 }
                 if (ast.is<intermediate::CastExpr>(id)) {
                     const auto& cast = ast.get<intermediate::CastExpr>(id);
-                    llvm::Value* value = nullptr;
                     auto operand = emit(cast.operand, nullptr);
                     if (!operand) return std::unexpected(operand.error());
-                    value = *operand;
+                    llvm::Value* value = *operand;
                     llvm::Type* target_type = lower_type(cast.target_type, context, class_types);
-                    if (!value->getType()->isPointerTy() || !target_type->isPointerTy()) {
-                        return std::unexpected(unsupported("Only pointer casts are currently supported"));
+                    if (value->getType()->isPointerTy() && target_type->isPointerTy()) {
+                        if (expected && expected != target_type) {
+                            return std::unexpected(unsupported("Cast result type mismatch"));
+                        }
+                        return value;
+                    }
+                    const unsigned pointer_width = module.getDataLayout().getPointerSizeInBits(0);
+                    if (value->getType()->isPointerTy() && target_type->isIntegerTy() &&
+                        cast.target_type.name == "usize" &&
+                        llvm::cast<llvm::IntegerType>(target_type)->getBitWidth() == pointer_width) {
+                        llvm::Value* result = builder.CreatePtrToInt(value, target_type, "pointer.to.usize");
+                        if (expected && expected != target_type) {
+                            return std::unexpected(unsupported("Cast result type mismatch"));
+                        }
+                        return result;
+                    }
+                    if (value->getType()->isIntegerTy() && target_type->isPointerTy() &&
+                        type_of(cast.operand) && type_of(cast.operand)->name == "usize" &&
+                        llvm::cast<llvm::IntegerType>(value->getType())->getBitWidth() == pointer_width) {
+                        llvm::Value* result = builder.CreateIntToPtr(value, target_type, "usize.to.pointer");
+                        if (expected && expected != target_type) {
+                            return std::unexpected(unsupported("Cast result type mismatch"));
+                        }
+                        return result;
                     }
                     if (expected && expected != target_type) {
                         return std::unexpected(unsupported("Cast result type mismatch"));
                     }
-                    return value;
+                    return std::unexpected(unsupported("Unsupported explicit cast conversion"));
                 }
                 if (ast.is<intermediate::NameExpr>(id)) {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
