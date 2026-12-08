@@ -14,13 +14,32 @@
 #include "intermediate/semantic.hpp"
 
 #include <filesystem>
+#include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <string>
 #include <string_view>
 
 using namespace intermediate;
+
+namespace {
+    class StageTimer {
+      public:
+        explicit StageTimer(std::string_view name) : name(name), start(std::chrono::steady_clock::now()) {}
+
+        ~StageTimer() {
+            const double elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            std::cerr << "[timing] " << name << ": " << std::fixed << std::setprecision(2) << elapsed << " ms\n";
+        }
+
+      private:
+        std::string_view name;
+        std::chrono::steady_clock::time_point start;
+    };
+}
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 4) {
@@ -45,31 +64,47 @@ int main(int argc, char** argv) {
         output_path = argv[3];
     }
 
+    StageTimer total_timer("total");
     std::ifstream input = std::ifstream(input_path, std::ios::binary);
     if (!input) {
         std::cerr << "Could not open source file: " << input_path.string() << '\n';
         return 1;
     }
 
-    const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
-    const auto tokens = frontend::lex(source);
+    const std::string source = [&]() {
+        StageTimer timer("source loading");
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }();
+    const auto tokens = [&]() {
+        StageTimer timer("lexing");
+        return frontend::lex(source);
+    }();
 
-    auto parsed = intermediate::parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr,
-                                      UnaryExpr, AssignmentExpr, VariableDecl, ReturnStmt,
-                                      FunctionDecl, ExternalFunctionDecl>(tokens);
+    auto parsed = [&]() {
+        StageTimer timer("parsing");
+        return intermediate::parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr,
+                                   UnaryExpr, AssignmentExpr, VariableDecl, ReturnStmt,
+                                   FunctionDecl, ExternalFunctionDecl>(tokens);
+    }();
 
     core::render_diagnostics(source, parsed.diagnostics, std::cerr);
     if (parsed.diagnostics.has_errors()) {
         return 1;
     }
 
-    const core::Diagnostics semantic_diagnostics = intermediate::analyze(parsed.ast, tokens);
+    const core::Diagnostics semantic_diagnostics = [&]() {
+        StageTimer timer("semantic analysis");
+        return intermediate::analyze(parsed.ast, tokens);
+    }();
     core::render_diagnostics(source, semantic_diagnostics, std::cerr);
     if (semantic_diagnostics.has_errors()) {
         return 1;
     }
 
-    auto compilation = backend::compile(parsed, tokens, output_path);
+    auto compilation = [&]() {
+        StageTimer timer("code generation and linking");
+        return backend::compile(parsed, tokens, output_path);
+    }();
 
     if (!compilation) {
         std::cerr << "error: " << compilation.error().message() << '\n';
