@@ -1465,6 +1465,16 @@ namespace backend {
                     builder.CreateRetVoid();
                     return true;
                 }
+                if (return_type->isVoidTy()) {
+                    auto value = emit(*statement.value, nullptr);
+                    if (!value) return std::unexpected(value.error());
+                    if (!(*value)->getType()->isVoidTy()) {
+                        return std::unexpected(unsupported(
+                            "A void function return operand must not supply a value"));
+                    }
+                    builder.CreateRetVoid();
+                    return true;
+                }
                 auto value = emit(*statement.value, return_type);
                 if (!value) return std::unexpected(value.error());
                 builder.CreateRet(*value);

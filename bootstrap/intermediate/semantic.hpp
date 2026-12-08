@@ -161,6 +161,7 @@ namespace intermediate {
                         const auto source = locals.find(source_name);
                         if (source != locals.end()) {
                             TypeSyntax source_type = source->second;
+                            source_type.is_const = true;
                             ++source_type.pointer_depth;
                             compatible = implicitly_convertible(source_type, expected);
                         }
@@ -182,6 +183,7 @@ namespace intermediate {
                             const auto source = locals.find(source_name);
                             if (source != locals.end()) {
                                 source_type = source->second;
+                                source_type->is_const = true;
                                 ++source_type->pointer_depth;
                             }
                         }
@@ -576,10 +578,8 @@ namespace intermediate {
                             --operand_type->pointer_depth;
                             operand_type->is_binding_const = false;
                         } else if (unary.operation == frontend::Token::Kind::punc_ampersand) {
-                            if (operand_type->is_binding_const) {
-                                operand_type->is_const = true;
-                                operand_type->is_binding_const = false;
-                            }
+                            operand_type->is_const = true;
+                            operand_type->is_binding_const = false;
                             ++operand_type->pointer_depth;
                         }
                         return operand_type;
@@ -940,6 +940,12 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The cast result does not match the variable type");
                             }
+                        } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (source_type && !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The unary expression does not match the variable type");
+                            }
                         }
                         locals.emplace(name, declaration.type);
                         return;
@@ -988,6 +994,13 @@ namespace intermediate {
                             if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Subscript result does not match the assignment target type");
+                            }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<UnaryExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Unary result does not match the assignment target type");
                             }
                         }
                         return;
@@ -1140,6 +1153,13 @@ namespace intermediate {
                                     declaration.name_span,
                                     "Initializer expression type does not match the variable type");
                             }
+                        } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*source_type, declaration.type))) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Unary initializer type does not match the variable type");
+                            }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0 &&
                                    !core::find_integer_type(declaration.type.name).has_value() &&
@@ -1245,6 +1265,13 @@ namespace intermediate {
                             if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
                                 add_semantic_error(diagnostics, target_span,
                                     "Subscript result does not match the assignment target type");
+                            }
+                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   ast.template is<UnaryExpr>(assignment.value)) {
+                            const auto source_type = expression_type(assignment.value);
+                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
+                                add_semantic_error(diagnostics, target_span,
+                                    "Unary result does not match the assignment target type");
                             }
                         }
                         continue;
