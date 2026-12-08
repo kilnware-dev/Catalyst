@@ -282,6 +282,25 @@ namespace intermediate {
                         if (true_type && false_type && same_type(*true_type, *false_type)) return true_type;
                         return std::nullopt;
                     }
+                    if (ast.template is<BinaryExpr>(expression)) {
+                        const auto operation = ast.template get<BinaryExpr>(expression).operation;
+                        using Kind = frontend::Token::Kind;
+                        if (operation == Kind::punc_equalequal || operation == Kind::punc_exclamationequal ||
+                            operation == Kind::punc_lchevron || operation == Kind::punc_rchevron ||
+                            operation == Kind::punc_lchevron_equal || operation == Kind::punc_rchevron_equal ||
+                            operation == Kind::punc_ampersandampersand || operation == Kind::punc_pipepipe) {
+                            return TypeSyntax{"bool"};
+                        }
+                        return expression_type(ast.template get<BinaryExpr>(expression).left);
+                    }
+                    if (ast.template is<UnaryExpr>(expression)) {
+                        const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
+                        if (unary.operation == frontend::Token::Kind::punc_exclamation) return TypeSyntax{"bool"};
+                        return expression_type(unary.operand);
+                    }
+                    if (ast.template is<AssignmentExpr>(expression)) {
+                        return expression_type(ast.template get<AssignmentExpr>(expression).target);
+                    }
                     if (!ast.template is<MemberExpr>(expression)) return std::nullopt;
 
                     const MemberExpr& access = ast.template get<MemberExpr>(expression);
@@ -305,6 +324,186 @@ namespace intermediate {
                     }
                     return std::nullopt;
                 };
+                auto is_condition = [&](Expr::ID expression) {
+                    if (ast.template is<IntegerExpr>(expression) || ast.template is<StringExpr>(expression)) return true;
+                    const auto type = expression_type(expression);
+                    return type && (type->pointer_depth != 0 || type->name == "bool" ||
+                                    core::find_integer_type(type->name).has_value());
+                };
+                std::function<bool(Expr::ID)> always_returns;
+                always_returns = [&](Expr::ID statement_id) {
+                    if (ast.template is<ReturnStmt>(statement_id)) return true;
+                    if (ast.template is<BlockStmt>(statement_id)) {
+                        for (const Expr::ID nested : ast.template get<BlockStmt>(statement_id).statements) {
+                            if (always_returns(nested)) return true;
+                        }
+                        return false;
+                    }
+                    if (ast.template is<IfStmt>(statement_id)) {
+                        const IfStmt& conditional = ast.template get<IfStmt>(statement_id);
+                        return conditional.else_branch.has_value() && always_returns(conditional.then_branch) &&
+                               always_returns(*conditional.else_branch);
+                    }
+                    return false;
+                };
+                std::function<void(Expr::ID)> analyze_nested;
+                analyze_nested = [&](Expr::ID statement_id) {
+                    if (ast.template is<BlockStmt>(statement_id)) {
+                        const auto saved_locals = locals;
+                        bool terminated = false;
+                        for (const Expr::ID nested : ast.template get<BlockStmt>(statement_id).statements) {
+                            if (terminated) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "A statement cannot follow return");
+                                break;
+                            }
+                            analyze_nested(nested);
+                            terminated = always_returns(nested);
+                        }
+                        locals = saved_locals;
+                        return;
+                    }
+                    if (ast.template is<IfStmt>(statement_id)) {
+                        const IfStmt& conditional = ast.template get<IfStmt>(statement_id);
+                        if (!is_condition(conditional.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "An if condition must be implicitly convertible to bool");
+                        }
+                        const auto saved_locals = locals;
+                        analyze_nested(conditional.then_branch);
+                        locals = saved_locals;
+                        if (conditional.else_branch) {
+                            analyze_nested(*conditional.else_branch);
+                            locals = saved_locals;
+                        }
+                        return;
+                    }
+                    if (ast.template is<WhileStmt>(statement_id)) {
+                        const WhileStmt& loop = ast.template get<WhileStmt>(statement_id);
+                        if (!is_condition(loop.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A while condition must be implicitly convertible to bool");
+                        }
+                        const auto saved_locals = locals;
+                        analyze_nested(loop.body);
+                        locals = saved_locals;
+                        return;
+                    }
+                    if (ast.template is<VariableDecl>(statement_id)) {
+                        VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
+                        const std::string name(interner.find(declaration.name));
+                        bool has_resolved_type = !declaration.is_inferred;
+                        if (declaration.is_inferred && declaration.initializer) {
+                            const bool inferred_const = declaration.type.is_const;
+                            const Expr::ID initializer = *declaration.initializer;
+                            if (ast.template is<IntegerExpr>(initializer) || ast.template is<StringExpr>(initializer)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The type of this literal is not specified well enough for type inference yet");
+                            } else if (const auto inferred_type = expression_type(initializer)) {
+                                declaration.type = *inferred_type;
+                                declaration.type.is_const = inferred_const;
+                                has_resolved_type = true;
+                            } else {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Cannot infer a type from this initializer expression");
+                            }
+                        }
+                        if (locals.contains(name)) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                               "Duplicate local variable: " + name);
+                        }
+                        if (!has_resolved_type) return;
+                        if (!supported_type(declaration.type, false, classes)) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                               "Unsupported local type: " + describe_type(declaration.type));
+                        }
+                        if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer)) {
+                            const auto integer_type = core::find_integer_type(declaration.type.name);
+                            const u64 literal = ast.template get<IntegerExpr>(*declaration.initializer).value;
+                            if (!integer_type || !integer_type->can_represent(literal)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Integer literal does not fit in " + describe_type(declaration.type));
+                            }
+                        } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
+                                   declaration.type.name != "char" && declaration.type.pointer_depth != 1) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                               "A string literal requires a character pointer destination");
+                        } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
+                            const NameExpr& initializer = ast.template get<NameExpr>(*declaration.initializer);
+                            const std::string source_name(interner.find(initializer.name));
+                            const auto source = locals.find(source_name);
+                            if (source == locals.end()) {
+                                add_semantic_error(diagnostics, initializer.span,
+                                                   "Unknown local variable: " + source_name);
+                            } else if (!same_type(source->second, declaration.type)) {
+                                add_semantic_error(diagnostics, initializer.span,
+                                                   "Cannot initialize " + describe_type(declaration.type) + " from " +
+                                                       describe_type(source->second));
+                            }
+                        } else if (declaration.initializer && ast.template is<CallExpr>(*declaration.initializer)) {
+                            const CallExpr& call = ast.template get<CallExpr>(*declaration.initializer);
+                            check_call(ast, call, functions, locals, tokens, diagnostics);
+                            const std::string callee(interner.find(call.callee));
+                            const auto target = functions.find(callee);
+                            if (target != functions.end() && !same_type(target->second->return_type, declaration.type)) {
+                                add_semantic_error(diagnostics, call.callee_span,
+                                                   "Call result type does not match the variable type");
+                            }
+                        } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || !same_type(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics,
+                                    ast.template get<MemberExpr>(*declaration.initializer).span,
+                                    "Member type does not match the variable type or is inaccessible");
+                            }
+                        }
+                        locals.emplace(name, declaration.type);
+                        return;
+                    }
+                    if (ast.template is<CallExpr>(statement_id)) {
+                        check_call(ast, ast.template get<CallExpr>(statement_id), functions, locals, tokens, diagnostics);
+                        return;
+                    }
+                    if (ast.template is<AssignmentExpr>(statement_id)) {
+                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        std::optional<TypeSyntax> target_type;
+                        if (ast.template is<NameExpr>(assignment.target)) {
+                            const NameExpr& target = ast.template get<NameExpr>(assignment.target);
+                            const auto found = locals.find(std::string(interner.find(target.name)));
+                            if (found != locals.end()) target_type = found->second;
+                        } else {
+                            target_type = expression_type(assignment.target);
+                        }
+                        if (!target_type) {
+                            add_semantic_error(diagnostics, function.name_span, "Unknown or inaccessible assignment target");
+                        } else if (target_type->is_const) {
+                            add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
+                        }
+                        return;
+                    }
+                    if (ast.template is<ReturnStmt>(statement_id)) {
+                        const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
+                        if (!statement.value) {
+                            if (function.return_type.name != "void") {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "A non-void function must return a value");
+                            }
+                        } else if (ast.template is<IntegerExpr>(*statement.value)) {
+                            const auto integer_type = core::find_integer_type(function.return_type.name);
+                            const u64 literal = ast.template get<IntegerExpr>(*statement.value).value;
+                            if (!integer_type || !integer_type->can_represent(literal)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "Return value does not match " + describe_type(function.return_type));
+                            }
+                        } else if (const auto result_type = expression_type(*statement.value)) {
+                            if (!same_type(*result_type, function.return_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                                   "Return expression type does not match " +
+                                                       describe_type(function.return_type));
+                            }
+                        }
+                    }
+                };
 
                 bool saw_return = false;
                 for (const Expr::ID statement_id : function.body) {
@@ -312,6 +511,24 @@ namespace intermediate {
                         add_semantic_error(diagnostics, function.name_span,
                                            "A statement cannot follow return");
                         break;
+                    }
+
+                    if (ast.template is<IfStmt>(statement_id)) {
+                        const IfStmt& statement = ast.template get<IfStmt>(statement_id);
+                        if (!is_condition(statement.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "An if condition must be implicitly convertible to bool");
+                        }
+                        if (always_returns(statement_id)) saw_return = true;
+                        continue;
+                    }
+                    if (ast.template is<WhileStmt>(statement_id)) {
+                        const WhileStmt& statement = ast.template get<WhileStmt>(statement_id);
+                        if (!is_condition(statement.condition)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "A while condition must be implicitly convertible to bool");
+                        }
+                        continue;
                     }
 
                     if (ast.template is<VariableDecl>(statement_id)) {
@@ -430,6 +647,7 @@ namespace intermediate {
                         }
                         continue;
                     }
+                    if (ast.template is<BlockStmt>(statement_id)) continue;
                     if (!ast.template is<ReturnStmt>(statement_id)) {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Unsupported statement in function: " + function_name);

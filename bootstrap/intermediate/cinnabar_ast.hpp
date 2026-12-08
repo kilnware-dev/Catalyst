@@ -12,6 +12,7 @@
 #include "expr/name.hpp"
 #include "expr/return.hpp"
 #include "expr/string.hpp"
+#include "expr/statement.hpp"
 #include "expr/unary.hpp"
 #include "expr/variable.hpp"
 
@@ -30,12 +31,16 @@ namespace intermediate {
         ClassDecl,
         MemberExpr,
         ConditionalExpr,
+        BlockStmt,
+        IfStmt,
+        WhileStmt,
         FunctionDecl,
         ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
         return parse<IntegerExpr, StringExpr, NameExpr, CallExpr, BinaryExpr, UnaryExpr,
                       AssignmentExpr, VariableDecl, ReturnStmt, ClassDecl, MemberExpr, ConditionalExpr,
+                      BlockStmt, IfStmt, WhileStmt,
                       FunctionDecl, ExternalFunctionDecl>(tokens);
     }
 

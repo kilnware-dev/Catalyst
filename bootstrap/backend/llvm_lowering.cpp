@@ -562,8 +562,8 @@ namespace backend {
                 return std::unexpected(unsupported("Unsupported expression"));
             };
 
-            for (intermediate::Expr::ID id : function.body) {
-                if (has_return) return std::unexpected(unsupported("A statement cannot follow return"));
+            std::function<core::Result<bool>(intermediate::Expr::ID)> emit_statement;
+            emit_statement = [&](intermediate::Expr::ID id) -> core::Result<bool> {
                 if (ast.is<intermediate::VariableDecl>(id)) {
                     const auto& declaration = ast.get<intermediate::VariableDecl>(id);
                     const std::string name(interner.find(declaration.name));
@@ -581,19 +581,101 @@ namespace backend {
                     auto* slot = builder.CreateAlloca(type, nullptr, name);
                     builder.CreateStore(initial_value, slot);
                     locals.emplace(name, LocalValue{slot, declaration.type});
-                    continue;
+                    return false;
                 }
-                if (ast.is<intermediate::CallExpr>(id)) {
+                if (ast.is<intermediate::BlockStmt>(id)) {
+                    const auto saved_locals = locals;
+                    bool terminated = false;
+                    for (const intermediate::Expr::ID nested : ast.get<intermediate::BlockStmt>(id).statements) {
+                        auto result = emit_statement(nested);
+                        if (!result) return std::unexpected(result.error());
+                        if (*result) {
+                            terminated = true;
+                            break;
+                        }
+                    }
+                    locals = saved_locals;
+                    return terminated;
+                }
+                if (ast.is<intermediate::IfStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::IfStmt>(id);
+                    auto condition = emit(statement.condition, nullptr);
+                    if (!condition) return std::unexpected(condition.error());
+                    if (!(*condition)->getType()->isIntegerTy()) {
+                        return std::unexpected(unsupported("An if condition must be convertible to bool"));
+                    }
+                    llvm::Value* condition_value = *condition;
+                    if (!condition_value->getType()->isIntegerTy(1)) {
+                        auto* zero = llvm::ConstantInt::get(condition_value->getType(), 0);
+                        condition_value = builder.CreateICmpNE(condition_value, zero, "if.condition");
+                    }
+
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* then_block = llvm::BasicBlock::Create(context, "if.then", parent);
+                    auto* else_block = llvm::BasicBlock::Create(context, "if.else", parent);
+                    auto* merge_block = llvm::BasicBlock::Create(context, "if.end", parent);
+                    builder.CreateCondBr(condition_value, then_block, else_block);
+
+                    const auto saved_locals = locals;
+                    builder.SetInsertPoint(then_block);
+                    auto then_terminated = emit_statement(statement.then_branch);
+                    if (!then_terminated) return std::unexpected(then_terminated.error());
+                    if (!*then_terminated) builder.CreateBr(merge_block);
+
+                    locals = saved_locals;
+                    builder.SetInsertPoint(else_block);
+                    core::Result<bool> else_terminated = false;
+                    if (statement.else_branch) {
+                        else_terminated = emit_statement(*statement.else_branch);
+                        if (!else_terminated) return std::unexpected(else_terminated.error());
+                    }
+                    if (!*else_terminated) builder.CreateBr(merge_block);
+                    locals = saved_locals;
+
+                    builder.SetInsertPoint(merge_block);
+                    if (*then_terminated && *else_terminated) {
+                        builder.CreateUnreachable();
+                        return true;
+                    }
+                    return false;
+                }
+                if (ast.is<intermediate::WhileStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::WhileStmt>(id);
+                    llvm::Function* parent = builder.GetInsertBlock()->getParent();
+                    auto* condition_block = llvm::BasicBlock::Create(context, "while.condition", parent);
+                    auto* body_block = llvm::BasicBlock::Create(context, "while.body", parent);
+                    auto* exit_block = llvm::BasicBlock::Create(context, "while.end", parent);
+                    builder.CreateBr(condition_block);
+                    builder.SetInsertPoint(condition_block);
+                    auto condition = emit(statement.condition, nullptr);
+                    if (!condition) return std::unexpected(condition.error());
+                    if (!(*condition)->getType()->isIntegerTy()) {
+                        return std::unexpected(unsupported("A while condition must be convertible to bool"));
+                    }
+                    llvm::Value* condition_value = *condition;
+                    if (!condition_value->getType()->isIntegerTy(1)) {
+                        auto* zero = llvm::ConstantInt::get(condition_value->getType(), 0);
+                        condition_value = builder.CreateICmpNE(condition_value, zero, "while.condition.value");
+                    }
+                    builder.CreateCondBr(condition_value, body_block, exit_block);
+
+                    const auto saved_locals = locals;
+                    builder.SetInsertPoint(body_block);
+                    auto body_terminated = emit_statement(statement.body);
+                    if (!body_terminated) return std::unexpected(body_terminated.error());
+                    if (!*body_terminated) builder.CreateBr(condition_block);
+                    locals = saved_locals;
+                    builder.SetInsertPoint(exit_block);
+                    return false;
+                }
+                if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::AssignmentExpr>(id) ||
+                    ast.is<intermediate::BinaryExpr>(id) || ast.is<intermediate::ConditionalExpr>(id) ||
+                    ast.is<intermediate::UnaryExpr>(id) || ast.is<intermediate::MemberExpr>(id) ||
+                    ast.is<intermediate::NameExpr>(id) || ast.is<intermediate::IntegerExpr>(id) ||
+                    ast.is<intermediate::StringExpr>(id)) {
                     auto result = emit(id, nullptr);
                     if (!result) return std::unexpected(result.error());
-                    continue;
-                }
-                if (ast.is<intermediate::AssignmentExpr>(id) || ast.is<intermediate::BinaryExpr>(id) ||
-                    ast.is<intermediate::ConditionalExpr>(id) ||
-                    ast.is<intermediate::UnaryExpr>(id)) {
-                    auto result = emit(id, nullptr);
-                    if (!result) return std::unexpected(result.error());
-                    continue;
+                    return false;
                 }
                 if (!ast.is<intermediate::ReturnStmt>(id)) {
                     return std::unexpected(unsupported("Unsupported statement"));
@@ -604,13 +686,20 @@ namespace backend {
                         return std::unexpected(unsupported("A non-void function must return a value"));
                     }
                     builder.CreateRetVoid();
-                    has_return = true;
-                    continue;
+                    return true;
                 }
                 auto value = emit(*statement.value, return_type);
                 if (!value) return std::unexpected(value.error());
                 builder.CreateRet(*value);
-                has_return = true;
+                return true;
+            };
+
+            for (intermediate::Expr::ID id : function.body) {
+                if (has_return) return std::unexpected(unsupported("A statement cannot follow return"));
+                auto statement_result = emit_statement(id);
+                if (!statement_result) return std::unexpected(statement_result.error());
+                has_return = *statement_result;
+                if (has_return) break;
             }
             if (!has_return) {
                 if (return_type->isVoidTy()) builder.CreateRetVoid();

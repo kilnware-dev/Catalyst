@@ -134,6 +134,7 @@ namespace intermediate {
         template<typename AST> core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
         template<typename AST> core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
         template<typename AST> core::Result<Expr::ID> parse_conditional_expression(Parser&, AST&, Expr::ID);
+        template<typename AST> core::Result<Expr::ID> parse_statement(Parser&, AST&);
         template<typename AST> bool is_declared_class_type(const AST&, const frontend::TokenBuffer&,
                                                             std::string_view);
         core::Result<TypeSyntax> parse_type_name(Parser&);
@@ -409,38 +410,8 @@ namespace intermediate {
             if (!open) return std::unexpected(open.error());
 
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
-                const auto kind = parser.peek_kind();
-                bool is_declaration = false;
-                if (kind) {
-                    for (const auto candidate : grammar::type_name_kinds) {
-                        is_declaration = is_declaration || (*kind == candidate && *kind != frontend::Token::Kind::identifier);
-                    }
-                    is_declaration = is_declaration || *kind == frontend::Token::Kind::kw_var;
-                    if (*kind == frontend::Token::Kind::identifier) {
-                        if (is_declared_class_type(ast, parser.token_buffer(), parser.text(parser.peek()))) {
-                            usize lookahead = 1;
-                            while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_star) ++lookahead;
-                            is_declaration = parser.peek_kind(lookahead) == frontend::Token::Kind::identifier;
-                        }
-                    }
-                }
-
-                core::Result<Expr::ID> parsed = std::unexpected(
-                    core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
-                if (is_declaration) {
-                    parsed = parse_variable_decl(parser, ast);
-                } else if (parser.check(frontend::Token::Kind::kw_return)) {
-                    parsed = [&]<typename... Ts>(std::tuple<Ts...>*) {
-                        return Dispatch<Ts...>::parse(parser, ast);
-                    }(static_cast<typename AST::Types*>(nullptr));
-                } else {
-                    parsed = parse_expression(parser, ast);
-                }
+                auto parsed = parse_statement(parser, ast);
                 if (!parsed) return std::unexpected(parsed.error());
-                if (!is_declaration && !ast.template is<ReturnStmt>(*parsed)) {
-                    auto terminator = parser.expect(semicolon_kind);
-                    if (!terminator) return std::unexpected(terminator.error());
-                }
                 body.push_back(*parsed);
             }
 
