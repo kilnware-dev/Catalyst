@@ -20,6 +20,7 @@ namespace intermediate {
         bool is_const = false;
         std::vector<usize> array_extents;
         bool array_parameter_pointer = false;
+        bool is_binding_const = false;
     };
 
     struct Expr {

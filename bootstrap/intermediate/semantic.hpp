@@ -73,6 +73,10 @@ namespace intermediate {
                    left.array_parameter_pointer == right.array_parameter_pointer;
         }
 
+        inline bool is_const_object(const TypeSyntax& type) {
+            return type.is_binding_const || (type.is_const && type.pointer_depth == 0);
+        }
+
         inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
             if (same_type(source, target)) {
                 return true;
@@ -448,6 +452,7 @@ namespace intermediate {
                         }
                         if (result.pointer_depth > 0) {
                             --result.pointer_depth;
+                            result.is_binding_const = false;
                             return result;
                         }
                         return std::nullopt;
@@ -569,7 +574,12 @@ namespace intermediate {
                                 return std::nullopt;
                             }
                             --operand_type->pointer_depth;
+                            operand_type->is_binding_const = false;
                         } else if (unary.operation == frontend::Token::Kind::punc_ampersand) {
+                            if (operand_type->is_binding_const) {
+                                operand_type->is_const = true;
+                                operand_type->is_binding_const = false;
+                            }
                             ++operand_type->pointer_depth;
                         }
                         return operand_type;
@@ -858,7 +868,13 @@ namespace intermediate {
                                     "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
-                                declaration.type.is_const = inferred_const;
+                                if (inferred_const) {
+                                    if (declaration.type.pointer_depth > 0) {
+                                        declaration.type.is_binding_const = true;
+                                    } else {
+                                        declaration.type.is_const = true;
+                                    }
+                                }
                                 has_resolved_type = true;
                             } else {
                                 add_semantic_error(diagnostics, declaration.name_span,
@@ -947,7 +963,7 @@ namespace intermediate {
                         }
                         if (!target_type) {
                             add_semantic_error(diagnostics, function.name_span, "Unknown or inaccessible assignment target");
-                        } else if (target_type->is_const && target_type->pointer_depth == 0) {
+                        } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
                                    ast.template is<NameExpr>(assignment.value)) {
@@ -1043,7 +1059,13 @@ namespace intermediate {
                                     "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
-                                declaration.type.is_const = inferred_const;
+                                if (inferred_const) {
+                                    if (declaration.type.pointer_depth > 0) {
+                                        declaration.type.is_binding_const = true;
+                                    } else {
+                                        declaration.type.is_const = true;
+                                    }
+                                }
                                 has_resolved_type = true;
                             } else {
                                 add_semantic_error(diagnostics, declaration.name_span,
@@ -1162,7 +1184,7 @@ namespace intermediate {
                         const auto operand_type = expression_type(unary.operand);
                         if ((unary.operation == frontend::Token::Kind::punc_plusplus ||
                              unary.operation == frontend::Token::Kind::punc_minusminus) &&
-                            operand_type && operand_type->is_const && operand_type->pointer_depth == 0) {
+                            operand_type && is_const_object(*operand_type)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Cannot modify an object designated as const");
                         }
@@ -1197,7 +1219,7 @@ namespace intermediate {
                         if (!target_type) {
                             add_semantic_error(diagnostics, target_span,
                                                "Unknown or inaccessible assignment target");
-                        } else if (target_type->is_const && target_type->pointer_depth == 0) {
+                        } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, target_span,
                                                "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
