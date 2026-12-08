@@ -1,4 +1,5 @@
 #include "llvm_backend.hpp"
+#include "llvm_lowering.hpp"
 
 #include "core/integer_type.hpp"
 #include "intermediate/ast.hpp"
@@ -103,7 +104,7 @@ namespace backend {
         llvm::Triple target_triple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
         set_module_target_triple(module, target_triple);
 
-        auto lowered = lower(parsed.ast, tokens, module);
+        auto lowered = lower_to_llvm(parsed.ast, tokens, module);
         if (!lowered) {
             return std::unexpected(lowered.error());
         }
