@@ -16,7 +16,7 @@ namespace intermediate {
         using Name = frontend::Token::Symbol;
 
         Name name{};
-        TypeSyntax return_type{"i32"};
+        TypeSyntax return_type{"void"};
         std::vector<FunctionParameter> parameters;
         std::vector<Expr::ID> body;
         bool is_definition = false;

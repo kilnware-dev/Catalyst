@@ -16,6 +16,8 @@
 #include <llvm/Support/raw_ostream.h>
 
 #include <functional>
+#include <bit>
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -290,8 +292,12 @@ namespace backend {
             };
             emit = [&](intermediate::Expr::ID id, llvm::Type* expected) -> core::Result<llvm::Value*> {
                 if (ast.is<intermediate::IntegerExpr>(id)) {
-                    llvm::Type* type = expected && expected->isIntegerTy() ? expected : llvm::Type::getInt32Ty(context);
-                    return llvm::ConstantInt::get(type, ast.get<intermediate::IntegerExpr>(id).value);
+                    const u64 literal = ast.get<intermediate::IntegerExpr>(id).value;
+                    const unsigned width = expected && expected->isIntegerTy()
+                        ? llvm::cast<llvm::IntegerType>(expected)->getBitWidth()
+                        : static_cast<unsigned>(std::max(1, std::bit_width(literal) + 1));
+                    llvm::Type* type = llvm::IntegerType::get(context, width);
+                    return llvm::ConstantInt::get(type, literal);
                 }
                 if (ast.is<intermediate::StringExpr>(id)) {
                     llvm::Value* value = lower_string(interner.find(ast.get<intermediate::StringExpr>(id).value), module);
@@ -547,7 +553,16 @@ namespace backend {
                 if (!ast.is<intermediate::ReturnStmt>(id)) {
                     return std::unexpected(unsupported("Unsupported statement"));
                 }
-                auto value = emit(ast.get<intermediate::ReturnStmt>(id).value, return_type);
+                const auto& statement = ast.get<intermediate::ReturnStmt>(id);
+                if (!statement.value) {
+                    if (!return_type->isVoidTy()) {
+                        return std::unexpected(unsupported("A non-void function must return a value"));
+                    }
+                    builder.CreateRetVoid();
+                    has_return = true;
+                    continue;
+                }
+                auto value = emit(*statement.value, return_type);
                 if (!value) return std::unexpected(value.error());
                 builder.CreateRet(*value);
                 has_return = true;

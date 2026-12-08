@@ -389,16 +389,25 @@ namespace intermediate {
                     }
 
                     const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
-                    if (ast.template is<IntegerExpr>(statement.value)) {
+                    if (!statement.value) {
+                        if (function.return_type.name != "void") {
+                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                                               "A non-void function must return a value");
+                        }
+                        saw_return = true;
+                        continue;
+                    }
+                    const Expr::ID return_value = *statement.value;
+                    if (ast.template is<IntegerExpr>(return_value)) {
                         const auto integer_type = core::find_integer_type(function.return_type.name);
-                        const auto& literal = ast.template get<IntegerExpr>(statement.value);
+                        const auto& literal = ast.template get<IntegerExpr>(return_value);
                         if (function.return_type.pointer_depth != 0 || !integer_type ||
                             !integer_type->can_represent(literal.value)) {
                             add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                                "Return value does not match " + describe_type(function.return_type));
                         }
-                    } else if (ast.template is<NameExpr>(statement.value)) {
-                        const auto& value = ast.template get<NameExpr>(statement.value);
+                    } else if (ast.template is<NameExpr>(return_value)) {
+                        const auto& value = ast.template get<NameExpr>(return_value);
                         const std::string name(interner.find(value.name));
                         const auto local = locals.find(name);
                         if (local == locals.end()) {
@@ -409,19 +418,19 @@ namespace intermediate {
                                                "Cannot return " + describe_type(local->second) + " from a function returning " +
                                                    describe_type(function.return_type));
                         }
-                    } else if (ast.template is<MemberExpr>(statement.value)) {
-                        const auto value_type = expression_type(statement.value);
+                    } else if (ast.template is<MemberExpr>(return_value)) {
+                        const auto value_type = expression_type(return_value);
                         if (!value_type) {
                             add_semantic_error(diagnostics,
-                                               ast.template get<MemberExpr>(statement.value).span,
+                                               ast.template get<MemberExpr>(return_value).span,
                                                "Unknown or inaccessible class member in return expression");
                         } else if (!same_type(*value_type, function.return_type)) {
                             add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                                "Cannot return " + describe_type(*value_type) + " from a function returning " +
                                                    describe_type(function.return_type));
                         }
-                    } else if (ast.template is<CallExpr>(statement.value)) {
-                        const auto& call = ast.template get<CallExpr>(statement.value);
+                    } else if (ast.template is<CallExpr>(return_value)) {
+                        const auto& call = ast.template get<CallExpr>(return_value);
                         check_call(ast, call, functions, locals, tokens, diagnostics);
                         const std::string callee(interner.find(call.callee));
                         const auto target = functions.find(callee);
@@ -432,20 +441,20 @@ namespace intermediate {
                             add_semantic_error(diagnostics, symbol_span(call.callee, tokens),
                                                "Call result type does not match the function return type");
                         }
-                    } else if (ast.template is<BinaryExpr>(statement.value)) {
+                    } else if (ast.template is<BinaryExpr>(return_value)) {
                         if (function.return_type.pointer_depth != 0 ||
                             (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
                             add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                                "A numeric expression cannot return " + describe_type(function.return_type));
                         }
-                    } else if (ast.template is<UnaryExpr>(statement.value)) {
+                    } else if (ast.template is<UnaryExpr>(return_value)) {
                         if (function.return_type.pointer_depth != 0 ||
                             (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
                             add_semantic_error(diagnostics, symbol_span(function.name, tokens),
                                                "A unary expression cannot return " + describe_type(function.return_type));
                         }
-                    } else if (ast.template is<AssignmentExpr>(statement.value)) {
-                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement.value);
+                    } else if (ast.template is<AssignmentExpr>(return_value)) {
+                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(return_value);
                         if (ast.template is<NameExpr>(assignment.target)) {
                             const auto& target_name = ast.template get<NameExpr>(assignment.target);
                             const std::string name(interner.find(target_name.name));
