@@ -1,6 +1,7 @@
 #include "llvm_lowering.hpp"
 
 #include "core/integer_type.hpp"
+#include "intermediate/constant_expression.hpp"
 
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
@@ -1236,8 +1237,9 @@ namespace backend {
                             default_block = clause_blocks[index];
                             continue;
                         }
-                        if (!ast.is<intermediate::IntegerExpr>(*clause.value)) {
-                            return std::unexpected(unsupported("Only integer constant case labels are supported"));
+                        if (!intermediate::evaluate_integer_constant(ast, *clause.value)) {
+                            return std::unexpected(unsupported(
+                                "Switch case label is not an integer constant expression"));
                         }
                     }
 
@@ -1246,9 +1248,10 @@ namespace backend {
                     for (usize index = 0; index < statement.clauses.size(); ++index) {
                         const auto& clause = statement.clauses[index];
                         if (!clause.value) continue;
-                        const u64 value = ast.get<intermediate::IntegerExpr>(*clause.value).value;
+                        const i64 value = *intermediate::evaluate_integer_constant(ast, *clause.value);
                         auto* integer_type = llvm::cast<llvm::IntegerType>((*condition)->getType());
-                        dispatch->addCase(llvm::ConstantInt::get(integer_type, value), clause_blocks[index]);
+                        dispatch->addCase(llvm::ConstantInt::get(
+                            integer_type, static_cast<u64>(value), true), clause_blocks[index]);
                     }
 
                     const auto saved_locals = locals;

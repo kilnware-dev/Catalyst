@@ -2,6 +2,7 @@
 
 #include "core/diagnostic.hpp"
 #include "core/integer_type.hpp"
+#include "intermediate/constant_expression.hpp"
 #include "expr/assignment.hpp"
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
@@ -624,14 +625,18 @@ namespace intermediate {
                                                        "A switch may contain at most one default label");
                                 }
                                 has_default = true;
-                            } else if (ast.template is<IntegerExpr>(*clause.value)) {
-                                if (!case_values.insert(ast.template get<IntegerExpr>(*clause.value).value).second) {
+                            } else {
+                                const auto value = evaluate_integer_constant(ast, *clause.value);
+                                const auto converted = value && condition_type
+                                    ? convert_case_constant(*value, *condition_type)
+                                    : (value ? std::optional<u64>(static_cast<u64>(*value)) : std::nullopt);
+                                if (!converted) {
+                                    add_semantic_error(diagnostics, function.name_span,
+                                        "A case label must be an integer constant expression representable in the switch type");
+                                } else if (!case_values.insert(*converted).second) {
                                     add_semantic_error(diagnostics, function.name_span,
                                                        "Duplicate case value in switch");
                                 }
-                            } else {
-                                add_semantic_error(diagnostics, function.name_span,
-                                                   "A case label must be an integer constant expression");
                             }
                             for (const Expr::ID nested : clause.statements) analyze_nested(nested);
                         }
