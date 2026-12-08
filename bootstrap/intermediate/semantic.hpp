@@ -54,7 +54,7 @@ namespace intermediate {
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
-                   left.is_const == right.is_const;
+                   (left.pointer_depth == 0 || left.is_const == right.is_const);
         }
 
         template<typename AST>
@@ -107,7 +107,7 @@ namespace intermediate {
         }
 
         template<typename AST>
-        core::Diagnostics analyze_semantics(const AST& ast, const frontend::TokenBuffer& tokens) {
+        core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
             std::unordered_map<std::string, const ClassDecl*> classes;
@@ -315,15 +315,32 @@ namespace intermediate {
                     }
 
                     if (ast.template is<VariableDecl>(statement_id)) {
-                        const VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
+                        VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
                         const std::string name(interner.find(declaration.name));
-                        if (!supported_type(declaration.type, false, classes)) {
-                            add_semantic_error(diagnostics, declaration.name_span,
-                                               "Unsupported local type: " + describe_type(declaration.type));
+                        bool has_resolved_type = !declaration.is_inferred;
+                        if (declaration.is_inferred && declaration.initializer) {
+                            const bool inferred_const = declaration.type.is_const;
+                            const Expr::ID initializer = *declaration.initializer;
+                            if (ast.template is<IntegerExpr>(initializer) || ast.template is<StringExpr>(initializer)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The type of this literal is not specified well enough for type inference yet");
+                            } else if (const auto inferred_type = expression_type(initializer)) {
+                                declaration.type = *inferred_type;
+                                declaration.type.is_const = inferred_const;
+                                has_resolved_type = true;
+                            } else {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Cannot infer a type from this initializer expression");
+                            }
                         }
                         if (locals.contains(name)) {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Duplicate local variable: " + name);
+                        }
+                        if (!has_resolved_type) continue;
+                        if (!supported_type(declaration.type, false, classes)) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                               "Unsupported local type: " + describe_type(declaration.type));
                         }
                         if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer) &&
                             declaration.type.pointer_depth == 0) {
@@ -352,6 +369,24 @@ namespace intermediate {
                         } else if (declaration.initializer && ast.template is<CallExpr>(*declaration.initializer)) {
                             const CallExpr& initializer = ast.template get<CallExpr>(*declaration.initializer);
                             check_call(ast, initializer, functions, locals, tokens, diagnostics);
+                            const std::string callee(interner.find(initializer.callee));
+                            const auto target = functions.find(callee);
+                            if (target != functions.end() && !declaration.is_inferred &&
+                                !same_type(target->second->return_type, declaration.type)) {
+                                add_semantic_error(diagnostics, initializer.callee_span,
+                                                   "Call result type does not match the variable type");
+                            }
+                        } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type) {
+                                add_semantic_error(diagnostics,
+                                    ast.template get<MemberExpr>(*declaration.initializer).span,
+                                    "Unknown or inaccessible class member in initializer");
+                            } else if (!declaration.is_inferred && !same_type(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics,
+                                    ast.template get<MemberExpr>(*declaration.initializer).span,
+                                    "Member type does not match the variable type");
+                            }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0 &&
                                    !core::find_integer_type(declaration.type.name).has_value() &&
@@ -514,7 +549,7 @@ namespace intermediate {
     } // namespace detail
 
     template<typename AST>
-    core::Diagnostics analyze(const AST& ast, const frontend::TokenBuffer& tokens) {
+    core::Diagnostics analyze(AST& ast, const frontend::TokenBuffer& tokens) {
         return detail::analyze_semantics(ast, tokens);
     }
 

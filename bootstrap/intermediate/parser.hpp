@@ -415,6 +415,7 @@ namespace intermediate {
                     for (const auto candidate : grammar::type_name_kinds) {
                         is_declaration = is_declaration || (*kind == candidate && *kind != frontend::Token::Kind::identifier);
                     }
+                    is_declaration = is_declaration || *kind == frontend::Token::Kind::kw_var;
                     if (*kind == frontend::Token::Kind::identifier) {
                         if (is_declared_class_type(ast, parser.token_buffer(), parser.text(parser.peek()))) {
                             usize lookahead = 1;

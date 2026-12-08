@@ -13,25 +13,40 @@ namespace intermediate {
         Name name{};
         core::SourceSpan name_span{};
         std::optional<Expr::ID> initializer;
+        bool is_inferred = false;
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+        static constexpr auto grammar = grammar::type_name();
 
         template<typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             VariableDecl declaration = VariableDecl();
-            auto type = detail::parse_type_name(parser);
-            if (!type) return std::unexpected(type.error());
-            declaration.type = std::move(*type);
+            const bool is_const = parser.match(frontend::Token::Kind::kw_const);
+            if (parser.match(frontend::Token::Kind::kw_var)) {
+                declaration.is_inferred = true;
+                declaration.type.is_const = is_const;
+            } else {
+                auto type = detail::parse_type_name(parser);
+                if (!type) return std::unexpected(type.error());
+                declaration.type = std::move(*type);
+                declaration.type.is_const = declaration.type.is_const || is_const;
+            }
 
             auto name = parser.expect(frontend::Token::Kind::identifier);
             if (!name) return std::unexpected(name.error());
             declaration.name = name->text;
             declaration.name_span = parser.span(*name);
 
-            if (parser.match(frontend::Token::Kind::punc_equal)) {
+            if (declaration.is_inferred || parser.match(frontend::Token::Kind::punc_equal)) {
+                if (declaration.is_inferred && !parser.match(frontend::Token::Kind::punc_equal)) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "An inferred variable requires an initializer"));
+                }
                 auto initializer = detail::parse_expression(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
+            } else if (is_const) {
+                return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                   "A const variable requires an initializer"));
             }
 
             auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
