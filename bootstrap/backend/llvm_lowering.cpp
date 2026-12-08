@@ -490,6 +490,17 @@ namespace backend {
                         }
                         return result;
                     }
+                    auto builtin_operand_type = type_of(expression.operand);
+                    if (!builtin_operand_type) {
+                        return std::unexpected(builtin_operand_type.error());
+                    }
+                    if (expression.operation != Kind::punc_star &&
+                        expression.operation != Kind::punc_ampersand &&
+                        builtin_operand_type->pointer_depth == 0 &&
+                        !core::find_integer_type(builtin_operand_type->name) &&
+                        builtin_operand_type->name != "bool") {
+                        return std::unexpected(unsupported("No matching overload for this unary operator"));
+                    }
                     if (expression.operation == Kind::punc_star) {
                         auto location = emit_lvalue(id);
                         if (!location) return std::unexpected(location.error());
