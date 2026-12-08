@@ -77,6 +77,10 @@ namespace intermediate {
             if (same_type(source, target)) {
                 return true;
             }
+            if (source.pointer_depth == 1 && target.pointer_depth == 1 &&
+                source.name == target.name && !source.is_const && target.is_const) {
+                return true;
+            }
             if (source.array_extents.size() == 1 && target.array_extents.empty() &&
                 !target.array_parameter_pointer && target.pointer_depth == source.pointer_depth + 1 &&
                 target.name == source.name && target.is_const == source.is_const) {
@@ -92,7 +96,7 @@ namespace intermediate {
             }
             const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
             return source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
-                   target.name == "void" && source.is_const == target.is_const;
+                   target.name == "void" && (source.is_const == target.is_const || target.is_const);
         }
 
         inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
@@ -144,6 +148,19 @@ namespace intermediate {
                     const auto local = locals.find(std::string(tokens.string_interner().find(
                         ast.template get<NameExpr>(argument).name)));
                     compatible = local != locals.end() && implicitly_convertible(local->second, expected);
+                } else if (ast.template is<UnaryExpr>(argument)) {
+                    const UnaryExpr& unary = ast.template get<UnaryExpr>(argument);
+                    if (unary.operation == frontend::Token::Kind::punc_ampersand &&
+                        ast.template is<NameExpr>(unary.operand)) {
+                        const std::string source_name(tokens.string_interner().find(
+                            ast.template get<NameExpr>(unary.operand).name));
+                        const auto source = locals.find(source_name);
+                        if (source != locals.end()) {
+                            TypeSyntax source_type = source->second;
+                            ++source_type.pointer_depth;
+                            compatible = implicitly_convertible(source_type, expected);
+                        }
+                    }
                 } else if (ast.template is<CastExpr>(argument)) {
                     const CastExpr& cast = ast.template get<CastExpr>(argument);
                     std::optional<TypeSyntax> source_type;
@@ -930,7 +947,7 @@ namespace intermediate {
                         }
                         if (!target_type) {
                             add_semantic_error(diagnostics, function.name_span, "Unknown or inaccessible assignment target");
-                        } else if (target_type->is_const) {
+                        } else if (target_type->is_const && target_type->pointer_depth == 0) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
                                    ast.template is<NameExpr>(assignment.value)) {
@@ -1143,6 +1160,12 @@ namespace intermediate {
                     if (ast.template is<UnaryExpr>(statement_id)) {
                         const UnaryExpr& unary = ast.template get<UnaryExpr>(statement_id);
                         const auto operand_type = expression_type(unary.operand);
+                        if ((unary.operation == frontend::Token::Kind::punc_plusplus ||
+                             unary.operation == frontend::Token::Kind::punc_minusminus) &&
+                            operand_type && operand_type->is_const && operand_type->pointer_depth == 0) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "Cannot modify an object designated as const");
+                        }
                         if (operand_type && operand_type->pointer_depth == 0 &&
                             classes.contains(operand_type->name) && !expression_type(statement_id)) {
                             add_semantic_error(diagnostics, function.name_span,
@@ -1174,7 +1197,7 @@ namespace intermediate {
                         if (!target_type) {
                             add_semantic_error(diagnostics, target_span,
                                                "Unknown or inaccessible assignment target");
-                        } else if (target_type->is_const) {
+                        } else if (target_type->is_const && target_type->pointer_depth == 0) {
                             add_semantic_error(diagnostics, target_span,
                                                "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&

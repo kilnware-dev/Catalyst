@@ -266,7 +266,19 @@ namespace intermediate {
 
         inline core::Result<TypeSyntax> parse_type_name(Parser& parser) {
             TypeSyntax type;
-            type.is_const = parser.match(frontend::Token::Kind::kw_const);
+            bool is_const = false;
+            bool is_mutable = false;
+            while (parser.check(frontend::Token::Kind::kw_const) ||
+                   parser.check(frontend::Token::Kind::kw_mut)) {
+                const bool qualifier_is_const = parser.match(frontend::Token::Kind::kw_const);
+                if (!qualifier_is_const) parser.match(frontend::Token::Kind::kw_mut);
+                if (qualifier_is_const ? (is_const || is_mutable) : (is_mutable || is_const)) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                        parser.current_span(), "A type cannot have repeated or conflicting mutability qualifiers"));
+                }
+                is_const = qualifier_is_const;
+                is_mutable = !qualifier_is_const;
+            }
             auto kind = parser.peek_kind();
             bool is_type = false;
             if (kind) for (auto candidate : grammar::type_name_kinds) is_type = is_type || *kind == candidate;
@@ -276,6 +288,7 @@ namespace intermediate {
             if (!token) return std::unexpected(token.error());
             type.name = std::string(parser.text(*token));
             while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
+            type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
             return type;
         }
 
@@ -490,7 +503,8 @@ namespace intermediate {
             bool cast_expression = false;
             if (next_kind == frontend::Token::Kind::punc_lparen) {
                 usize type_offset = 1;
-                if (parser.peek_kind(type_offset) == frontend::Token::Kind::kw_const) {
+                while (parser.peek_kind(type_offset) == frontend::Token::Kind::kw_const ||
+                       parser.peek_kind(type_offset) == frontend::Token::Kind::kw_mut) {
                     ++type_offset;
                 }
                 const auto type_kind = parser.peek_kind(type_offset);
@@ -498,6 +512,7 @@ namespace intermediate {
                 if (type_kind) {
                     for (const frontend::Token::Kind candidate : grammar::type_name_kinds) {
                         if (*type_kind == candidate && *type_kind != frontend::Token::Kind::kw_const &&
+                            *type_kind != frontend::Token::Kind::kw_mut &&
                             *type_kind != frontend::Token::Kind::identifier) {
                             known_type = true;
                             break;

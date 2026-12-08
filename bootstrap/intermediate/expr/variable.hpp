@@ -28,6 +28,11 @@ namespace intermediate {
                 declaration.is_inferred = true;
                 declaration.type.is_const = is_const;
             } else {
+                if (is_const && (parser.check(frontend::Token::Kind::kw_const) ||
+                                 parser.check(frontend::Token::Kind::kw_mut))) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                        parser.current_span(), "A type cannot have both const and mut qualifiers"));
+                }
                 auto type = detail::parse_type_name(parser);
                 if (!type) return std::unexpected(type.error());
                 declaration.type = std::move(*type);
