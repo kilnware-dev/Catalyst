@@ -8,6 +8,7 @@
 #include <array>
 #include <expected>
 #include <charconv>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -183,6 +184,32 @@ namespace intermediate {
                     base = 2;
                 } else if (text.size() > 1 && text.front() == '0') {
                     base = 8;
+                }
+
+                const usize digit_start = hexadecimal || binary ? 2 : 0;
+                const auto digit_value = [](char character) -> unsigned {
+                    if (character >= '0' && character <= '9') {
+                        return static_cast<unsigned>(character - '0');
+                    }
+                    if (character >= 'a' && character <= 'f') {
+                        return static_cast<unsigned>(character - 'a') + 10;
+                    }
+                    if (character >= 'A' && character <= 'F') {
+                        return static_cast<unsigned>(character - 'A') + 10;
+                    }
+                    return std::numeric_limits<unsigned>::max();
+                };
+                for (usize index = digit_start; index < text.size(); ++index) {
+                    if (text[index] == '\'') {
+                        if (index == digit_start || index + 1 >= text.size() ||
+                            digit_value(text[index - 1]) >= base || digit_value(text[index + 1]) >= base) {
+                            return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral,
+                                                               parser.span(*token)));
+                        }
+                    } else if (digit_value(text[index]) >= base) {
+                        return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral,
+                                                           parser.span(*token)));
+                    }
                 }
 
                 std::string digits = std::string();
