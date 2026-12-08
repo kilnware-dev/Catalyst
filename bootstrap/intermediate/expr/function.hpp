@@ -121,12 +121,12 @@ namespace intermediate {
                 if (!parameter_type) {
                     return std::unexpected(parameter_type.error());
                 }
+                auto array_adjustment = detail::adjust_array_parameter(parser, ast, *parameter_type);
+                if (!array_adjustment) return std::unexpected(array_adjustment.error());
                 auto parameter_name = parser.expect(Kind::identifier);
                 if (!parameter_name) {
                     return std::unexpected(parameter_name.error());
                 }
-                auto array_adjustment = detail::adjust_array_parameter(parser, ast, *parameter_type);
-                if (!array_adjustment) return std::unexpected(array_adjustment.error());
                 mangled_name += "_" + parameter_type->name +
                     std::string(parameter_type->pointer_depth, 'p');
                 if (parameter_type->is_const) {
@@ -193,10 +193,10 @@ namespace intermediate {
                 }
                 auto parameter_type = detail::parse_type_name(parser);
                 if (!parameter_type) return std::unexpected(parameter_type.error());
-                auto parameter_name = parser.expect(frontend::Token::Kind::identifier);
-                if (!parameter_name) return std::unexpected(parameter_name.error());
                 auto array_adjustment = detail::adjust_array_parameter(parser, ast, *parameter_type);
                 if (!array_adjustment) return std::unexpected(array_adjustment.error());
+                auto parameter_name = parser.expect(frontend::Token::Kind::identifier);
+                if (!parameter_name) return std::unexpected(parameter_name.error());
                 function.parameters.push_back(FunctionParameter{
                     std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
                 if (!parser.match(frontend::Token::Kind::punc_comma)) break;

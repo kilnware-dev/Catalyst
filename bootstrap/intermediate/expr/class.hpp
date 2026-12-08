@@ -93,11 +93,6 @@ namespace intermediate {
                 if (!member_type) return std::unexpected(member_type.error());
                 member.type = std::move(*member_type);
 
-                auto member_name = parser.expect(frontend::Token::Kind::identifier);
-                if (!member_name) return std::unexpected(member_name.error());
-                member.name = member_name->text;
-                member.span = parser.span(*member_name);
-
                 while (parser.match(frontend::Token::Kind::punc_lbracket)) {
                     auto bound = detail::parse_assignment_expression(parser, ast);
                     if (!bound) return std::unexpected(bound.error());
@@ -112,6 +107,11 @@ namespace intermediate {
                     }
                     member.type.array_extents.push_back(static_cast<usize>(*count));
                 }
+
+                auto member_name = parser.expect(frontend::Token::Kind::identifier);
+                if (!member_name) return std::unexpected(member_name.error());
+                member.name = member_name->text;
+                member.span = parser.span(*member_name);
 
                 if (parser.match(frontend::Token::Kind::punc_equal)) {
                     auto initializer = detail::parse_expression(parser, ast);

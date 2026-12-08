@@ -34,11 +34,6 @@ namespace intermediate {
                 declaration.type.is_const = declaration.type.is_const || is_const;
             }
 
-            auto name = parser.expect(frontend::Token::Kind::identifier);
-            if (!name) return std::unexpected(name.error());
-            declaration.name = name->text;
-            declaration.name_span = parser.span(*name);
-
             if (!declaration.is_inferred) {
                 while (parser.match(frontend::Token::Kind::punc_lbracket)) {
                     auto bound = detail::parse_assignment_expression(parser, ast);
@@ -55,6 +50,11 @@ namespace intermediate {
                 }
             }
 
+            auto name = parser.expect(frontend::Token::Kind::identifier);
+            if (!name) return std::unexpected(name.error());
+            declaration.name = name->text;
+            declaration.name_span = parser.span(*name);
+
             if (declaration.is_inferred) {
                 if (!parser.match(frontend::Token::Kind::punc_equal)) {
                     return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
@@ -67,10 +67,6 @@ namespace intermediate {
                 core::Result<Expr::ID> initializer = parser.check(frontend::Token::Kind::punc_lbrace)
                     ? InitializerListExpr::parse(parser, ast)
                     : detail::parse_assignment_expression(parser, ast);
-                if (!initializer) return std::unexpected(initializer.error());
-                declaration.initializer = *initializer;
-            } else if (parser.check(frontend::Token::Kind::punc_lbrace)) {
-                auto initializer = InitializerListExpr::parse(parser, ast);
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
             }
