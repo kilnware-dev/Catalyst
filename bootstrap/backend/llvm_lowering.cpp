@@ -442,6 +442,54 @@ namespace backend {
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& expression = ast.get<intermediate::UnaryExpr>(id);
                     using Kind = frontend::Token::Kind;
+                    const intermediate::FunctionDecl* selected_operator = nullptr;
+                    bool ambiguous_operator = false;
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (!candidate.operator_kind || *candidate.operator_kind != expression.operation ||
+                            candidate.parameters.size() != 1) {
+                            continue;
+                        }
+                        const auto& parameter_type = candidate.parameters.front().type;
+                        bool matches = false;
+                        if (ast.is<intermediate::IntegerExpr>(expression.operand)) {
+                            const auto integer_type = core::find_integer_type(parameter_type.name);
+                            matches = parameter_type.pointer_depth == 0 && integer_type &&
+                                integer_type->can_represent(
+                                    ast.get<intermediate::IntegerExpr>(expression.operand).value);
+                        } else if (ast.is<intermediate::BooleanExpr>(expression.operand)) {
+                            matches = parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                        } else {
+                            auto operand_type = type_of(expression.operand);
+                            matches = operand_type && operand_type->name == parameter_type.name &&
+                                operand_type->pointer_depth == parameter_type.pointer_depth;
+                        }
+                        if (matches) {
+                            if (selected_operator) {
+                                ambiguous_operator = true;
+                            }
+                            selected_operator = &candidate;
+                        }
+                    }
+                    if (ambiguous_operator) {
+                        return std::unexpected(unsupported("Ambiguous unary operator overload"));
+                    }
+                    if (selected_operator) {
+                        const std::string name(selected_operator->link_name(interner));
+                        llvm::Function* target = module.getFunction(name);
+                        if (!target) {
+                            return std::unexpected(unsupported("Missing unary operator function: " + name));
+                        }
+                        auto argument = emit(expression.operand,
+                            target->getFunctionType()->getParamType(0));
+                        if (!argument) {
+                            return std::unexpected(argument.error());
+                        }
+                        llvm::Value* result = builder.CreateCall(target, {*argument}, "operator.call");
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Operator result type does not match its context"));
+                        }
+                        return result;
+                    }
                     if (expression.operation == Kind::punc_star) {
                         auto location = emit_lvalue(id);
                         if (!location) return std::unexpected(location.error());

@@ -49,6 +49,8 @@ namespace intermediate {
             const bool supported = kind == Kind::punc_plus || kind == Kind::punc_minus ||
                 kind == Kind::punc_star || kind == Kind::punc_slash || kind == Kind::punc_percent ||
                 kind == Kind::punc_ampersand || kind == Kind::punc_pipe || kind == Kind::punc_caret ||
+                kind == Kind::punc_exclamation || kind == Kind::punc_tilde ||
+                kind == Kind::punc_plusplus || kind == Kind::punc_minusminus ||
                 kind == Kind::punc_lchevron_lchevron || kind == Kind::punc_rchevron_rchevron ||
                 kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal ||
                 kind == Kind::punc_lchevron || kind == Kind::punc_rchevron ||

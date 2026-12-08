@@ -247,16 +247,16 @@ namespace intermediate {
                     }
                 }
                 if (function.operator_kind) {
-                    if (function.parameters.size() != 2) {
+                    if (function.parameters.size() != 1 && function.parameters.size() != 2) {
                         add_semantic_error(diagnostics, function.name_span,
-                                           "A binary operator overload requires exactly two parameters");
+                                           "An operator overload requires one or two parameters");
                     } else {
                         const auto is_primitive = [](const TypeSyntax& type) {
                             return type.pointer_depth == 0 && (type.name == "void" || type.name == "bool" ||
                                 type.name == "char" || core::find_integer_type(type.name).has_value());
                         };
-                        if (is_primitive(function.parameters[0].type) &&
-                            is_primitive(function.parameters[1].type)) {
+                        if (std::all_of(function.parameters.begin(), function.parameters.end(),
+                                [&](const FunctionParameter& parameter) { return is_primitive(parameter.type); })) {
                             add_semantic_error(diagnostics, function.name_span,
                                 "At least one operator operand must have a non-primitive type");
                         }
@@ -345,10 +345,42 @@ namespace intermediate {
                     }
                     if (ast.template is<UnaryExpr>(expression)) {
                         const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
+                        const FunctionDecl* selected_operator = nullptr;
+                        bool ambiguous_operator = false;
+                        for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
+                            if (!candidate.operator_kind || *candidate.operator_kind != unary.operation ||
+                                candidate.parameters.size() != 1) {
+                                continue;
+                            }
+                            const TypeSyntax& parameter_type = candidate.parameters.front().type;
+                            bool matches = false;
+                            if (ast.template is<IntegerExpr>(unary.operand)) {
+                                const auto integer_type = core::find_integer_type(parameter_type.name);
+                                matches = parameter_type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(ast.template get<IntegerExpr>(unary.operand).value);
+                            } else if (ast.template is<BooleanExpr>(unary.operand)) {
+                                matches = parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                            } else if (const auto operand_type = expression_type(unary.operand)) {
+                                matches = same_type(*operand_type, parameter_type);
+                            }
+                            if (matches) {
+                                if (selected_operator) {
+                                    ambiguous_operator = true;
+                                }
+                                selected_operator = &candidate;
+                            }
+                        }
+                        if (selected_operator && !ambiguous_operator) {
+                            return selected_operator->return_type;
+                        }
+                        auto operand_type = expression_type(unary.operand);
+                        if (ambiguous_operator || (operand_type && operand_type->pointer_depth == 0 &&
+                                                   classes.contains(operand_type->name))) {
+                            return std::nullopt;
+                        }
                         if (unary.operation == frontend::Token::Kind::punc_exclamation) {
                             return TypeSyntax{"bool"};
                         }
-                        auto operand_type = expression_type(unary.operand);
                         if (!operand_type) {
                             return std::nullopt;
                         }
@@ -773,6 +805,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The binary expression has no matching result for " + describe_type(declaration.type));
                             }
+                        } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer) &&
+                                   declaration.type.pointer_depth == 0 && classes.contains(declaration.type.name)) {
+                            const auto result_type = expression_type(*declaration.initializer);
+                            if (!result_type || !same_type(*result_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The unary expression has no matching result for " + describe_type(declaration.type));
+                            }
                         }
                         locals.emplace(name, declaration.type);
                         continue;
@@ -795,8 +834,17 @@ namespace intermediate {
                         }
                         continue;
                     }
-                    if (ast.template is<UnaryExpr>(statement_id) ||
-                        ast.template is<ConditionalExpr>(statement_id)) continue;
+                    if (ast.template is<UnaryExpr>(statement_id)) {
+                        const UnaryExpr& unary = ast.template get<UnaryExpr>(statement_id);
+                        const auto operand_type = expression_type(unary.operand);
+                        if (operand_type && operand_type->pointer_depth == 0 &&
+                            classes.contains(operand_type->name) && !expression_type(statement_id)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "No matching overload for this unary operator");
+                        }
+                        continue;
+                    }
+                    if (ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
                         std::optional<TypeSyntax> target_type;
@@ -895,6 +943,12 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Binary expression result does not match " + describe_type(function.return_type));
                             }
+                        } else if (const auto operand_type = expression_type(
+                                       ast.template get<UnaryExpr>(return_value).operand);
+                                   operand_type && operand_type->pointer_depth == 0 &&
+                                   classes.contains(operand_type->name)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "No matching overload for this unary operator");
                         } else if (function.return_type.pointer_depth != 0 ||
                                    (!core::find_integer_type(function.return_type.name) &&
                                     function.return_type.name != "bool")) {
@@ -902,8 +956,15 @@ namespace intermediate {
                                 "A numeric expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<UnaryExpr>(return_value)) {
-                        if (function.return_type.pointer_depth != 0 ||
-                            (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
+                        const auto result_type = expression_type(return_value);
+                        if (result_type) {
+                            if (!same_type(*result_type, function.return_type)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Unary expression result does not match " + describe_type(function.return_type));
+                            }
+                        } else if (function.return_type.pointer_depth != 0 ||
+                                   (!core::find_integer_type(function.return_type.name) &&
+                                    function.return_type.name != "bool")) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A unary expression cannot return " + describe_type(function.return_type));
                         }

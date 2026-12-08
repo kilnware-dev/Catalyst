@@ -21,7 +21,7 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 - **Types and conversions:** primitive integer, Boolean, character/pointer, `void`, and class types are only partially supported. `const` and `mut` qualification is incomplete. Built-in numeric/pointer conversions and user-defined conversions/overload resolution are incomplete.
 - **Control flow:** basic switch dispatch and fallthrough work for integer literal case labels in compound switch bodies. General constant-expression cases, enum cases, switch bodies in every grammatical form, and full object cleanup on control transfer are incomplete.
 - **Calls:** arguments are lowered in source order. Member calls and `@` mutability checks are not implemented.
-- **Operator overloads:** free binary overload declarations and calls in operator notation are implemented for the current supported subset. Member operator declarations, unary overloads, conversion ranking, and full candidate ranking are not implemented.
+- **Operator overloads:** free unary and binary overload declarations and calls in operator notation are implemented for the current supported subset. Resolution currently supports exact type matches and representable integer literals; member operator declarations, conversion ranking, and full candidate ranking are not implemented.
 
 ## Not implemented yet
 
@@ -29,7 +29,7 @@ Source of truth: [`Cinnabar/docs/spec`](../../Cinnabar/docs/spec). This status d
 - Namespaces, qualified names, globals, static data members, arrays, and full declarator forms.
 - References and temporary references, object identity, destruction responsibility transfer, physical relocation, abandonment, and lifetime/access enforcement.
 - `new` expressions, `raise`, `yield`, result-dispatch expressions, constructor failure propagation/handling, and scope-exit destruction.
-- Class/member operator declarations, unary overloads, full overload candidate ranking, conversion functions, and implicit user-defined conversion sequences.
+- Class/member operator declarations, full overload candidate ranking, conversion functions, and implicit user-defined conversion sequences.
 - Full default construction and class construction, member/base construction order, cleanup on failure, and destructor rules.
 - Floating-point expression semantics and complete integer conversion/result-type rules.
 
