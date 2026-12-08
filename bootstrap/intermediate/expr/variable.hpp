@@ -75,8 +75,13 @@ namespace intermediate {
                 if (!initializer) return std::unexpected(initializer.error());
                 declaration.initializer = *initializer;
             } else if (parser.check(frontend::Token::Kind::punc_lbrace)) {
+                const core::SourceSpan initializer_span = parser.current_span();
+                auto direct_initializer = InitializerListExpr::parse(parser, ast);
+                if (!direct_initializer) return std::unexpected(direct_initializer.error());
+                auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+                if (!semicolon) return std::unexpected(semicolon.error());
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    parser.current_span(), "A braced initializer must be written with '='"));
+                    initializer_span, "A braced initializer must be written with '='"));
             }
 
             auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
