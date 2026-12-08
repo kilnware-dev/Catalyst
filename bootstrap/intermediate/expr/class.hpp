@@ -17,6 +17,7 @@ namespace intermediate {
     struct DataMemberDecl {
         TypeSyntax type;
         frontend::Token::Symbol name{};
+        core::SourceSpan span{};
         MemberAccess access = MemberAccess::none;
         bool is_static = false;
         std::optional<Expr::ID> initializer;
@@ -24,6 +25,7 @@ namespace intermediate {
 
     struct ClassDecl {
         frontend::Token::Symbol name{};
+        core::SourceSpan name_span{};
         std::vector<DataMemberDecl> data_members;
         bool is_definition = false;
 
@@ -38,6 +40,7 @@ namespace intermediate {
             auto name = parser.expect(frontend::Token::Kind::identifier);
             if (!name) return std::unexpected(name.error());
             declaration.name = name->text;
+            declaration.name_span = parser.span(*name);
 
             if (parser.match(frontend::Token::Kind::punc_semicolon)) {
                 return ast.template emplace<ClassDecl>(std::move(declaration));
@@ -92,6 +95,7 @@ namespace intermediate {
                 auto member_name = parser.expect(frontend::Token::Kind::identifier);
                 if (!member_name) return std::unexpected(member_name.error());
                 member.name = member_name->text;
+                member.span = parser.span(*member_name);
 
                 if (parser.match(frontend::Token::Kind::punc_equal)) {
                     auto initializer = detail::parse_expression(parser, ast);

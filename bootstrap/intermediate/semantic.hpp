@@ -27,15 +27,6 @@ namespace intermediate {
 
     namespace detail {
 
-        inline core::SourceSpan symbol_span(frontend::Token::Symbol symbol, const frontend::TokenBuffer& tokens) {
-            for (const frontend::Token& token : tokens) {
-                if (token.text.index() == symbol.index()) {
-                    return {token.offset, token.length};
-                }
-            }
-            return {};
-        }
-
         inline void add_semantic_error(core::Diagnostics& diagnostics, core::SourceSpan span, std::string message) {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
@@ -73,13 +64,13 @@ namespace intermediate {
             const std::string name(tokens.string_interner().find(call.callee));
             const auto target = functions.find(name);
             if (target == functions.end()) {
-                add_semantic_error(diagnostics, symbol_span(call.callee, tokens), "Unknown function: " + name);
+                add_semantic_error(diagnostics, call.callee_span, "Unknown function: " + name);
                 return;
             }
             const FunctionDecl& function = *target->second;
             if (call.arguments.size() < function.parameters.size() ||
                 (!function.is_variadic && call.arguments.size() != function.parameters.size())) {
-                add_semantic_error(diagnostics, symbol_span(call.callee, tokens),
+                add_semantic_error(diagnostics, call.callee_span,
                                    "Function '" + name + "' expects " + std::to_string(function.parameters.size()) +
                                    (function.is_variadic ? " or more arguments, but got " : " arguments, but got ") +
                                    std::to_string(call.arguments.size()));
@@ -101,7 +92,13 @@ namespace intermediate {
                     compatible = local != locals.end() && same_type(local->second, expected);
                 }
                 if (!compatible) {
-                    add_semantic_error(diagnostics, symbol_span(call.callee, tokens),
+                    core::SourceSpan argument_span = call.callee_span;
+                    if (ast.template is<NameExpr>(argument)) {
+                        argument_span = ast.template get<NameExpr>(argument).span;
+                    } else if (ast.template is<MemberExpr>(argument)) {
+                        argument_span = ast.template get<MemberExpr>(argument).span;
+                    }
+                    add_semantic_error(diagnostics, argument_span,
                                        "Argument " + std::to_string(index + 1) + " to '" + name +
                                        "' does not match parameter type " + describe_type(expected));
                 }
@@ -122,7 +119,7 @@ namespace intermediate {
                     classes[name] = &declaration;
                 }
                 if (declaration.is_definition && !defined_classes.insert(name).second) {
-                    add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                    add_semantic_error(diagnostics, declaration.name_span,
                                        "Duplicate class definition: " + name);
                 }
             }
@@ -141,31 +138,31 @@ namespace intermediate {
                     const auto member_class = classes.find(type_name);
 
                     if (!builtin_type && member_class == classes.end()) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "Unknown data member type: " + describe_type(member.type));
                     } else if (type_name == "void" && member.type.pointer_depth == 0) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "A data member cannot have type void");
                     } else if (member_class != classes.end() && member.type.pointer_depth == 0 &&
                                !member_class->second->is_definition) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "A data member cannot have incomplete class type " + type_name);
                     }
 
                     if (member.type.name == class_name && member.type.pointer_depth == 0) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "A class cannot contain itself by value");
                     }
                     if (member.is_static) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "Static data members are not supported by this bootstrap compiler");
                     }
                     if (member.initializer.has_value()) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "Data member initializers are not supported by this bootstrap compiler");
                     }
                     if (!member_names.insert(member_name).second) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "Duplicate data member: " + member_name);
                     }
                 }
@@ -183,7 +180,7 @@ namespace intermediate {
                     const std::string dependency_name = member.type.name;
                     const unsigned char state = layout_states[dependency_name];
                     if (state == 1) {
-                        add_semantic_error(diagnostics, symbol_span(member.name, tokens),
+                        add_semantic_error(diagnostics, member.span,
                                            "Cyclic by-value class member layout involving " + dependency_name);
                     } else if (state == 0) {
                         visit_layout(*dependency->second);
@@ -218,33 +215,33 @@ namespace intermediate {
                         }
                     }
                     if (!compatible) {
-                        add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                        add_semantic_error(diagnostics, function.name_span,
                                            "Conflicting declarations for function: " + name);
                     }
                 }
 
                 if (function.is_definition && !defined_functions.insert(name).second) {
-                    add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                    add_semantic_error(diagnostics, function.name_span,
                                        "Duplicate function definition: " + name);
                 }
 
                 if (!supported_type(function.return_type, true, classes)) {
-                    add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                    add_semantic_error(diagnostics, function.name_span,
                                        "Unsupported return type: " + describe_type(function.return_type));
                 }
                 if (function.c_linkage && function.return_type.pointer_depth == 0 &&
                     classes.contains(function.return_type.name)) {
-                    add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                    add_semantic_error(diagnostics, function.name_span,
                                        "C linkage functions cannot return class values by value");
                 }
                 for (const FunctionParameter& parameter : function.parameters) {
                     if (!supported_type(parameter.type, false, classes)) {
-                        add_semantic_error(diagnostics, symbol_span(parameter.name, tokens),
+                        add_semantic_error(diagnostics, parameter.span,
                                            "Unsupported parameter type: " + describe_type(parameter.type));
                     }
                     if (function.c_linkage && parameter.type.pointer_depth == 0 &&
                         classes.contains(parameter.type.name)) {
-                        add_semantic_error(diagnostics, symbol_span(parameter.name, tokens),
+                        add_semantic_error(diagnostics, parameter.span,
                                            "C linkage functions cannot accept class values by value");
                     }
                 }
@@ -258,7 +255,7 @@ namespace intermediate {
                 for (const FunctionParameter& parameter : function.parameters) {
                     const std::string name(interner.find(parameter.name));
                     if (!locals.emplace(name, parameter.type).second) {
-                        add_semantic_error(diagnostics, symbol_span(parameter.name, tokens),
+                        add_semantic_error(diagnostics, parameter.span,
                                            "Duplicate parameter name: " + name);
                     }
                 }
@@ -298,7 +295,7 @@ namespace intermediate {
                 bool saw_return = false;
                 for (const Expr::ID statement_id : function.body) {
                     if (saw_return) {
-                        add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                        add_semantic_error(diagnostics, function.name_span,
                                            "A statement cannot follow return");
                         break;
                     }
@@ -307,11 +304,11 @@ namespace intermediate {
                         const VariableDecl& declaration = ast.template get<VariableDecl>(statement_id);
                         const std::string name(interner.find(declaration.name));
                         if (!supported_type(declaration.type, false, classes)) {
-                            add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                            add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
                         }
                         if (locals.contains(name)) {
-                            add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                            add_semantic_error(diagnostics, declaration.name_span,
                                                "Duplicate local variable: " + name);
                         }
                         if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer) &&
@@ -319,22 +316,22 @@ namespace intermediate {
                             const auto integer_type = core::find_integer_type(declaration.type.name);
                             const auto& literal = ast.template get<IntegerExpr>(*declaration.initializer);
                             if (integer_type && !integer_type->can_represent(literal.value)) {
-                                add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                                add_semantic_error(diagnostics, declaration.name_span,
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0) {
-                            add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                            add_semantic_error(diagnostics, declaration.name_span,
                                                "A string literal requires a pointer destination");
                         } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
                             const NameExpr& initializer = ast.template get<NameExpr>(*declaration.initializer);
                             const std::string initializer_name(interner.find(initializer.name));
                             const auto source = locals.find(initializer_name);
                             if (source == locals.end()) {
-                                add_semantic_error(diagnostics, symbol_span(initializer.name, tokens),
+                                add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + initializer_name);
                             } else if (!same_type(source->second, declaration.type)) {
-                                add_semantic_error(diagnostics, symbol_span(initializer.name, tokens),
+                                add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
                                                        describe_type(source->second));
                             }
@@ -345,7 +342,7 @@ namespace intermediate {
                                    declaration.type.pointer_depth == 0 &&
                                    !core::find_integer_type(declaration.type.name).has_value() &&
                                    declaration.type.name != "bool") {
-                            add_semantic_error(diagnostics, symbol_span(declaration.name, tokens),
+                            add_semantic_error(diagnostics, declaration.name_span,
                                                "A numeric expression cannot initialize " + describe_type(declaration.type));
                         }
                         locals.emplace(name, declaration.type);
@@ -360,11 +357,12 @@ namespace intermediate {
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
                         std::optional<TypeSyntax> target_type;
-                        core::SourceSpan target_span = symbol_span(function.name, tokens);
+                        core::SourceSpan target_span = function.name_span;
                         if (ast.template is<NameExpr>(assignment.target)) {
-                            const frontend::Token::Symbol symbol = ast.template get<NameExpr>(assignment.target).name;
+                            const NameExpr& target_name = ast.template get<NameExpr>(assignment.target);
+                            const frontend::Token::Symbol symbol = target_name.name;
                             const std::string name(interner.find(symbol));
-                            target_span = symbol_span(symbol, tokens);
+                            target_span = target_name.span;
                             const auto target = locals.find(name);
                             if (target != locals.end()) target_type = target->second;
                         } else {
@@ -383,7 +381,7 @@ namespace intermediate {
                         continue;
                     }
                     if (!ast.template is<ReturnStmt>(statement_id)) {
-                        add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                        add_semantic_error(diagnostics, function.name_span,
                                            "Unsupported statement in function: " + function_name);
                         continue;
                     }
@@ -391,7 +389,7 @@ namespace intermediate {
                     const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
                     if (!statement.value) {
                         if (function.return_type.name != "void") {
-                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                            add_semantic_error(diagnostics, function.name_span,
                                                "A non-void function must return a value");
                         }
                         saw_return = true;
@@ -403,7 +401,7 @@ namespace intermediate {
                         const auto& literal = ast.template get<IntegerExpr>(return_value);
                         if (function.return_type.pointer_depth != 0 || !integer_type ||
                             !integer_type->can_represent(literal.value)) {
-                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                            add_semantic_error(diagnostics, function.name_span,
                                                "Return value does not match " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<NameExpr>(return_value)) {
@@ -411,10 +409,10 @@ namespace intermediate {
                         const std::string name(interner.find(value.name));
                         const auto local = locals.find(name);
                         if (local == locals.end()) {
-                            add_semantic_error(diagnostics, symbol_span(value.name, tokens),
+                            add_semantic_error(diagnostics, value.span,
                                                "Unknown local variable: " + name);
                         } else if (!same_type(local->second, function.return_type)) {
-                            add_semantic_error(diagnostics, symbol_span(value.name, tokens),
+                            add_semantic_error(diagnostics, value.span,
                                                "Cannot return " + describe_type(local->second) + " from a function returning " +
                                                    describe_type(function.return_type));
                         }
@@ -425,7 +423,7 @@ namespace intermediate {
                                                ast.template get<MemberExpr>(return_value).span,
                                                "Unknown or inaccessible class member in return expression");
                         } else if (!same_type(*value_type, function.return_type)) {
-                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                            add_semantic_error(diagnostics, function.name_span,
                                                "Cannot return " + describe_type(*value_type) + " from a function returning " +
                                                    describe_type(function.return_type));
                         }
@@ -435,22 +433,22 @@ namespace intermediate {
                         const std::string callee(interner.find(call.callee));
                         const auto target = functions.find(callee);
                         if (target == functions.end()) {
-                            add_semantic_error(diagnostics, symbol_span(call.callee, tokens),
+                            add_semantic_error(diagnostics, call.callee_span,
                                                "Unknown function: " + callee);
                         } else if (!same_type(target->second->return_type, function.return_type)) {
-                            add_semantic_error(diagnostics, symbol_span(call.callee, tokens),
+                            add_semantic_error(diagnostics, call.callee_span,
                                                "Call result type does not match the function return type");
                         }
                     } else if (ast.template is<BinaryExpr>(return_value)) {
                         if (function.return_type.pointer_depth != 0 ||
                             (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
-                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                            add_semantic_error(diagnostics, function.name_span,
                                                "A numeric expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<UnaryExpr>(return_value)) {
                         if (function.return_type.pointer_depth != 0 ||
                             (!core::find_integer_type(function.return_type.name) && function.return_type.name != "bool")) {
-                            add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                            add_semantic_error(diagnostics, function.name_span,
                                                "A unary expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<AssignmentExpr>(return_value)) {
@@ -460,19 +458,19 @@ namespace intermediate {
                             const std::string name(interner.find(target_name.name));
                             const auto local = locals.find(name);
                             if (local == locals.end() || !same_type(local->second, function.return_type)) {
-                                add_semantic_error(diagnostics, symbol_span(target_name.name, tokens),
+                                add_semantic_error(diagnostics, target_name.span,
                                                    "Assignment result does not match the function return type");
                             }
                         }
                     } else {
-                        add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                        add_semantic_error(diagnostics, function.name_span,
                                            "Unsupported return expression");
                     }
                     saw_return = true;
                 }
 
                 if (!saw_return && function.return_type.name != "void") {
-                    add_semantic_error(diagnostics, symbol_span(function.name, tokens),
+                    add_semantic_error(diagnostics, function.name_span,
                                        "Every non-void function must return a value");
                 }
             }

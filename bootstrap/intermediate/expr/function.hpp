@@ -10,12 +10,14 @@ namespace intermediate {
     struct FunctionParameter {
         TypeSyntax type;
         frontend::Token::Symbol name{};
+        core::SourceSpan span{};
     };
 
     struct FunctionDecl {
         using Name = frontend::Token::Symbol;
 
         Name name{};
+        core::SourceSpan name_span{};
         TypeSyntax return_type{"void"};
         std::vector<FunctionParameter> parameters;
         std::vector<Expr::ID> body;
@@ -44,6 +46,7 @@ namespace intermediate {
             auto name = parser.expect(frontend::Token::Kind::identifier);
             if (!name) return std::unexpected(name.error());
             function.name = name->text;
+            function.name_span = parser.span(*name);
 
             auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
             if (!open_paren) return std::unexpected(open_paren.error());
@@ -56,7 +59,8 @@ namespace intermediate {
                 if (!parameter_type) return std::unexpected(parameter_type.error());
                 auto parameter_name = parser.expect(frontend::Token::Kind::identifier);
                 if (!parameter_name) return std::unexpected(parameter_name.error());
-                function.parameters.push_back(FunctionParameter{std::move(*parameter_type), parameter_name->text});
+                function.parameters.push_back(FunctionParameter{
+                    std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
                 if (!parser.match(frontend::Token::Kind::punc_comma)) break;
             }
             auto close_paren = parser.expect(frontend::Token::Kind::punc_rparen);

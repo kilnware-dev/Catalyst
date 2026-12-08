@@ -11,6 +11,7 @@ namespace intermediate {
 
         TypeSyntax type{};
         Name name{};
+        core::SourceSpan name_span{};
         std::optional<Expr::ID> initializer;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
@@ -25,6 +26,7 @@ namespace intermediate {
             auto name = parser.expect(frontend::Token::Kind::identifier);
             if (!name) return std::unexpected(name.error());
             declaration.name = name->text;
+            declaration.name_span = parser.span(*name);
 
             if (parser.match(frontend::Token::Kind::punc_equal)) {
                 auto initializer = detail::parse_expression(parser, ast);
