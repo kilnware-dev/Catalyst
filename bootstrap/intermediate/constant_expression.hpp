@@ -85,6 +85,15 @@ namespace intermediate {
             case Kind::punc_ampersand: return *left & *right;
             case Kind::punc_pipe: return *left | *right;
             case Kind::punc_caret: return *left ^ *right;
+            case Kind::punc_lchevron_lchevron: {
+                if (*left < 0 || *right < 0 || *right >= 64) return std::nullopt;
+                const unsigned shift = static_cast<unsigned>(*right);
+                if (*left > (maximum >> shift)) return std::nullopt;
+                return *left << shift;
+            }
+            case Kind::punc_rchevron_rchevron:
+                if (*left < 0 || *right < 0 || *right >= 64) return std::nullopt;
+                return *left >> static_cast<unsigned>(*right);
             case Kind::punc_equalequal: return *left == *right ? 1 : 0;
             case Kind::punc_exclamationequal: return *left != *right ? 1 : 0;
             case Kind::punc_lchevron: return *left < *right ? 1 : 0;
