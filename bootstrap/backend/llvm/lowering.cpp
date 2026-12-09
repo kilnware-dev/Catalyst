@@ -101,26 +101,30 @@ namespace backend {
         llvm::IRBuilder<> builder(context);
 
         std::unordered_map<std::string, llvm::StructType*> class_types;
-        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
-            const std::string name(interner.find(declaration.name));
+        for (const intermediate::ir::Class& declaration : program.classes) {
+            const std::string& name = declaration.name;
             if (!class_types.contains(name)) {
                 class_types.emplace(name, llvm::StructType::create(context, name));
             }
         }
-        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
-            if (!declaration.is_definition) continue;
+        for (const intermediate::ir::Class& declaration : program.classes) {
+            if (!declaration.is_complete) continue;
 
-            const std::string name(interner.find(declaration.name));
+            const std::string& name = declaration.name;
             llvm::StructType* class_type = class_types.at(name);
             if (!class_type->isOpaque()) {
                 return std::unexpected(unsupported("Duplicate class definition: " + name));
             }
 
             std::vector<llvm::Type*> fields;
-            fields.reserve(declaration.data_members.size());
-            for (const intermediate::DataMemberDecl& member : declaration.data_members) {
+            fields.reserve(declaration.fields.size());
+            for (const intermediate::ir::ClassField& member : declaration.fields) {
                 if (member.is_static) continue;
-                llvm::Type* field_type = lower_type(member.type, context, class_types);
+                const auto syntax = program.syntax_type(member.type);
+                if (!syntax) {
+                    return std::unexpected(unsupported("Class layout contains an invalid TypeId"));
+                }
+                llvm::Type* field_type = lower_type(*syntax, context, class_types);
                 if (!field_type || field_type->isVoidTy()) {
                     return std::unexpected(unsupported("Unsupported data member type in class " + name));
                 }
@@ -159,9 +163,13 @@ namespace backend {
             }
             return validate_array_addressability(array_type, 0, "Fixed array");
         };
-        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
-            for (const intermediate::DataMemberDecl& member : declaration.data_members) {
-                auto valid = validate_array_type(member.type);
+        for (const intermediate::ir::Class& declaration : program.classes) {
+            for (const intermediate::ir::ClassField& member : declaration.fields) {
+                const auto syntax = program.syntax_type(member.type);
+                if (!syntax) {
+                    return std::unexpected(unsupported("Class field has an invalid TypeId"));
+                }
+                auto valid = validate_array_type(*syntax);
                 if (!valid) return std::unexpected(valid.error());
             }
         }
@@ -266,7 +274,7 @@ namespace backend {
         function_targets.reserve(program.functions.size());
         for (const intermediate::ir::Function& declaration : program.functions) {
             const std::string& name = declaration.link_name;
-            const intermediate::TypeSyntax* return_syntax = program.find_type(declaration.return_type);
+            const auto return_syntax = program.syntax_type(declaration.return_type);
             if (!return_syntax) {
                 return std::unexpected(unsupported("Function signature has an invalid return TypeId"));
             }
@@ -278,7 +286,7 @@ namespace backend {
             std::vector<llvm::Type*> parameter_types;
             for (usize index = 0; index < declaration.parameters.size(); ++index) {
                 const intermediate::ir::Parameter& parameter = declaration.parameters[index];
-                const intermediate::TypeSyntax* parameter_syntax = program.find_type(parameter.type);
+                const auto parameter_syntax = program.syntax_type(parameter.type);
                 if (!parameter_syntax) {
                     return std::unexpected(unsupported("Function signature has an invalid parameter TypeId"));
                 }

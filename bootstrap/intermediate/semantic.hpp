@@ -109,20 +109,6 @@ namespace intermediate {
                    left.intrinsic_type == right.intrinsic_type && same_type_arguments;
         }
 
-        inline bool same_ir_type(const TypeSyntax& left, const TypeSyntax& right) {
-            const bool same_type_arguments = left.type_arguments.size() == right.type_arguments.size() &&
-                std::equal(left.type_arguments.begin(), left.type_arguments.end(), right.type_arguments.begin(),
-                    [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
-                        return same_ir_type(left_argument, right_argument);
-                    });
-            return left.name == right.name && left.pointer_depth == right.pointer_depth &&
-                   left.is_const == right.is_const &&
-                   left.is_mutable_qualified == right.is_mutable_qualified &&
-                   left.array_extents == right.array_extents && left.is_slice == right.is_slice &&
-                   left.is_binding_const == right.is_binding_const &&
-                   left.intrinsic_type == right.intrinsic_type && same_type_arguments;
-        }
-
         inline bool is_const_object(const TypeSyntax& type) {
             return type.is_binding_const ||
                    (type.is_const && type.pointer_depth == 0 && !type.is_slice);
@@ -3331,17 +3317,70 @@ namespace intermediate {
         AnalysisResult result;
         result.diagnostics = detail::analyze_semantics(ast, tokens);
 
-        const auto intern_type = [&](const TypeSyntax& syntax) {
-            const auto existing = std::find_if(result.program.types.begin(), result.program.types.end(),
-                [&](const ir::Type& type) { return detail::same_ir_type(type.syntax, syntax); });
-            if (existing != result.program.types.end()) return existing->id;
+        const auto& interner = tokens.string_interner();
+        std::unordered_map<std::string, ir::ClassId> class_ids;
+        const auto& class_declarations = ast.template pool<ClassDecl>();
+        for (usize index = 0; index < class_declarations.size(); ++index) {
+            const ClassDecl& declaration = class_declarations[index];
+            const std::string name(interner.find(declaration.name));
+            auto found = class_ids.find(name);
+            if (found == class_ids.end()) {
+                const ir::ClassId id{static_cast<u32>(result.program.classes.size() + 1)};
+                result.program.classes.push_back(ir::Class{
+                    id,
+                    name,
+                    Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
+                    declaration.is_definition,
+                    {}});
+                class_ids.emplace(name, id);
+            } else if (declaration.is_definition) {
+                ir::Class& class_type = result.program.classes[found->second.index()];
+                if (!class_type.is_complete) {
+                    class_type.syntax_declaration = Expr::ID{
+                        AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+                    class_type.is_complete = true;
+                }
+            }
+        }
 
-            const ir::TypeId id{static_cast<u32>(result.program.types.size() + 1)};
-            result.program.types.push_back(ir::Type{id, syntax});
-            return id;
+        std::function<ir::TypeId(const TypeSyntax&)> intern_type;
+        intern_type = [&](const TypeSyntax& syntax) {
+            ir::Type type;
+            if (syntax.intrinsic_type) {
+                type.kind = ir::TypeKind::intrinsic;
+                type.intrinsic_type = syntax.intrinsic_type;
+                type.type_arguments.reserve(syntax.type_arguments.size());
+                for (const TypeSyntax& argument : syntax.type_arguments) {
+                    type.type_arguments.push_back(intern_type(argument));
+                }
+            } else if (const auto class_type = class_ids.find(syntax.name); class_type != class_ids.end()) {
+                type.kind = ir::TypeKind::class_type;
+                type.class_type = class_type->second;
+            } else {
+                type.kind = syntax.name == "void" || syntax.name == "bool" || syntax.name == "char" ||
+                    syntax.name == "wchar" || syntax.name == "wwchar" || syntax.name == "f32" ||
+                    syntax.name == "f64" || core::find_integer_type(syntax.name).has_value()
+                    ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
+                type.name = syntax.name;
+            }
+            type.pointer_depth = syntax.pointer_depth;
+            type.is_const = syntax.is_const;
+            type.is_mutable_qualified = syntax.is_mutable_qualified;
+            type.array_extents = syntax.array_extents;
+            type.is_slice = syntax.is_slice;
+            return result.program.intern_type(std::move(type));
         };
 
-        const auto& interner = tokens.string_interner();
+        for (ir::Class& class_type : result.program.classes) {
+            if (!class_type.is_complete) continue;
+            const ClassDecl& declaration = ast.template get<ClassDecl>(class_type.syntax_declaration);
+            class_type.fields.reserve(declaration.data_members.size());
+            for (const DataMemberDecl& member : declaration.data_members) {
+                class_type.fields.push_back(ir::ClassField{
+                    std::string(interner.find(member.name)), intern_type(member.type), member.is_static});
+            }
+        }
+
         const auto& functions = ast.template pool<FunctionDecl>();
         result.program.functions.reserve(functions.size());
         for (usize index = 0; index < functions.size(); ++index) {
