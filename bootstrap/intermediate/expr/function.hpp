@@ -58,6 +58,8 @@ namespace intermediate {
         frontend::Token::Symbol member{};
         std::optional<Expr::ID> value;
         std::optional<std::string> selected_constructor;
+        std::vector<Expr::ID> constructor_arguments;
+        std::vector<bool> mutable_arguments;
     };
 
     struct FunctionDecl {

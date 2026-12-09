@@ -1506,7 +1506,13 @@ namespace intermediate {
                 auto select_constructor = [&](VariableDecl& declaration,
                                               const std::vector<Expr::ID>& arguments,
                                               bool implicit_only,
-                                              bool for_array_elements = false) {
+                                              bool for_array_elements = false,
+                                              const std::vector<bool>* mutable_arguments = nullptr) {
+                    if (mutable_arguments && mutable_arguments->size() != arguments.size()) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "Constructor initializer has inconsistent mutable-argument metadata");
+                        return;
+                    }
                     const auto class_entry = classes.find(declaration.type.name);
                     if (class_entry == classes.end() || !class_entry->second->is_definition) return;
                     const auto conversion_ranks = [&](Expr::ID argument,
@@ -1601,6 +1607,24 @@ namespace intermediate {
                         ranks.reserve(arguments.size());
                         for (usize index = 0; index < arguments.size(); ++index) {
                             const TypeSyntax& target = candidate.parameters[index + first].type;
+                            if (mutable_arguments) {
+                                const bool requires_mutable = requires_mutable_access(target);
+                                if (index >= mutable_arguments->size() ||
+                                    (*mutable_arguments)[index] != requires_mutable) {
+                                    viable = false;
+                                    break;
+                                }
+                                if (requires_mutable) {
+                                    const auto source = expression_type(arguments[index]);
+                                    if (!source || !same_type(*source, target) || is_const_object(*source) ||
+                                        !is_mutable_designator(arguments[index])) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(std::vector<int>{0});
+                                    continue;
+                                }
+                            }
                             auto argument_ranks = conversion_ranks(arguments[index], target);
                             if (!argument_ranks) {
                                 viable = false;
@@ -1866,8 +1890,28 @@ namespace intermediate {
                                 continue;
                             }
                             if (class_element) {
-                                add_semantic_error(diagnostics, initializer->span,
-                                    "Class-valued member initializers are not supported yet");
+                                if (!ast.template is<CallExpr>(initializer->value)) {
+                                    add_semantic_error(diagnostics, initializer->span,
+                                        "A class-valued member initializer must directly call its constructor");
+                                    function.member_initialization_plan.push_back(std::move(plan));
+                                    continue;
+                                }
+                                const CallExpr& construction = ast.template get<CallExpr>(initializer->value);
+                                if (interner.find(construction.callee) != element_type.name) {
+                                    add_semantic_error(diagnostics, initializer->span,
+                                        "Member construction must name the declared member type");
+                                    function.member_initialization_plan.push_back(std::move(plan));
+                                    continue;
+                                }
+                                VariableDecl construction_target;
+                                construction_target.type = element_type;
+                                construction_target.name_span = initializer->span;
+                                select_constructor(construction_target, construction.arguments, false, false,
+                                                   &construction.mutable_arguments);
+                                plan.value = initializer->value;
+                                plan.selected_constructor = construction_target.selected_constructor;
+                                plan.constructor_arguments = construction.arguments;
+                                plan.mutable_arguments = construction.mutable_arguments;
                                 function.member_initialization_plan.push_back(std::move(plan));
                                 continue;
                             }

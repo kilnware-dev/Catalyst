@@ -1514,10 +1514,14 @@ namespace backend {
 
                 std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
                                                    std::optional<intermediate::Expr::ID>,
-                                                   const std::optional<std::string>&)> initialize_subobject;
+                                                   const std::optional<std::string>&,
+                                                   const std::vector<intermediate::Expr::ID>&,
+                                                   const std::vector<bool>&)> initialize_subobject;
                 initialize_subobject = [&](const intermediate::TypeSyntax& type, llvm::Value* address,
                                            std::optional<intermediate::Expr::ID> initializer,
-                                           const std::optional<std::string>& selected_constructor)
+                                           const std::optional<std::string>& selected_constructor,
+                                           const std::vector<intermediate::Expr::ID>& constructor_arguments,
+                                           const std::vector<bool>& mutable_arguments)
                     -> core::Result<void> {
                     if (!type.array_extents.empty()) {
                         if (initializer) {
@@ -1537,26 +1541,59 @@ namespace backend {
                             llvm::Value* element_address = builder.CreateInBoundsGEP(
                                 array_type, address, indices, "array.member.initialize");
                             auto initialized = initialize_subobject(
-                                element_type, element_address, std::nullopt, selected_constructor);
+                                element_type, element_address, std::nullopt, selected_constructor, {}, {});
                             if (!initialized) return std::unexpected(initialized.error());
                         }
                         return {};
                     }
 
                     if (type.pointer_depth == 0 && class_types.contains(type.name)) {
-                        if (initializer) {
-                            return std::unexpected(unsupported(
-                                "Class-valued member initializers are not supported yet"));
-                        }
                         if (!selected_constructor) {
                             return std::unexpected(unsupported(
-                                "Semantic analysis did not select a member default constructor"));
+                                "Semantic analysis did not select a member constructor"));
                         }
                         llvm::Function* target = module.getFunction(*selected_constructor);
-                        if (!target || target->arg_size() != 1) {
-                            return std::unexpected(unsupported("Invalid member default constructor"));
+                        if (!target || target->arg_size() != constructor_arguments.size() + 1 ||
+                            mutable_arguments.size() != constructor_arguments.size()) {
+                            return std::unexpected(unsupported("Invalid member constructor plan"));
                         }
-                        builder.CreateCall(target, {address});
+                        const intermediate::FunctionDecl* constructor = nullptr;
+                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                            if (candidate.link_name(interner) == *selected_constructor) {
+                                constructor = &candidate;
+                                break;
+                            }
+                        }
+                        if (!constructor || constructor->parameters.size() != constructor_arguments.size() + 1) {
+                            return std::unexpected(unsupported("Member constructor parameter metadata is missing"));
+                        }
+                        std::vector<llvm::Value*> arguments;
+                        arguments.reserve(constructor_arguments.size() + 1);
+                        arguments.push_back(address);
+                        for (usize index = 0; index < constructor_arguments.size(); ++index) {
+                            const usize parameter_index = index + 1;
+                            const intermediate::TypeSyntax& target_syntax =
+                                constructor->parameters[parameter_index].type;
+                            if (target_syntax.is_mutable_qualified && !target_syntax.is_slice) {
+                                if (!mutable_arguments[index]) {
+                                    return std::unexpected(unsupported(
+                                        "Semantic analysis did not mark a mutable constructor argument"));
+                                }
+                                auto location = emit_lvalue(constructor_arguments[index]);
+                                if (!location) return std::unexpected(location.error());
+                                arguments.push_back(location->first);
+                            } else {
+                                if (mutable_arguments[index]) {
+                                    return std::unexpected(unsupported(
+                                        "Semantic analysis marked a read-only constructor argument mutable"));
+                                }
+                                auto value = emit_integer_conversion(constructor_arguments[index], target_syntax,
+                                    target->getFunctionType()->getParamType(static_cast<unsigned>(parameter_index)));
+                                if (!value) return std::unexpected(value.error());
+                                arguments.push_back(*value);
+                            }
+                        }
+                        builder.CreateCall(target, arguments);
                         return {};
                     }
                     if (selected_constructor) {
@@ -1600,7 +1637,8 @@ namespace backend {
                     }
                     auto initialized = initialize_subobject(
                         member.type, field_address, initialization->value,
-                        initialization->selected_constructor);
+                        initialization->selected_constructor, initialization->constructor_arguments,
+                        initialization->mutable_arguments);
                     if (!initialized) return std::unexpected(initialized.error());
                 }
             }
