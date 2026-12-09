@@ -302,15 +302,13 @@ namespace intermediate {
                     return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
                         parser.current_span(), "Wrong number of type arguments for intrinsic type " + type.name));
                 }
-                if (!intrinsic->permits_qualifiers && (is_const || is_mutable)) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                        parser.current_span(), "This intrinsic type cannot be qualified"));
-                }
             }
             while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
-            if (intrinsic && type.intrinsic_type && !intrinsic->permits_pointers && type.pointer_depth != 0) {
+            if (intrinsic && type.intrinsic_type && !valid_intrinsic_type_application(
+                    *intrinsic, type.type_arguments.size(), is_const, is_mutable,
+                    type.pointer_depth, false, false)) {
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    parser.current_span(), "This intrinsic type cannot be used as a pointer"));
+                    parser.current_span(), "Invalid qualifiers or declarator for intrinsic type " + type.name));
             }
             type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
             type.is_mutable_qualified = is_mutable;

@@ -13,7 +13,10 @@ namespace backend {
         if (type.intrinsic_type) {
             const intermediate::IntrinsicTypeDescriptor* intrinsic =
                 intermediate::find_intrinsic_type(*type.intrinsic_type);
-            if (!intrinsic || type.type_arguments.size() != intrinsic->argument_count) return nullptr;
+            if (!intrinsic || !intermediate::valid_intrinsic_type_application(
+                    *intrinsic, type.type_arguments.size(),
+                    type.is_const && type.pointer_depth == 0, type.is_mutable_qualified,
+                    type.pointer_depth, !type.array_extents.empty(), type.is_slice)) return nullptr;
             if (intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
                 type.type_arguments.empty()) return nullptr;
             const auto usize_type = core::find_integer_type("usize");

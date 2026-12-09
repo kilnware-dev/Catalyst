@@ -58,20 +58,22 @@ namespace intermediate {
 
         inline bool supported_type(const TypeSyntax& type, bool allow_void,
                                    const std::unordered_map<std::string, const ClassDecl*>& classes) {
-            if (!type.array_extents.empty()) {
-                TypeSyntax element_type = type;
-                element_type.array_extents.clear();
-                return supported_type(element_type, false, classes);
-            }
             if (type.intrinsic_type) {
                 const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
-                if (!intrinsic || type.type_arguments.size() != intrinsic->argument_count ||
-                    type.pointer_depth != 0 || type.is_slice || !type.array_extents.empty()) return false;
+                if (!intrinsic || !valid_intrinsic_type_application(
+                        *intrinsic, type.type_arguments.size(),
+                        type.is_const && type.pointer_depth == 0, type.is_mutable_qualified,
+                        type.pointer_depth, !type.array_extents.empty(), type.is_slice)) return false;
                 for (const TypeSyntax& argument : type.type_arguments) {
                     if ((!intrinsic->permits_intrinsic_arguments && argument.intrinsic_type) ||
                         !supported_type(argument, false, classes)) return false;
                 }
                 return true;
+            }
+            if (!type.array_extents.empty()) {
+                TypeSyntax element_type = type;
+                element_type.array_extents.clear();
+                return supported_type(element_type, false, classes);
             }
             if (type.is_slice) {
                 TypeSyntax element_type = type;
