@@ -411,6 +411,20 @@ namespace intermediate {
                 std::unordered_map<std::string, TypeSyntax> locals;
                 std::unordered_set<std::string> abandoned_locals;
                 std::unordered_set<std::string> diagnosed_abandoned_uses;
+                std::unordered_set<std::string> relocatable_locals;
+                std::unordered_set<std::string> relocated_locals;
+                std::unordered_set<std::string> diagnosed_relocated_uses;
+                const auto report_relocated_use = [&](const std::string& name, core::SourceSpan span) {
+                    if (diagnosed_relocated_uses.insert(name).second) {
+                        add_semantic_error(diagnostics, span, "Use of relocated object '" + name + "'");
+                    }
+                };
+                const auto is_relocated_member_designator = [&](Expr::ID expression) {
+                    if (!ast.template is<MemberExpr>(expression)) return false;
+                    const Expr::ID object = ast.template get<MemberExpr>(expression).object;
+                    return ast.template is<NameExpr>(object) && relocated_locals.contains(
+                        std::string(interner.find(ast.template get<NameExpr>(object).name)));
+                };
                 struct ArrayElementOrigin {
                     std::string array_name;
                     usize index;
@@ -529,6 +543,10 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
                                     "Use of abandoned object '" + name + "'");
                             }
+                            return std::nullopt;
+                        }
+                        if (relocated_locals.contains(name)) {
+                            report_relocated_use(name, ast.template get<NameExpr>(expression).span);
                             return std::nullopt;
                         }
                         const auto found = locals.find(name);
@@ -1987,6 +2005,19 @@ namespace intermediate {
                             if (!locals.contains(*iterator)) iterator = abandoned_locals.erase(iterator);
                             else ++iterator;
                         }
+                        for (auto iterator = relocatable_locals.begin(); iterator != relocatable_locals.end();) {
+                            if (!locals.contains(*iterator)) iterator = relocatable_locals.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = relocated_locals.begin(); iterator != relocated_locals.end();) {
+                            if (!locals.contains(*iterator)) iterator = relocated_locals.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = diagnosed_relocated_uses.begin();
+                             iterator != diagnosed_relocated_uses.end();) {
+                            if (!locals.contains(*iterator)) iterator = diagnosed_relocated_uses.erase(iterator);
+                            else ++iterator;
+                        }
                         for (auto iterator = element_pointer_origins.begin();
                              iterator != element_pointer_origins.end();) {
                             if (!locals.contains(iterator->first) ||
@@ -2138,6 +2169,30 @@ namespace intermediate {
                         if (ast.template is<UnaryExpr>(value) &&
                             ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar) {
                             const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
+                            if (ast.template is<NameExpr>(relocation.operand)) {
+                                const NameExpr& name_expression = ast.template get<NameExpr>(relocation.operand);
+                                const std::string name(interner.find(name_expression.name));
+                                const auto local = locals.find(name);
+                                if (control_flow_depth != 0) {
+                                    add_semantic_error(diagnostics, name_expression.span,
+                                        "Relocation of a local object inside conditional or repeated control flow is not supported yet");
+                                    return;
+                                }
+                                if (local == locals.end() || !relocatable_locals.contains(name) ||
+                                    local->second.pointer_depth != 0 || !local->second.array_extents.empty() ||
+                                    !classes.contains(local->second.name)) {
+                                    add_semantic_error(diagnostics, name_expression.span,
+                                        "Discard relocation requires a live local class object");
+                                    return;
+                                }
+                                if (abandoned_locals.contains(name) || relocated_locals.contains(name)) {
+                                    add_semantic_error(diagnostics, name_expression.span,
+                                        "Object '" + name + "' no longer has live cleanup responsibility");
+                                    return;
+                                }
+                                relocated_locals.insert(name);
+                                return;
+                            }
                             const bool is_pointer_dereference = ast.template is<UnaryExpr>(relocation.operand) &&
                                 ast.template get<UnaryExpr>(relocation.operand).operation ==
                                     frontend::Token::Kind::punc_star &&
@@ -2193,6 +2248,8 @@ namespace intermediate {
                                     add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
                                         "Use of abandoned object '" + name + "'");
                                 }
+                            } else if (relocated_locals.contains(name)) {
+                                report_relocated_use(name, ast.template get<NameExpr>(value).span);
                             } else if (!locals.contains(name)) {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
                                                    "Unknown local variable: " + name);
@@ -2335,6 +2392,8 @@ namespace intermediate {
                             if (abandoned_locals.contains(source_name)) {
                                 add_semantic_error(diagnostics, initializer.span,
                                     "Use of abandoned object '" + source_name + "'");
+                            } else if (relocated_locals.contains(source_name)) {
+                                report_relocated_use(source_name, initializer.span);
                             } else if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + source_name);
@@ -2405,6 +2464,10 @@ namespace intermediate {
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
+                        if (declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty() &&
+                            classes.contains(declaration.type.name)) {
+                            relocatable_locals.insert(name);
+                        }
                         register_array_element_pointer(declaration);
                         return;
                     }
@@ -2437,6 +2500,10 @@ namespace intermediate {
                                     "Use of abandoned object '" + target_name + "'");
                                 return;
                             }
+                            if (relocated_locals.contains(target_name)) {
+                                report_relocated_use(target_name, target.span);
+                                return;
+                            }
                             if (const auto origin = element_pointer_origins.find(target_name);
                                 origin != element_pointer_origins.end()) {
                                 escaped_array_names.insert(origin->second.array_name);
@@ -2448,7 +2515,10 @@ namespace intermediate {
                             target_type = expression_type(assignment.target);
                         }
                         if (!target_type) {
-                            add_semantic_error(diagnostics, function.name_span, "Unknown or inaccessible assignment target");
+                            if (!is_relocated_member_designator(assignment.target)) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Unknown or inaccessible assignment target");
+                            }
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
@@ -2620,6 +2690,8 @@ namespace intermediate {
                             if (abandoned_locals.contains(initializer_name)) {
                                 add_semantic_error(diagnostics, initializer.span,
                                     "Use of abandoned object '" + initializer_name + "'");
+                            } else if (relocated_locals.contains(initializer_name)) {
+                                report_relocated_use(initializer_name, initializer.span);
                             } else if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + initializer_name);
@@ -2712,6 +2784,10 @@ namespace intermediate {
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
+                        if (declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty() &&
+                            classes.contains(declaration.type.name)) {
+                            relocatable_locals.insert(name);
+                        }
                         register_array_element_pointer(declaration);
                         continue;
                     }
@@ -2779,6 +2855,10 @@ namespace intermediate {
                                     "Use of abandoned object '" + name + "'");
                                 continue;
                             }
+                            if (relocated_locals.contains(name)) {
+                                report_relocated_use(name, target_span);
+                                continue;
+                            }
                             if (const auto origin = element_pointer_origins.find(name);
                                 origin != element_pointer_origins.end()) {
                                 escaped_array_names.insert(origin->second.array_name);
@@ -2793,8 +2873,10 @@ namespace intermediate {
                             }
                         }
                         if (!target_type) {
-                            add_semantic_error(diagnostics, target_span,
-                                               "Unknown or inaccessible assignment target");
+                            if (!is_relocated_member_designator(assignment.target)) {
+                                add_semantic_error(diagnostics, target_span,
+                                    "Unknown or inaccessible assignment target");
+                            }
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, target_span,
                                                "Cannot assign to a const value");
@@ -2863,6 +2945,8 @@ namespace intermediate {
                         if (abandoned_locals.contains(name)) {
                             add_semantic_error(diagnostics, value.span,
                                 "Use of abandoned object '" + name + "'");
+                        } else if (relocated_locals.contains(name)) {
+                            report_relocated_use(name, value.span);
                         } else if (local == locals.end()) {
                             add_semantic_error(diagnostics, value.span,
                                                "Unknown local variable: " + name);
