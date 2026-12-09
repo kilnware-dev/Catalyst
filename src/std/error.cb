@@ -2,5 +2,7 @@ namespace std {
 	export class err_alloc {
       public:
 		usize amount;
+
+		fn err_alloc(mut this, usize amount) : this.amount = amount {}
 	}
 }

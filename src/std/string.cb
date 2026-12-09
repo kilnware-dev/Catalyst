@@ -5,12 +5,6 @@ namespace std::detail {
     extern "C" fn free(mut void* storage);
     extern "C" fn memmove(mut void* destination, const void* source, usize bytes) -> void*;
 
-    fn make_alloc_error(usize amount) -> err_alloc {
-        err_alloc error;
-        discard error.amount = amount;
-        return $error;
-    }
-
     // inline_slots includes the terminator and must be positive.
     template<typename char_t, usize inline_slots = 16>
     class basic_string {
@@ -87,7 +81,7 @@ namespace std::detail {
             const usize max_size = max_bytes / char_bytes - 1;
             if (count > max_size - offset) {
                 // Saturate the requested byte count when it cannot fit in usize.
-                return make_alloc_error(max_bytes);
+                return err_alloc(max_bytes);
             }
             const usize new_length = offset + count;
             mut char_t* no_heap;
@@ -109,7 +103,7 @@ namespace std::detail {
                     const usize bytes = (new_capacity + 1) * char_bytes;
                     discard destination = (mut char_t*) malloc(bytes);
                     if (destination == no_heap) {
-                        return make_alloc_error(bytes);
+                        return err_alloc(bytes);
                     }
                     if (offset != 0) {
                         discard memmove(@destination, this.data(), offset * char_bytes);
