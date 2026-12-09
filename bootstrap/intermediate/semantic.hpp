@@ -68,6 +68,21 @@ namespace intermediate {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
 
+        template <typename AST, typename TypeResolver>
+        inline void validate_statement_expression_result(const AST& ast, Expr::ID expression, TypeResolver&& resolve_type,
+                                                         core::Diagnostics& diagnostics) {
+            if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
+                return;
+            }
+            const auto type = resolve_type(expression);
+            if ((type && !type->is_void()) ||
+                (!type && !ast.template is<CallExpr>(expression) && !ast.template is<MemberCallExpr>(expression) &&
+                 !ast.template is<OperatorCallExpr>(expression))) {
+                add_semantic_error(diagnostics, expression.span,
+                                   "A statement expression must have type void; use 'discard' to consume its value");
+            }
+        }
+
         inline std::string describe_type(const TypeSyntax& type) {
             std::string result = type.qualifiers.object_is_const() ? "const " : "";
             result += type.name;
@@ -2952,21 +2967,8 @@ namespace intermediate {
                         register_array_element_pointer(declaration);
                         return;
                     }
-                    const auto require_discarded_result = [&](Expr::ID expression) {
-                        if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
-                            return;
-                        }
-                        const auto type = expression_type(expression);
-                        if ((type && !type->is_void()) || (!type && !ast.template is<CallExpr>(expression) &&
-                                                           !ast.template is<MemberCallExpr>(expression) &&
-                                                           !ast.template is<OperatorCallExpr>(expression))) {
-                            add_semantic_error(
-                                diagnostics, expression.span,
-                                "A statement expression must have type void; use 'discard' to consume its value");
-                        }
-                    };
                     if (is_expression(ast, statement_id)) {
-                        require_discarded_result(statement_id);
+                        validate_statement_expression_result(ast, statement_id, expression_type, diagnostics);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
@@ -3292,21 +3294,8 @@ namespace intermediate {
                         continue;
                     }
 
-                    const auto require_discarded_result = [&](Expr::ID expression) {
-                        if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
-                            return;
-                        }
-                        const auto type = expression_type(expression);
-                        if ((type && !type->is_void()) || (!type && !ast.template is<CallExpr>(expression) &&
-                                                           !ast.template is<MemberCallExpr>(expression) &&
-                                                           !ast.template is<OperatorCallExpr>(expression))) {
-                            add_semantic_error(
-                                diagnostics, expression.span,
-                                "A statement expression must have type void; use 'discard' to consume its value");
-                        }
-                    };
                     if (is_expression(ast, statement_id)) {
-                        require_discarded_result(statement_id);
+                        validate_statement_expression_result(ast, statement_id, expression_type, diagnostics);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
