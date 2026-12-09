@@ -13,7 +13,19 @@
 #include <string>
 #include <string_view>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 namespace {
+    std::string path_to_utf8(const std::filesystem::path& path) {
+        const std::u8string utf8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+    }
+
     class StageTimer {
       public:
         explicit StageTimer(std::string_view name) : name(name), start(std::chrono::steady_clock::now()) {}
@@ -30,13 +42,19 @@ namespace {
     };
 } // namespace
 
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+#else
 int main(int argc, char** argv) {
+#endif
     if (argc != 2 && argc != 4) {
         std::cerr << "Usage: Catalyst <source.cb> [-o <output>]\n";
         return 2;
     }
 
     const std::filesystem::path input_path = argv[1];
+    const std::string source_filename = path_to_utf8(std::filesystem::absolute(input_path));
 
     std::filesystem::path output_path = input_path;
 #if defined(_WIN32)
@@ -46,7 +64,11 @@ int main(int argc, char** argv) {
 #endif
 
     if (argc == 4) {
+#if defined(_WIN32)
+        if (std::wstring_view(argv[2]) != L"-o") {
+#else
         if (std::string_view(argv[2]) != "-o") {
+#endif
             std::cerr << "Expected -o before the output path\n";
             return 2;
         }
@@ -55,7 +77,7 @@ int main(int argc, char** argv) {
 
     std::ifstream input = std::ifstream(input_path, std::ios::binary);
     if (!input) {
-        std::cerr << "Could not open source file: " << input_path.string() << '\n';
+        std::cerr << "Could not open source file: " << path_to_utf8(input_path) << '\n';
         return 1;
     }
 
@@ -77,7 +99,7 @@ int main(int argc, char** argv) {
             return intermediate::parse_cinnabar(tokens);
         }();
 
-        core::render_diagnostics(source, parsed.diagnostics, std::cerr);
+        core::render_diagnostics(source, source_filename, parsed.diagnostics, std::cerr);
         if (parsed.diagnostics.has_errors()) {
             return 1;
         }
@@ -87,7 +109,7 @@ int main(int argc, char** argv) {
             StageTimer timer("semantic analysis");
             return intermediate::analyze(parsed.ast, tokens);
         }();
-        core::render_diagnostics(source, analysis.diagnostics, std::cerr);
+        core::render_diagnostics(source, source_filename, analysis.diagnostics, std::cerr);
         if (analysis.diagnostics.has_errors()) {
             return 1;
         }
@@ -103,7 +125,7 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        std::cout << "Wrote " << output_path.string() << '\n';
+        std::cout << "Wrote " << path_to_utf8(output_path) << '\n';
         return 0;
     } catch (const std::exception& exception) {
         std::cerr << "error: compiler failure during " << stage << ": " << exception.what() << '\n';
