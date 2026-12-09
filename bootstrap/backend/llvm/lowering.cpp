@@ -7,6 +7,7 @@
 
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
+#include <llvm/IR/DataLayout.h>
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/GlobalValue.h>
@@ -16,12 +17,14 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/Alignment.h>
+#include <llvm/Support/TypeSize.h>
 #include <llvm/Support/raw_ostream.h>
 
 #include <functional>
 #include <array>
 #include <bit>
 #include <algorithm>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -30,6 +33,34 @@
 
 namespace backend {
     namespace {
+        llvm::IntegerType* pointer_index_type(llvm::Module& module, llvm::LLVMContext& context) {
+            unsigned width = module.getDataLayout().getIndexSizeInBits(0);
+            if (width == 0) width = module.getDataLayout().getPointerSizeInBits(0);
+            if (width == 0) width = std::numeric_limits<usize>::digits;
+            return llvm::IntegerType::get(context, width);
+        }
+
+        u64 maximum_pointer_index(llvm::Module& module) {
+            unsigned width = module.getDataLayout().getIndexSizeInBits(0);
+            if (width == 0) width = module.getDataLayout().getPointerSizeInBits(0);
+            if (width == 0) width = std::numeric_limits<usize>::digits;
+            if (width > 64) return std::numeric_limits<u64>::max();
+            if (width == 64) return static_cast<u64>(std::numeric_limits<i64>::max());
+            return (u64{1} << (width - 1)) - 1;
+        }
+
+        llvm::ConstantInt* pointer_index_constant(llvm::Module& module,
+                                                   llvm::LLVMContext& context,
+                                                   u64 value) {
+            return llvm::ConstantInt::get(pointer_index_type(module, context), value);
+        }
+
+        llvm::ConstantInt* signed_pointer_index_constant(llvm::Module& module,
+                                                          llvm::LLVMContext& context,
+                                                          i64 value) {
+            return llvm::ConstantInt::getSigned(pointer_index_type(module, context), value);
+        }
+
         core::Error unsupported(std::string message) {
             return core::Error(core::ErrorCode::UnsupportedFeature, core::SourceSpan(), std::move(message));
         }
@@ -94,6 +125,55 @@ namespace backend {
                 fields.push_back(field_type);
             }
             class_type->setBody(fields, false);
+        }
+
+        const auto validate_array_addressability = [&](llvm::Type* array_type, u64 last_index,
+                                                       std::string_view description) -> core::Result<void> {
+            if (last_index > maximum_pointer_index(module)) {
+                return std::unexpected(unsupported(
+                    std::string(description) + " has an index outside the target pointer-index range"));
+            }
+            const llvm::TypeSize allocation_size = module.getDataLayout().getTypeAllocSize(array_type);
+            if (allocation_size.isScalable() ||
+                allocation_size.getFixedValue() > maximum_pointer_index(module)) {
+                return std::unexpected(unsupported(
+                    std::string(description) + " exceeds the target pointer-index range"));
+            }
+            return {};
+        };
+        const auto validate_array_type = [&](const intermediate::TypeSyntax& type) -> core::Result<void> {
+            if (type.array_extents.empty()) return {};
+            llvm::Type* array_type = lower_type(type, context, class_types);
+            if (!array_type || !array_type->isArrayTy()) {
+                return std::unexpected(unsupported("Invalid fixed-array type during addressability check"));
+            }
+            for (const usize extent : type.array_extents) {
+                if (extent == 0) {
+                    return std::unexpected(unsupported("A fixed-array extent must be positive"));
+                }
+                auto extent_check = validate_array_addressability(
+                    array_type, static_cast<u64>(extent - 1), "Fixed array");
+                if (!extent_check) return std::unexpected(extent_check.error());
+            }
+            return validate_array_addressability(array_type, 0, "Fixed array");
+        };
+        for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
+            for (const intermediate::DataMemberDecl& member : declaration.data_members) {
+                auto valid = validate_array_type(member.type);
+                if (!valid) return std::unexpected(valid.error());
+            }
+        }
+        for (const intermediate::FunctionDecl& declaration : ast.pool<intermediate::FunctionDecl>()) {
+            auto valid_return = validate_array_type(declaration.return_type);
+            if (!valid_return) return std::unexpected(valid_return.error());
+            for (const intermediate::FunctionParameter& parameter : declaration.parameters) {
+                auto valid_parameter = validate_array_type(parameter.type);
+                if (!valid_parameter) return std::unexpected(valid_parameter.error());
+            }
+        }
+        for (const intermediate::VariableDecl& declaration : ast.pool<intermediate::VariableDecl>()) {
+            auto valid = validate_array_type(declaration.type);
+            if (!valid) return std::unexpected(valid.error());
         }
 
         for (const auto& declaration : ast.pool<intermediate::FunctionDecl>()) {
@@ -195,8 +275,8 @@ namespace backend {
                     element_type.array_extents.erase(element_type.array_extents.begin());
                     for (usize index = count; index > 0; --index) {
                         const std::array<llvm::Value*, 2> indices{
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index - 1)};
+                            pointer_index_constant(module, context, 0),
+                            pointer_index_constant(module, context, index - 1)};
                         llvm::Value* element_address = builder.CreateInBoundsGEP(
                             array_type, address, indices, "array.subobject.destroy");
                         auto destroyed = destroy_subobject(element_type, element_address);
@@ -227,7 +307,7 @@ namespace backend {
                     const auto field_index = member_index(*declaration, member.name);
                     if (!field_index) return std::unexpected(unsupported("Missing class member layout index"));
                     const std::array<llvm::Value*, 2> indices{
-                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                        pointer_index_constant(module, context, 0),
                         llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), *field_index)};
                     llvm::Value* field_address = builder.CreateInBoundsGEP(
                         class_type, address, indices, "class.member.destroy");
@@ -432,6 +512,29 @@ namespace backend {
                 }
                 return std::unexpected(unsupported("Expression is not an assignable value"));
             };
+            auto normalize_gep_index = [&](llvm::Value* index, intermediate::Expr::ID expression)
+                -> core::Result<llvm::Value*> {
+                if (!index->getType()->isIntegerTy()) {
+                    return std::unexpected(unsupported("A pointer offset must have integer type"));
+                }
+                bool is_signed = false;
+                if (!ast.is<intermediate::IntegerExpr>(expression) &&
+                    !ast.is<intermediate::BooleanExpr>(expression)) {
+                    auto syntax = type_of(expression);
+                    if (!syntax) return std::unexpected(syntax.error());
+                    const auto integer = core::find_integer_type(syntax->name);
+                    is_signed = integer && integer->is_signed;
+                } else if (ast.is<intermediate::IntegerExpr>(expression)) {
+                    const u64 value = ast.get<intermediate::IntegerExpr>(expression).value;
+                    if (value > maximum_pointer_index(module)) {
+                        return std::unexpected(unsupported(
+                            "Integer subscript exceeds the target pointer-index range"));
+                    }
+                }
+                llvm::IntegerType* target_type = pointer_index_type(module, context);
+                if (index->getType() == target_type) return index;
+                return builder.CreateIntCast(index, target_type, is_signed, "gep.index");
+            };
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID,
                 const intermediate::TypeSyntax&, llvm::Type*)> emit_integer_conversion;
             emit_integer_conversion = [&](intermediate::Expr::ID id,
@@ -544,8 +647,10 @@ namespace backend {
                         if (!initializer_list) return std::unexpected(initializer_list.error());
                         llvm::Value* pointer = builder.CreateExtractValue(
                             *initializer_list, 0, "initializer_list.data");
+                        auto normalized_index = normalize_gep_index(*index, subscript.index);
+                        if (!normalized_index) return std::unexpected(normalized_index.error());
                         element_address = builder.CreateInBoundsGEP(
-                            llvm_element_type, pointer, *index, "initializer_list.element.addr");
+                            llvm_element_type, pointer, *normalized_index, "initializer_list.element.addr");
                     } else if (object_type->is_slice) {
                         intermediate::TypeSyntax element_type = *object_type;
                         element_type.is_slice = false;
@@ -556,8 +661,10 @@ namespace backend {
                         auto slice = emit(subscript.object, nullptr);
                         if (!slice) return std::unexpected(slice.error());
                         llvm::Value* pointer = builder.CreateExtractValue(*slice, 0, "slice.data");
+                        auto normalized_index = normalize_gep_index(*index, subscript.index);
+                        if (!normalized_index) return std::unexpected(normalized_index.error());
                         element_address = builder.CreateInBoundsGEP(
-                            llvm_element_type, pointer, *index, "slice.element.addr");
+                            llvm_element_type, pointer, *normalized_index, "slice.element.addr");
                     } else if (!object_type->array_extents.empty()) {
                         auto array = emit_lvalue(subscript.object);
                         if (!array) return std::unexpected(array.error());
@@ -565,8 +672,10 @@ namespace backend {
                         if (!array_type || !array_type->isArrayTy()) {
                             return std::unexpected(unsupported("Invalid array type in subscript"));
                         }
-                        llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0);
-                        const std::array<llvm::Value*, 2> indices{zero, *index};
+                        llvm::Value* zero = pointer_index_constant(module, context, 0);
+                        auto normalized_index = normalize_gep_index(*index, subscript.index);
+                        if (!normalized_index) return std::unexpected(normalized_index.error());
+                        const std::array<llvm::Value*, 2> indices{zero, *normalized_index};
                         element_address = builder.CreateInBoundsGEP(
                             array_type, array->first, indices, "array.element.addr");
                     } else {
@@ -578,8 +687,10 @@ namespace backend {
                         if (!element_type) return std::unexpected(unsupported("Unsupported subscript element type"));
                         auto pointer = emit(subscript.object, nullptr);
                         if (!pointer) return std::unexpected(pointer.error());
+                        auto normalized_index = normalize_gep_index(*index, subscript.index);
+                        if (!normalized_index) return std::unexpected(normalized_index.error());
                         element_address = builder.CreateInBoundsGEP(
-                            element_type, *pointer, *index, "pointer.element.addr");
+                            element_type, *pointer, *normalized_index, "pointer.element.addr");
                     }
                     auto value_type = type_of(id);
                     if (!value_type) return std::unexpected(value_type.error());
@@ -635,8 +746,8 @@ namespace backend {
                         llvm::Type* element_type = lower_type(element_syntax, context, class_types);
                         if (!element_type) return std::unexpected(unsupported("Invalid slice element type"));
                         const std::array<llvm::Value*, 2> indices{
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
+                            pointer_index_constant(module, context, 0),
+                            pointer_index_constant(module, context, 0)};
                         llvm::Value* data = builder.CreateInBoundsGEP(
                             array_type, array->first, indices, "slice.data");
                         llvm::Value* result = llvm::UndefValue::get(expected);
@@ -923,8 +1034,8 @@ namespace backend {
                             if (!element_type || element_type->isVoidTy()) {
                                 return std::unexpected(unsupported("Pointer increment requires a complete object pointer"));
                             }
-                            llvm::Value* offset = llvm::ConstantInt::get(llvm::Type::getInt64Ty(context),
-                                expression.operation == Kind::punc_plusplus ? 1 : -1, true);
+                            llvm::Value* offset = signed_pointer_index_constant(module, context,
+                                expression.operation == Kind::punc_plusplus ? 1 : -1);
                             updated = builder.CreateGEP(element_type, previous, offset, "pointer.increment");
                         } else {
                             return std::unexpected(unsupported("Increment requires an integer or object pointer"));
@@ -1542,8 +1653,8 @@ namespace backend {
                         element_type.array_extents.erase(element_type.array_extents.begin());
                         for (usize index = 0; index < count; ++index) {
                             const std::array<llvm::Value*, 2> indices{
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                pointer_index_constant(module, context, 0),
+                                pointer_index_constant(module, context, index)};
                             llvm::Value* element_address = builder.CreateInBoundsGEP(
                                 array_type, address, indices, "array.member.initialize");
                             auto initialized = initialize_subobject(
@@ -1629,7 +1740,7 @@ namespace backend {
                     const auto field_index = member_index(*declaration, member.name);
                     if (!field_index) return std::unexpected(unsupported("Missing class member layout index"));
                     const std::array<llvm::Value*, 2> indices{
-                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                        pointer_index_constant(module, context, 0),
                         llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), *field_index)};
                     llvm::Value* field_address = builder.CreateInBoundsGEP(
                         class_type, receiver->second.slot, indices, "class.member.initialize");
@@ -1737,6 +1848,12 @@ namespace backend {
                                 } else {
                                     llvm::ArrayType* backing_type =
                                         llvm::ArrayType::get(llvm_element_type, list.elements.size());
+                                    auto backing_is_addressable = validate_array_addressability(
+                                        backing_type, static_cast<u64>(list.elements.size() - 1),
+                                        "initializer_list backing storage");
+                                    if (!backing_is_addressable) {
+                                        return std::unexpected(backing_is_addressable.error());
+                                    }
                                     llvm::Value* backing = builder.CreateAlloca(
                                         backing_type, nullptr, "initializer_list.storage");
                                     for (usize element_index = 0; element_index < list.elements.size();
@@ -1749,15 +1866,15 @@ namespace backend {
                                             list.elements[element_index], element_syntax, llvm_element_type);
                                         if (!element) return std::unexpected(element.error());
                                         const std::array<llvm::Value*, 2> indices{
-                                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), element_index)};
+                                            pointer_index_constant(module, context, 0),
+                                            pointer_index_constant(module, context, element_index)};
                                         llvm::Value* element_address = builder.CreateInBoundsGEP(
                                             backing_type, backing, indices, "initializer_list.element");
                                         builder.CreateStore(*element, element_address);
                                     }
                                     const std::array<llvm::Value*, 2> data_indices{
-                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
+                                        pointer_index_constant(module, context, 0),
+                                        pointer_index_constant(module, context, 0)};
                                     data = builder.CreateInBoundsGEP(
                                         backing_type, backing, data_indices, "initializer_list.data");
                                 }
@@ -1812,8 +1929,8 @@ namespace backend {
                             element_syntax.array_extents.erase(element_syntax.array_extents.begin());
                             for (usize index = 0; index < count; ++index) {
                                 const std::array<llvm::Value*, 2> indices{
-                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                    pointer_index_constant(module, context, 0),
+                                    pointer_index_constant(module, context, index)};
                                 llvm::Value* element_address = builder.CreateInBoundsGEP(
                                     array_type, array_address, indices, "array.default.element");
                                 auto initialized = construct_array(element_syntax, element_address);
@@ -1919,8 +2036,8 @@ namespace backend {
                             element_syntax.array_extents.erase(element_syntax.array_extents.begin());
                             for (usize index = 0; index < extent; ++index) {
                                 const std::array<llvm::Value*, 2> indices{
-                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                    pointer_index_constant(module, context, 0),
+                                    pointer_index_constant(module, context, index)};
                                 llvm::Value* element_address = builder.CreateInBoundsGEP(
                                     array_type, array_address, indices, "array.class.element");
                                 auto initialized = construct_array(element_syntax, element_address);
@@ -1961,8 +2078,8 @@ namespace backend {
                                 const auto& initializer = ast.get<intermediate::InitializerListExpr>(initializer_id);
                                 for (usize index = 0; index < initializer.elements.size(); ++index) {
                                     const std::array<llvm::Value*, 2> indices{
-                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                        pointer_index_constant(module, context, 0),
+                                        pointer_index_constant(module, context, index)};
                                     llvm::Value* element_address = builder.CreateInBoundsGEP(
                                         array_type, array_slot, indices, "array.initializer.element");
                                     const intermediate::Expr::ID element = initializer.elements[index];
