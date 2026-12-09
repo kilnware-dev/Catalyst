@@ -9,7 +9,7 @@ namespace intermediate {
         frontend::Token::Kind operation = frontend::Token::Kind::punc_equal;
         Expr::ID value{};
 
-        static constexpr auto grammar = intermediate::grammar::token<frontend::Token::Kind::none>();
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };
 
 } // namespace intermediate

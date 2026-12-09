@@ -4,6 +4,6 @@
 #include <utility>
 
 namespace intermediate {
-    
+
 
 } // namespace intermediate

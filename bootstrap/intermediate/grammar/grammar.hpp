@@ -27,6 +27,7 @@ namespace intermediate::grammar {
 
     inline constexpr auto type_name_kinds = std::array{
         frontend::Token::Kind::kw_const,
+        frontend::Token::Kind::kw_mut,
         frontend::Token::Kind::identifier,
         frontend::Token::Kind::kw_bool, frontend::Token::Kind::kw_char,
         frontend::Token::Kind::kw_f32, frontend::Token::Kind::kw_f64, frontend::Token::Kind::kw_float,

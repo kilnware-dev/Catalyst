@@ -11,7 +11,7 @@ namespace intermediate {
 
         // Binary expressions are built by precedence parsing, not by the
         // single-token expression dispatcher.
-        static constexpr auto grammar = intermediate::grammar::token<frontend::Token::Kind::none>();
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };
 
 } // namespace intermediate
