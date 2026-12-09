@@ -2132,7 +2132,24 @@ namespace backend {
                     return true;
                 }
                 if (ast.is<intermediate::DiscardStmt>(id)) {
-                    auto value = emit(ast.get<intermediate::DiscardStmt>(id).value, nullptr);
+                    const intermediate::Expr::ID expression = ast.get<intermediate::DiscardStmt>(id).value;
+                    if (ast.is<intermediate::UnaryExpr>(expression) &&
+                        ast.get<intermediate::UnaryExpr>(expression).operation ==
+                            frontend::Token::Kind::punc_dollar) {
+                        const auto& relocation = ast.get<intermediate::UnaryExpr>(expression);
+                        if (!ast.is<intermediate::UnaryExpr>(relocation.operand) ||
+                            ast.get<intermediate::UnaryExpr>(relocation.operand).operation !=
+                                frontend::Token::Kind::punc_star) {
+                            return std::unexpected(unsupported(
+                                "Discard lowering only supports relocation through a tracked element pointer"));
+                        }
+                        auto object = emit_lvalue(relocation.operand);
+                        if (!object) return std::unexpected(object.error());
+                        auto destroyed = destroy_subobject(object->second, object->first);
+                        if (!destroyed) return std::unexpected(destroyed.error());
+                        return false;
+                    }
+                    auto value = emit(expression, nullptr);
                     if (!value) return std::unexpected(value.error());
                     return false;
                 }

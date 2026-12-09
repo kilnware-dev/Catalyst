@@ -409,6 +409,43 @@ namespace intermediate {
                 std::unordered_map<std::string, TypeSyntax> locals;
                 std::unordered_set<std::string> abandoned_locals;
                 std::unordered_set<std::string> diagnosed_abandoned_uses;
+                struct ArrayElementOrigin {
+                    std::string array_name;
+                    usize index;
+                };
+                struct AbandonedArrayState {
+                    usize element_count;
+                    std::unordered_set<usize> destroyed_elements;
+                };
+                std::unordered_map<std::string, ArrayElementOrigin> element_pointer_origins;
+                std::unordered_set<std::string> diagnosed_element_pointer_escapes;
+                std::unordered_map<std::string, AbandonedArrayState> abandoned_array_states;
+                std::unordered_set<std::string> escaped_array_names;
+                std::unordered_set<std::string> diagnosed_unmanaged_arrays;
+                const auto require_array_elements_destroyed = [&](const std::string& name,
+                                                                   const AbandonedArrayState& state) {
+                    if (state.destroyed_elements.size() == state.element_count ||
+                        !diagnosed_unmanaged_arrays.insert(name).second) return;
+                    const usize remaining = state.element_count - state.destroyed_elements.size();
+                    add_semantic_error(diagnostics, function.name_span,
+                        "Abandoned array '" + name + "' leaves " + std::to_string(remaining) +
+                        " class element(s) without destruction");
+                };
+                const auto require_live_abandoned_arrays_destroyed = [&]() {
+                    for (const auto& [name, state] : abandoned_array_states) {
+                        if (locals.contains(name)) require_array_elements_destroyed(name, state);
+                    }
+                };
+                const auto directly_addressed_array = [&](Expr::ID expression)
+                    -> std::optional<std::string> {
+                    if (!ast.template is<UnaryExpr>(expression)) return std::nullopt;
+                    const UnaryExpr& address = ast.template get<UnaryExpr>(expression);
+                    if (address.operation != frontend::Token::Kind::punc_ampersand ||
+                        !ast.template is<SubscriptExpr>(address.operand)) return std::nullopt;
+                    const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(address.operand);
+                    if (!ast.template is<NameExpr>(subscript.object)) return std::nullopt;
+                    return std::string(interner.find(ast.template get<NameExpr>(subscript.object).name));
+                };
                 for (usize index = 0; index < function.parameters.size(); ++index) {
                     const FunctionParameter& parameter = function.parameters[index];
                     const std::string name(interner.find(parameter.name));
@@ -444,6 +481,20 @@ namespace intermediate {
                     if (ast.template is<BooleanExpr>(expression)) return TypeSyntax{"bool"};
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
+                        if (const auto origin = element_pointer_origins.find(name);
+                            origin != element_pointer_origins.end()) {
+                            escaped_array_names.insert(origin->second.array_name);
+                            if (abandoned_locals.contains(origin->second.array_name)) {
+                                if (diagnosed_element_pointer_escapes.insert(name).second) {
+                                    add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
+                                        "A tracked pointer cannot be used after its array is abandoned");
+                                }
+                                return std::nullopt;
+                            }
+                            const auto pointer = locals.find(name);
+                            return pointer == locals.end()
+                                ? std::nullopt : std::optional<TypeSyntax>(pointer->second);
+                        }
                         if (abandoned_locals.contains(name)) {
                             if (diagnosed_abandoned_uses.insert(name).second) {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
@@ -477,6 +528,11 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         const std::vector<const FunctionDecl*>& overloads = overload_set->second;
+                        for (const Expr::ID argument : call.arguments) {
+                            if (const auto array_name = directly_addressed_array(argument)) {
+                                escaped_array_names.insert(*array_name);
+                            }
+                        }
                         const bool has_string_argument = std::any_of(call.arguments.begin(), call.arguments.end(),
                             [&](Expr::ID argument) { return ast.template is<StringExpr>(argument); });
                         if (overloads.size() > 1 && has_string_argument) {
@@ -654,6 +710,11 @@ namespace intermediate {
                     }
                     if (ast.template is<OperatorCallExpr>(expression)) {
                         OperatorCallExpr& call = ast.template get<OperatorCallExpr>(expression);
+                        for (const Expr::ID argument : call.arguments) {
+                            if (const auto array_name = directly_addressed_array(argument)) {
+                                escaped_array_names.insert(*array_name);
+                            }
+                        }
                         std::vector<Expr::ID> operands;
                         std::vector<bool> mutable_access;
                         if (call.receiver) {
@@ -743,6 +804,11 @@ namespace intermediate {
                     }
                     if (ast.template is<MemberCallExpr>(expression)) {
                         MemberCallExpr& call = ast.template get<MemberCallExpr>(expression);
+                        for (const Expr::ID argument : call.arguments) {
+                            if (const auto array_name = directly_addressed_array(argument)) {
+                                escaped_array_names.insert(*array_name);
+                            }
+                        }
                         const u64 expression_key =
                             (static_cast<u64>(expression.kind.index()) << 32) |
                             static_cast<u64>(expression.index.index());
@@ -1060,6 +1126,11 @@ namespace intermediate {
                             if (operand_type && !operand_type->array_extents.empty()) return operand_type;
                             return std::nullopt;
                         }
+                        if (unary.operation == frontend::Token::Kind::punc_ampersand) {
+                            if (const auto array_name = directly_addressed_array(expression)) {
+                                escaped_array_names.insert(*array_name);
+                            }
+                        }
                         const FunctionDecl* selected_operator = nullptr;
                         bool ambiguous_operator = false;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
@@ -1186,6 +1257,58 @@ namespace intermediate {
                     }
                     const auto source = expression_type(expression);
                     return source && implicitly_convertible(*source, target);
+                };
+                const auto array_element_address = [&](Expr::ID expression)
+                    -> std::optional<ArrayElementOrigin> {
+                    if (!ast.template is<UnaryExpr>(expression)) return std::nullopt;
+                    const UnaryExpr& address = ast.template get<UnaryExpr>(expression);
+                    if (address.operation != frontend::Token::Kind::punc_ampersand ||
+                        !ast.template is<SubscriptExpr>(address.operand)) return std::nullopt;
+                    const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(address.operand);
+                    if (!ast.template is<NameExpr>(subscript.object)) return std::nullopt;
+                    const auto index_value = evaluate_integer_constant(ast, subscript.index);
+                    if (!index_value || *index_value < 0) return std::nullopt;
+                    return ArrayElementOrigin{
+                        std::string(interner.find(ast.template get<NameExpr>(subscript.object).name)),
+                        static_cast<usize>(*index_value)};
+                };
+                const auto is_trackable_array_element_pointer = [&](Expr::ID expression,
+                                                                      const TypeSyntax& target) {
+                    const auto origin = array_element_address(expression);
+                    if (!origin || target.pointer_depth != 1 || target.is_slice ||
+                        !target.array_extents.empty()) return false;
+                    const auto array = locals.find(origin->array_name);
+                    return array != locals.end() && array->second.pointer_depth == 0 &&
+                        array->second.array_extents.size() == 1 &&
+                        array->second.array_extents.front() > origin->index &&
+                        array->second.name == target.name && classes.contains(array->second.name) &&
+                        (!is_const_object(array->second) || !requires_mutable_access(target)) &&
+                        !abandoned_locals.contains(origin->array_name);
+                };
+                const auto register_array_element_pointer = [&](const VariableDecl& declaration) {
+                    if (!declaration.initializer || declaration.type.pointer_depth != 1 ||
+                        !declaration.type.array_extents.empty() || declaration.type.is_slice) return;
+                    const auto addressed_array = directly_addressed_array(*declaration.initializer);
+                    if (!addressed_array) return;
+                    const auto origin = array_element_address(*declaration.initializer);
+                    if (!origin) {
+                        escaped_array_names.insert(*addressed_array);
+                        return;
+                    }
+                    const auto array = locals.find(*addressed_array);
+                    if (array == locals.end() || array->second.pointer_depth != 0 ||
+                        array->second.array_extents.size() != 1 ||
+                        array->second.array_extents.front() <= origin->index ||
+                        array->second.name != declaration.type.name ||
+                        array->second.pointer_depth != 0 || !classes.contains(array->second.name) ||
+                        (is_const_object(array->second) &&
+                         requires_mutable_access(declaration.type)) ||
+                        abandoned_locals.contains(*addressed_array)) {
+                        escaped_array_names.insert(*addressed_array);
+                        return;
+                    }
+                    element_pointer_origins.insert_or_assign(
+                        std::string(interner.find(declaration.name)), *origin);
                 };
                 auto select_constructor = [&](VariableDecl& declaration,
                                               const std::vector<Expr::ID>& arguments,
@@ -1670,9 +1793,52 @@ namespace intermediate {
                             analyze_nested(nested);
                             terminated = always_returns(nested);
                         }
+                        for (const auto& [array_name, state] : abandoned_array_states) {
+                            if (locals.contains(array_name) && !saved_locals.contains(array_name)) {
+                                require_array_elements_destroyed(array_name, state);
+                            }
+                        }
                         locals = saved_locals;
+                        for (auto iterator = abandoned_array_states.begin();
+                             iterator != abandoned_array_states.end();) {
+                            if (!locals.contains(iterator->first)) {
+                                abandoned_locals.erase(iterator->first);
+                                iterator = abandoned_array_states.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
+                        }
                         for (auto iterator = abandoned_locals.begin(); iterator != abandoned_locals.end();) {
                             if (!locals.contains(*iterator)) iterator = abandoned_locals.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = element_pointer_origins.begin();
+                             iterator != element_pointer_origins.end();) {
+                            if (!locals.contains(iterator->first) ||
+                                !locals.contains(iterator->second.array_name)) {
+                                iterator = element_pointer_origins.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
+                        }
+                        for (auto iterator = escaped_array_names.begin();
+                             iterator != escaped_array_names.end();) {
+                            if (!locals.contains(*iterator)) iterator = escaped_array_names.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = diagnosed_unmanaged_arrays.begin();
+                             iterator != diagnosed_unmanaged_arrays.end();) {
+                            if (!locals.contains(*iterator)) iterator = diagnosed_unmanaged_arrays.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = diagnosed_abandoned_uses.begin();
+                             iterator != diagnosed_abandoned_uses.end();) {
+                            if (!locals.contains(*iterator)) iterator = diagnosed_abandoned_uses.erase(iterator);
+                            else ++iterator;
+                        }
+                        for (auto iterator = diagnosed_element_pointer_escapes.begin();
+                             iterator != diagnosed_element_pointer_escapes.end();) {
+                            if (!locals.contains(*iterator)) iterator = diagnosed_element_pointer_escapes.erase(iterator);
                             else ++iterator;
                         }
                         return;
@@ -1794,7 +1960,45 @@ namespace intermediate {
                     }
                     if (ast.template is<DiscardStmt>(statement_id)) {
                         const Expr::ID value = ast.template get<DiscardStmt>(statement_id).value;
-                        if (ast.template is<CallExpr>(value)) {
+                        if (ast.template is<UnaryExpr>(value) &&
+                            ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar) {
+                            const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
+                            const bool is_pointer_dereference = ast.template is<UnaryExpr>(relocation.operand) &&
+                                ast.template get<UnaryExpr>(relocation.operand).operation ==
+                                    frontend::Token::Kind::punc_star &&
+                                ast.template is<NameExpr>(
+                                    ast.template get<UnaryExpr>(relocation.operand).operand);
+                            if (!is_pointer_dereference) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "This compiler slice only supports discarding a relocated array element through a tracked pointer");
+                                return;
+                            }
+                            if (control_flow_depth != 0) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Element destruction through relocation inside conditional or repeated control flow is not supported yet");
+                                return;
+                            }
+                            const NameExpr& pointer_name = ast.template get<NameExpr>(
+                                ast.template get<UnaryExpr>(relocation.operand).operand);
+                            const std::string pointer(interner.find(pointer_name.name));
+                            const auto origin = element_pointer_origins.find(pointer);
+                            if (origin == element_pointer_origins.end()) {
+                                add_semantic_error(diagnostics, pointer_name.span,
+                                    "This pointer is not a tracked address of a class-array element");
+                                return;
+                            }
+                            const auto array_state = abandoned_array_states.find(origin->second.array_name);
+                            if (array_state == abandoned_array_states.end()) {
+                                add_semantic_error(diagnostics, pointer_name.span,
+                                    "The containing array must be abandoned before destroying one of its elements");
+                                return;
+                            }
+                            if (!array_state->second.destroyed_elements.insert(origin->second.index).second) {
+                                add_semantic_error(diagnostics, pointer_name.span,
+                                    "This array element has already been destroyed");
+                                return;
+                            }
+                        } else if (ast.template is<CallExpr>(value)) {
                             expression_type(value);
                         } else if (ast.template is<OperatorCallExpr>(value)) {
                             if (!expression_type(value)) {
@@ -1805,6 +2009,10 @@ namespace intermediate {
                             expression_type(value);
                         } else if (ast.template is<NameExpr>(value)) {
                             const std::string name(interner.find(ast.template get<NameExpr>(value).name));
+                            if (const auto origin = element_pointer_origins.find(name);
+                                origin != element_pointer_origins.end()) {
+                                escaped_array_names.insert(origin->second.array_name);
+                            }
                             if (abandoned_locals.contains(name)) {
                                 if (diagnosed_abandoned_uses.insert(name).second) {
                                     add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
@@ -1842,10 +2050,26 @@ namespace intermediate {
                                 "Abandonment requires a live local array object");
                             return;
                         }
-                        if (!abandoned_locals.insert(name).second) {
+                        if (abandoned_locals.contains(name)) {
                             add_semantic_error(diagnostics, name_expression.span,
                                 "Object '" + name + "' has already been abandoned");
+                            return;
                         }
+                        if (classes.contains(local->second.name)) {
+                            if (local->second.array_extents.size() != 1) {
+                                add_semantic_error(diagnostics, name_expression.span,
+                                    "Abandoning class arrays currently requires one dimension");
+                                return;
+                            }
+                            if (escaped_array_names.contains(name)) {
+                                add_semantic_error(diagnostics, name_expression.span,
+                                    "Cannot abandon an array whose element pointer has escaped tracking");
+                                return;
+                            }
+                            abandoned_array_states.emplace(name, AbandonedArrayState{
+                                local->second.array_extents.front(), {}});
+                        }
+                        abandoned_locals.insert(name);
                         return;
                     }
                     if (ast.template is<VariableDecl>(statement_id)) {
@@ -1928,8 +2152,15 @@ namespace intermediate {
                         } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
                             const NameExpr& initializer = ast.template get<NameExpr>(*declaration.initializer);
                             const std::string source_name(interner.find(initializer.name));
+                            if (const auto origin = element_pointer_origins.find(source_name);
+                                origin != element_pointer_origins.end()) {
+                                escaped_array_names.insert(origin->second.array_name);
+                            }
                             const auto source = locals.find(source_name);
-                            if (source == locals.end()) {
+                            if (abandoned_locals.contains(source_name)) {
+                                add_semantic_error(diagnostics, initializer.span,
+                                    "Use of abandoned object '" + source_name + "'");
+                            } else if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + source_name);
                             } else if (!implicitly_convertible(source->second, declaration.type)) {
@@ -1973,8 +2204,12 @@ namespace intermediate {
                                     "The cast result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
-                            const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                            const bool is_trackable_pointer = is_trackable_array_element_pointer(
+                                *declaration.initializer, declaration.type);
+                            const auto source_type = is_trackable_pointer
+                                ? std::optional<TypeSyntax>() : expression_type(*declaration.initializer);
+                            if (!is_trackable_pointer &&
+                                (!source_type || !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The unary expression does not match the variable type");
                             }
@@ -1994,6 +2229,7 @@ namespace intermediate {
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
+                        register_array_element_pointer(declaration);
                         return;
                     }
                     if (ast.template is<CallExpr>(statement_id)) {
@@ -2013,10 +2249,24 @@ namespace intermediate {
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        if (const auto array_name = directly_addressed_array(assignment.value)) {
+                            escaped_array_names.insert(*array_name);
+                        }
                         std::optional<TypeSyntax> target_type;
                         if (ast.template is<NameExpr>(assignment.target)) {
                             const NameExpr& target = ast.template get<NameExpr>(assignment.target);
-                            const auto found = locals.find(std::string(interner.find(target.name)));
+                            const std::string target_name(interner.find(target.name));
+                            if (abandoned_locals.contains(target_name)) {
+                                add_semantic_error(diagnostics, target.span,
+                                    "Use of abandoned object '" + target_name + "'");
+                                return;
+                            }
+                            if (const auto origin = element_pointer_origins.find(target_name);
+                                origin != element_pointer_origins.end()) {
+                                escaped_array_names.insert(origin->second.array_name);
+                                element_pointer_origins.erase(origin);
+                            }
+                            const auto found = locals.find(target_name);
                             if (found != locals.end()) target_type = found->second;
                         } else {
                             target_type = expression_type(assignment.target);
@@ -2042,6 +2292,12 @@ namespace intermediate {
                     }
                     if (ast.template is<ReturnStmt>(statement_id)) {
                         const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
+                        require_live_abandoned_arrays_destroyed();
+                        if (statement.value) {
+                            if (const auto array_name = directly_addressed_array(*statement.value)) {
+                                escaped_array_names.insert(*array_name);
+                            }
+                        }
                         if (!statement.value) {
                             if (function.return_type.name != "void") {
                                 add_semantic_error(diagnostics, function.name_span,
@@ -2180,8 +2436,15 @@ namespace intermediate {
                         } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
                             const NameExpr& initializer = ast.template get<NameExpr>(*declaration.initializer);
                             const std::string initializer_name(interner.find(initializer.name));
+                            if (const auto origin = element_pointer_origins.find(initializer_name);
+                                origin != element_pointer_origins.end()) {
+                                escaped_array_names.insert(origin->second.array_name);
+                            }
                             const auto source = locals.find(initializer_name);
-                            if (source == locals.end()) {
+                            if (abandoned_locals.contains(initializer_name)) {
+                                add_semantic_error(diagnostics, initializer.span,
+                                    "Use of abandoned object '" + initializer_name + "'");
+                            } else if (source == locals.end()) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Unknown local variable: " + initializer_name);
                             } else if (!implicitly_convertible(source->second, declaration.type)) {
@@ -2236,9 +2499,13 @@ namespace intermediate {
                                     "Initializer expression type does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
-                            const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*source_type, declaration.type))) {
+                            const bool is_trackable_pointer = is_trackable_array_element_pointer(
+                                *declaration.initializer, declaration.type);
+                            const auto source_type = is_trackable_pointer
+                                ? std::optional<TypeSyntax>() : expression_type(*declaration.initializer);
+                            if (!is_trackable_pointer &&
+                                (!source_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*source_type, declaration.type)))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Unary initializer type does not match the variable type");
                             }
@@ -2268,6 +2535,7 @@ namespace intermediate {
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
+                        register_array_element_pointer(declaration);
                         continue;
                     }
 
@@ -2319,6 +2587,9 @@ namespace intermediate {
                     if (ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        if (const auto array_name = directly_addressed_array(assignment.value)) {
+                            escaped_array_names.insert(*array_name);
+                        }
                         std::optional<TypeSyntax> target_type;
                         core::SourceSpan target_span = function.name_span;
                         if (ast.template is<NameExpr>(assignment.target)) {
@@ -2326,6 +2597,16 @@ namespace intermediate {
                             const frontend::Token::Symbol symbol = target_name.name;
                             const std::string name(interner.find(symbol));
                             target_span = target_name.span;
+                            if (abandoned_locals.contains(name)) {
+                                add_semantic_error(diagnostics, target_span,
+                                    "Use of abandoned object '" + name + "'");
+                                continue;
+                            }
+                            if (const auto origin = element_pointer_origins.find(name);
+                                origin != element_pointer_origins.end()) {
+                                escaped_array_names.insert(origin->second.array_name);
+                                element_pointer_origins.erase(origin);
+                            }
                             const auto target = locals.find(name);
                             if (target != locals.end()) target_type = target->second;
                         } else {
@@ -2363,6 +2644,7 @@ namespace intermediate {
                     }
 
                     const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
+                    require_live_abandoned_arrays_destroyed();
                     if (!statement.value) {
                         if (function.return_type.name != "void") {
                             add_semantic_error(diagnostics, function.name_span,
@@ -2372,6 +2654,9 @@ namespace intermediate {
                         continue;
                     }
                     const Expr::ID return_value = *statement.value;
+                    if (const auto array_name = directly_addressed_array(return_value)) {
+                        escaped_array_names.insert(*array_name);
+                    }
                     if (ast.template is<BooleanExpr>(return_value)) {
                         if (!implicitly_convertible(TypeSyntax("bool"), function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
@@ -2389,8 +2674,19 @@ namespace intermediate {
                     } else if (ast.template is<NameExpr>(return_value)) {
                         const auto& value = ast.template get<NameExpr>(return_value);
                         const std::string name(interner.find(value.name));
+                        if (element_pointer_origins.contains(name)) {
+                            const std::string array_name = element_pointer_origins.at(name).array_name;
+                            escaped_array_names.insert(array_name);
+                            if (abandoned_locals.contains(array_name)) {
+                                add_semantic_error(diagnostics, value.span,
+                                    "A tracked pointer cannot be returned after its array is abandoned");
+                            }
+                        }
                         const auto local = locals.find(name);
-                        if (local == locals.end()) {
+                        if (abandoned_locals.contains(name)) {
+                            add_semantic_error(diagnostics, value.span,
+                                "Use of abandoned object '" + name + "'");
+                        } else if (local == locals.end()) {
                             add_semantic_error(diagnostics, value.span,
                                                "Unknown local variable: " + name);
                         } else if (!implicitly_convertible(local->second, function.return_type)) {
@@ -2503,6 +2799,7 @@ namespace intermediate {
                     saw_return = true;
                 }
 
+                require_live_abandoned_arrays_destroyed();
                 if (!saw_return && function.return_type.name != "void") {
                     add_semantic_error(diagnostics, function.name_span,
                                        "Every non-void function must return a value");
