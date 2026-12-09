@@ -48,6 +48,12 @@ namespace intermediate {
         core::SourceSpan span{};
     };
 
+    struct MemberInitializer {
+        frontend::Token::Symbol member{};
+        Expr::ID value{};
+        core::SourceSpan span{};
+    };
+
     struct FunctionDecl {
         using Name = frontend::Token::Symbol;
 
@@ -56,6 +62,7 @@ namespace intermediate {
         core::SourceSpan name_span{};
         TypeSyntax return_type{"void"};
         std::vector<FunctionParameter> parameters;
+        std::vector<MemberInitializer> member_initializers;
         std::vector<Expr::ID> body;
         bool is_definition = false;
         bool c_linkage = false;
@@ -367,6 +374,23 @@ namespace intermediate {
             } else if (is_implicit) {
                 return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
                     "The 'implicit' modifier is only valid on a constructor"));
+            }
+
+            if (function.is_constructor && parser.match(frontend::Token::Kind::punc_colon)) {
+                do {
+                    auto object = parser.expect(frontend::Token::Kind::kw_this);
+                    if (!object) return std::unexpected(object.error());
+                    auto dot = parser.expect(frontend::Token::Kind::punc_dot);
+                    if (!dot) return std::unexpected(dot.error());
+                    auto member = parser.expect(frontend::Token::Kind::identifier);
+                    if (!member) return std::unexpected(member.error());
+                    auto equal = parser.expect(frontend::Token::Kind::punc_equal);
+                    if (!equal) return std::unexpected(equal.error());
+                    auto value = detail::parse_assignment_expression(parser, ast);
+                    if (!value) return std::unexpected(value.error());
+                    function.member_initializers.push_back(MemberInitializer{
+                        member->text, *value, parser.span(*member)});
+                } while (parser.match(frontend::Token::Kind::punc_comma));
             }
 
             if (parser.match(frontend::Token::Kind::punc_semicolon)) {

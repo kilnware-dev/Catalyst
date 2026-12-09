@@ -319,6 +319,31 @@ namespace intermediate {
                                            "Duplicate data member: " + member_name);
                     }
                 }
+
+                for (const MemberFunctionDecl& method : declaration.member_functions) {
+                    const FunctionDecl& function = ast.template get<FunctionDecl>(method.function);
+                    if (!function.is_constructor) continue;
+
+                    std::unordered_set<std::string> initialized_members;
+                    for (const MemberInitializer& initializer : function.member_initializers) {
+                        const std::string member_name(interner.find(initializer.member));
+                        const auto member = std::find_if(declaration.data_members.begin(),
+                            declaration.data_members.end(), [&](const DataMemberDecl& candidate) {
+                                return interner.find(candidate.name) == member_name;
+                            });
+                        if (member == declaration.data_members.end()) {
+                            add_semantic_error(diagnostics, initializer.span,
+                                "Constructor initializer names no data member: " + member_name);
+                        } else if (member->is_static) {
+                            add_semantic_error(diagnostics, initializer.span,
+                                "A constructor initializer must name a non-static data member");
+                        }
+                        if (!initialized_members.insert(member_name).second) {
+                            add_semantic_error(diagnostics, initializer.span,
+                                "A data member cannot be initialized more than once");
+                        }
+                    }
+                }
             }
 
             std::unordered_map<std::string, unsigned char> layout_states;
@@ -1169,6 +1194,79 @@ namespace intermediate {
                     select_constructor(declaration, std::vector<Expr::ID>{source_expression}, true);
                     return true;
                 };
+                auto validate_constructor_initializers = [&]() {
+                    if (!function.is_constructor || !function.owner_class) return;
+                    const std::string class_name(interner.find(*function.owner_class));
+                    const auto class_entry = classes.find(class_name);
+                    if (class_entry == classes.end()) return;
+                    const ClassDecl& declaration = *class_entry->second;
+
+                    for (const DataMemberDecl& member : declaration.data_members) {
+                        const std::string member_name(interner.find(member.name));
+                        const auto initializer = std::find_if(function.member_initializers.begin(),
+                            function.member_initializers.end(), [&](const MemberInitializer& candidate) {
+                                return interner.find(candidate.member) == member_name;
+                            });
+                        TypeSyntax element_type = member.type;
+                        element_type.array_extents.clear();
+                        const bool class_element = element_type.pointer_depth == 0 &&
+                            classes.contains(element_type.name);
+
+                        if (initializer != function.member_initializers.end()) {
+                            if (!member.type.array_extents.empty()) {
+                                add_semantic_error(diagnostics, initializer->span,
+                                    "Array member initializers are not supported yet");
+                                continue;
+                            }
+                            if (class_element) {
+                                add_semantic_error(diagnostics, initializer->span,
+                                    "Class-valued member initializers are not supported yet");
+                                continue;
+                            }
+
+                            bool compatible = false;
+                            if (ast.template is<IntegerExpr>(initializer->value)) {
+                                const auto integer_type = core::find_integer_type(member.type.name);
+                                compatible = member.type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(
+                                        ast.template get<IntegerExpr>(initializer->value).value);
+                            } else if (ast.template is<StringExpr>(initializer->value)) {
+                                compatible = member.type.pointer_depth == 1 &&
+                                    (member.type.name == "char" || member.type.name == "void");
+                            } else if (const auto source_type = expression_type(initializer->value)) {
+                                compatible = implicitly_convertible(*source_type, member.type);
+                            } else if (ast.template is<BooleanExpr>(initializer->value)) {
+                                TypeSyntax source_type("bool");
+                                compatible = implicitly_convertible(source_type, member.type);
+                            }
+                            if (!compatible) {
+                                add_semantic_error(diagnostics, initializer->span,
+                                    "Constructor initializer does not match member type " +
+                                    describe_type(member.type));
+                            }
+                            continue;
+                        }
+
+                        if (!class_element) continue;
+                        const auto member_class = classes.find(element_type.name);
+                        if (member_class == classes.end()) continue;
+                        usize default_constructor_count = 0;
+                        for (const MemberFunctionDecl& candidate_method :
+                             member_class->second->member_functions) {
+                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(candidate_method.function);
+                            if (candidate.is_constructor && candidate.parameters.size() == 1) {
+                                ++default_constructor_count;
+                            }
+                        }
+                        if (default_constructor_count != 1) {
+                            add_semantic_error(diagnostics, member.span,
+                                default_constructor_count == 0
+                                    ? "Class-valued member has no default constructor"
+                                    : "Class-valued member has ambiguous default construction");
+                        }
+                    }
+                };
+                validate_constructor_initializers();
                 std::function<bool(Expr::ID)> always_returns;
                 always_returns = [&](Expr::ID statement_id) {
                     if (ast.template is<ReturnStmt>(statement_id)) return true;

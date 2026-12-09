@@ -142,7 +142,7 @@ namespace backend {
             std::unordered_map<std::string, LocalValue> locals;
             struct CleanupAction {
                 llvm::Value* object;
-                llvm::Function* destructor;
+                intermediate::TypeSyntax type;
             };
             std::vector<CleanupAction> cleanups;
             auto argument = llvm_function->arg_begin();
@@ -191,16 +191,59 @@ namespace backend {
                 }
                 return std::nullopt;
             };
-            auto destructor_for = [&](const intermediate::TypeSyntax& type) -> llvm::Function* {
-                if (type.pointer_depth != 0 || !type.array_extents.empty()) return nullptr;
+            std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*)> destroy_subobject;
+            destroy_subobject = [&](const intermediate::TypeSyntax& type,
+                                    llvm::Value* address) -> core::Result<void> {
+                if (!type.array_extents.empty()) {
+                    llvm::Type* array_type = lower_type(type, context, class_types);
+                    if (!array_type || !array_type->isArrayTy()) {
+                        return std::unexpected(unsupported("Invalid array subobject type"));
+                    }
+                    intermediate::TypeSyntax element_type = type;
+                    const usize count = element_type.array_extents.front();
+                    element_type.array_extents.erase(element_type.array_extents.begin());
+                    for (usize index = count; index > 0; --index) {
+                        const std::array<llvm::Value*, 2> indices{
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index - 1)};
+                        llvm::Value* element_address = builder.CreateInBoundsGEP(
+                            array_type, address, indices, "array.subobject.destroy");
+                        auto destroyed = destroy_subobject(element_type, element_address);
+                        if (!destroyed) return std::unexpected(destroyed.error());
+                    }
+                    return {};
+                }
+
+                if (type.pointer_depth != 0 || !class_types.contains(type.name)) return {};
                 const intermediate::ClassDecl* declaration = class_declaration(type.name);
-                if (!declaration) return nullptr;
+                if (!declaration) return std::unexpected(unsupported("Missing class declaration during destruction"));
+
                 for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
                     const intermediate::FunctionDecl& candidate = ast.get<intermediate::FunctionDecl>(method.function);
                     if (!candidate.is_destructor) continue;
-                    return module.getFunction(candidate.link_name(interner));
+                    llvm::Function* destructor = module.getFunction(candidate.link_name(interner));
+                    if (!destructor || destructor->arg_size() != 1) {
+                        return std::unexpected(unsupported("Invalid destructor declaration"));
+                    }
+                    builder.CreateCall(destructor, {address});
+                    break;
                 }
-                return nullptr;
+
+                llvm::StructType* class_type = class_types.at(type.name);
+                for (usize reverse_index = declaration->data_members.size(); reverse_index > 0; --reverse_index) {
+                    const intermediate::DataMemberDecl& member = declaration->data_members[reverse_index - 1];
+                    if (member.is_static) continue;
+                    const auto field_index = member_index(*declaration, member.name);
+                    if (!field_index) return std::unexpected(unsupported("Missing class member layout index"));
+                    const std::array<llvm::Value*, 2> indices{
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), *field_index)};
+                    llvm::Value* field_address = builder.CreateInBoundsGEP(
+                        class_type, address, indices, "class.member.destroy");
+                    auto destroyed = destroy_subobject(member.type, field_address);
+                    if (!destroyed) return std::unexpected(destroyed.error());
+                }
+                return {};
             };
             auto emit_cleanups_to = [&](usize depth) -> core::Result<void> {
                 if (depth > cleanups.size()) {
@@ -208,17 +251,15 @@ namespace backend {
                 }
                 for (usize index = cleanups.size(); index > depth; --index) {
                     const CleanupAction& cleanup = cleanups[index - 1];
-                    if (!cleanup.destructor || cleanup.destructor->arg_size() != 1) {
-                        return std::unexpected(unsupported("Invalid destructor declaration"));
-                    }
-                    builder.CreateCall(cleanup.destructor, {cleanup.object});
+                    auto destroyed = destroy_subobject(cleanup.type, cleanup.object);
+                    if (!destroyed) return std::unexpected(destroyed.error());
                 }
                 cleanups.resize(depth);
                 return {};
             };
             auto register_cleanup = [&](const intermediate::TypeSyntax& type, llvm::Value* object) {
-                if (llvm::Function* destructor = destructor_for(type)) {
-                    cleanups.push_back(CleanupAction{object, destructor});
+                if (type.pointer_depth == 0 && class_types.contains(type.name)) {
+                    cleanups.push_back(CleanupAction{object, type});
                 }
             };
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID, llvm::Type*)> emit;
@@ -1273,6 +1314,108 @@ namespace backend {
                 }
                 return std::unexpected(unsupported("Unsupported expression"));
             };
+
+            if (function.is_constructor && function.owner_class) {
+                const std::string class_name(interner.find(*function.owner_class));
+                const intermediate::ClassDecl* declaration = class_declaration(class_name);
+                const auto receiver = locals.find("this");
+                if (!declaration || receiver == locals.end()) {
+                    return std::unexpected(unsupported("Constructor is missing its class object"));
+                }
+
+                std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
+                                                   std::optional<intermediate::Expr::ID>)> initialize_subobject;
+                initialize_subobject = [&](const intermediate::TypeSyntax& type, llvm::Value* address,
+                                           std::optional<intermediate::Expr::ID> initializer)
+                    -> core::Result<void> {
+                    if (!type.array_extents.empty()) {
+                        if (initializer) {
+                            return std::unexpected(unsupported("Array member initializers are not supported yet"));
+                        }
+                        llvm::Type* array_type = lower_type(type, context, class_types);
+                        if (!array_type || !array_type->isArrayTy()) {
+                            return std::unexpected(unsupported("Invalid array member type"));
+                        }
+                        intermediate::TypeSyntax element_type = type;
+                        const usize count = element_type.array_extents.front();
+                        element_type.array_extents.erase(element_type.array_extents.begin());
+                        for (usize index = 0; index < count; ++index) {
+                            const std::array<llvm::Value*, 2> indices{
+                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                            llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                array_type, address, indices, "array.member.initialize");
+                            auto initialized = initialize_subobject(element_type, element_address, std::nullopt);
+                            if (!initialized) return std::unexpected(initialized.error());
+                        }
+                        return {};
+                    }
+
+                    if (type.pointer_depth == 0 && class_types.contains(type.name)) {
+                        if (initializer) {
+                            return std::unexpected(unsupported(
+                                "Class-valued member initializers are not supported yet"));
+                        }
+                        const intermediate::ClassDecl* member_class = class_declaration(type.name);
+                        if (!member_class) return std::unexpected(unsupported("Missing member class definition"));
+                        const intermediate::FunctionDecl* default_constructor = nullptr;
+                        for (const intermediate::MemberFunctionDecl& method : member_class->member_functions) {
+                            const intermediate::FunctionDecl& candidate = ast.get<intermediate::FunctionDecl>(method.function);
+                            if (!candidate.is_constructor || candidate.parameters.size() != 1) continue;
+                            if (default_constructor) {
+                                return std::unexpected(unsupported("Ambiguous default constructor for member"));
+                            }
+                            default_constructor = &candidate;
+                        }
+                        if (!default_constructor) {
+                            return std::unexpected(unsupported("Class-valued member has no default constructor"));
+                        }
+                        llvm::Function* target = module.getFunction(default_constructor->link_name(interner));
+                        if (!target || target->arg_size() != 1) {
+                            return std::unexpected(unsupported("Invalid member default constructor"));
+                        }
+                        builder.CreateCall(target, {address});
+                        return {};
+                    }
+
+                    llvm::Type* llvm_type = lower_type(type, context, class_types);
+                    if (!llvm_type || llvm_type->isVoidTy()) {
+                        return std::unexpected(unsupported("Invalid member type during initialization"));
+                    }
+                    llvm::Value* value = nullptr;
+                    if (initializer) {
+                        auto emitted = emit(*initializer, llvm_type);
+                        if (!emitted) return std::unexpected(emitted.error());
+                        value = *emitted;
+                    } else {
+                        value = llvm::Constant::getNullValue(llvm_type);
+                    }
+                    builder.CreateStore(value, address);
+                    return {};
+                };
+
+                llvm::StructType* class_type = class_types.at(class_name);
+                for (const intermediate::DataMemberDecl& member : declaration->data_members) {
+                    if (member.is_static) continue;
+                    const auto field_index = member_index(*declaration, member.name);
+                    if (!field_index) return std::unexpected(unsupported("Missing class member layout index"));
+                    const std::array<llvm::Value*, 2> indices{
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), *field_index)};
+                    llvm::Value* field_address = builder.CreateInBoundsGEP(
+                        class_type, receiver->second.slot, indices, "class.member.initialize");
+                    const auto initializer = std::find_if(function.member_initializers.begin(),
+                        function.member_initializers.end(), [&](const intermediate::MemberInitializer& candidate) {
+                            return interner.find(candidate.member) == interner.find(member.name);
+                        });
+                    const std::optional<intermediate::Expr::ID> initializer_value =
+                        initializer == function.member_initializers.end()
+                            ? std::nullopt
+                            : std::optional<intermediate::Expr::ID>(initializer->value);
+                    auto initialized = initialize_subobject(member.type, field_address, initializer_value);
+                    if (!initialized) return std::unexpected(initialized.error());
+                }
+            }
 
             struct LoopTarget {
                 llvm::BasicBlock* break_target;
