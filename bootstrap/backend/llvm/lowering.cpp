@@ -149,7 +149,9 @@ namespace backend {
         };
         const auto validate_array_type = [&](const intermediate::TypeSyntax& type) -> core::Result<void> {
             if (type.array_extents.empty()) return {};
-            llvm::Type* array_type = lower_type(type, context, class_types);
+            intermediate::TypeSyntax array = type;
+            array.is_slice = false;
+            llvm::Type* array_type = lower_type(array, context, class_types);
             if (!array_type || !array_type->isArrayTy()) {
                 return std::unexpected(unsupported("Invalid fixed-array type during addressability check"));
             }
