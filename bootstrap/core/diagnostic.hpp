@@ -4,9 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <expected>
 #include <format>
 #include <iostream>
+#include <limits>
+#include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -82,6 +87,40 @@ namespace core {
         usize length{};
     };
 
+    enum class SourceLabelStyle { primary, secondary, explanation };
+
+    struct SourceLabel {
+        SourceSpan span;
+        std::string message;
+        SourceLabelStyle style = SourceLabelStyle::secondary;
+    };
+
+    struct DiagnosticSuggestion {
+        std::string message;
+        SourceSpan insertion_point;
+        std::string insertion;
+        bool machine_applicable = true;
+    };
+
+    enum class DiagnosticFormat { rich, compact, plain, json };
+    enum class SyntaxHighlightStyle { keyword, type_name, literal, identifier };
+    enum class DiagnosticColorDepth { none, ansi16, ansi256, truecolor };
+
+    struct SyntaxHighlight {
+        SourceSpan span;
+        SyntaxHighlightStyle style;
+    };
+
+    struct DiagnosticOptions {
+        DiagnosticFormat format = DiagnosticFormat::rich;
+        usize terminal_width = 0;
+        bool color = false;
+        DiagnosticColorDepth color_depth = DiagnosticColorDepth::none;
+        bool hyperlinks = false;
+        bool unicode = true;
+        std::string_view failure_message;
+    };
+
     class Error {
       public:
         Error(ErrorCode code, SourceSpan span, std::string message = {})
@@ -93,11 +132,39 @@ namespace core {
         const std::error_code& code() const noexcept { return code_; }
         SourceSpan span() const noexcept { return span_; }
         const std::string& message() const noexcept { return message_; }
+        const std::vector<SourceLabel>& labels() const noexcept { return labels_; }
+        const std::vector<std::string>& notes() const noexcept { return notes_; }
+        const std::vector<std::string>& help() const noexcept { return help_; }
+        const std::vector<DiagnosticSuggestion>& suggestions() const noexcept { return suggestions_; }
+
+        Error& add_label(SourceSpan span, std::string message, SourceLabelStyle style = SourceLabelStyle::secondary) {
+            labels_.push_back(SourceLabel{span, std::move(message), style});
+            return *this;
+        }
+
+        Error& add_help(std::string message) {
+            help_.push_back(std::move(message));
+            return *this;
+        }
+
+        Error& add_note(std::string message) {
+            notes_.push_back(std::move(message));
+            return *this;
+        }
+
+        Error& add_suggestion(std::string message, SourceSpan insertion_point, std::string insertion) {
+            suggestions_.push_back(DiagnosticSuggestion{std::move(message), insertion_point, std::move(insertion)});
+            return *this;
+        }
 
       private:
         std::error_code code_;
         SourceSpan span_;
         std::string message_;
+        std::vector<SourceLabel> labels_;
+        std::vector<std::string> notes_;
+        std::vector<std::string> help_;
+        std::vector<DiagnosticSuggestion> suggestions_;
     };
 
     struct Warning {
@@ -113,7 +180,8 @@ namespace core {
     };
 
     inline void render_diagnostics(std::string_view source, std::string_view filename, const Diagnostics& diagnostics,
-                                   std::ostream& out) {
+                                   std::ostream& out, DiagnosticOptions options = {},
+                                   std::span<const SyntaxHighlight> highlights = {}) {
         struct Line {
             usize start;
             usize end;
@@ -139,15 +207,18 @@ namespace core {
                 const auto first = static_cast<unsigned char>(text[index]);
                 u32 codepoint = first;
                 usize length = 1;
-                if ((first & 0xE0) == 0xC0 && index + 1 < text.size()) {
+                if (first >= 0xC2 && first <= 0xDF && index + 1 < text.size()) {
                     codepoint = first & 0x1F;
                     length = 2;
-                } else if ((first & 0xF0) == 0xE0 && index + 2 < text.size()) {
+                } else if (first >= 0xE0 && first <= 0xEF && index + 2 < text.size()) {
                     codepoint = first & 0x0F;
                     length = 3;
-                } else if ((first & 0xF8) == 0xF0 && index + 3 < text.size()) {
+                } else if (first >= 0xF0 && first <= 0xF4 && index + 3 < text.size()) {
                     codepoint = first & 0x07;
                     length = 4;
+                } else if (first >= 0x80) {
+                    codepoint = 0xFFFD;
+                    length = 1;
                 }
                 bool valid = true;
                 for (usize continuation = 1; continuation < length; ++continuation) {
@@ -158,13 +229,40 @@ namespace core {
                     }
                     codepoint = (codepoint << 6) | (byte & 0x3F);
                 }
+                if ((length == 3 && codepoint < 0x800) || (length == 4 && codepoint < 0x10000) ||
+                    (codepoint >= 0xD800 && codepoint <= 0xDFFF) || codepoint > 0x10FFFF) {
+                    valid = false;
+                }
                 if (!valid) {
-                    codepoint = first;
+                    codepoint = 0xFFFD;
                     length = 1;
                 }
                 visitor(start, length, codepoint);
                 index += length;
             }
+        };
+
+        const auto safe_terminal_text = [&](std::string_view text) {
+            std::string safe;
+            for_each_codepoint(text, [&](usize start, usize length, u32 codepoint) {
+                const bool invalid_utf8 =
+                    codepoint == 0xFFFD && (length != 3 || static_cast<unsigned char>(text[start]) != 0xEF);
+                if (invalid_utf8) {
+                    safe += "�";
+                } else if (codepoint < 0x20 || (codepoint >= 0x7F && codepoint <= 0x9F)) {
+                    if (codepoint <= 0xFF) {
+                        safe += std::format("\\x{:02X}", codepoint);
+                    } else {
+                        safe += std::format("\\u{:04X}", codepoint);
+                    }
+                } else if ((codepoint >= 0x202A && codepoint <= 0x202E) || (codepoint >= 0x2066 && codepoint <= 0x2069) ||
+                           codepoint == 0x200E || codepoint == 0x200F) {
+                    safe += std::format("\\u{:04X}", codepoint);
+                } else {
+                    safe.append(text.substr(start, length));
+                }
+            });
+            return safe;
         };
 
         const auto is_combining = [](u32 codepoint) {
@@ -193,9 +291,8 @@ namespace core {
                        : 1;
         };
 
-        const auto expand_tabs = [&](std::string_view text) {
+        const auto expand_tabs = [&](std::string_view text, usize column = 0) {
             std::string result;
-            usize column = 0;
             for_each_codepoint(text, [&](usize start, usize length, u32 codepoint) {
                 if (codepoint == '\t') {
                     const usize spaces = 4 - (column % 4);
@@ -209,8 +306,91 @@ namespace core {
             return result;
         };
 
-        auto render = [&](std::string_view label, std::string_view code, SourceSpan span, const std::string& message) {
-            const usize offset = span.offset < source.size() ? span.offset : source.size();
+        const auto measure_width = [&](std::string_view text) {
+            usize width = 0;
+            for_each_codepoint(text, [&](usize, usize, u32 codepoint) { width += display_width(codepoint); });
+            return width;
+        };
+
+        const auto repeat = [](std::string_view symbol, usize count) {
+            std::string result;
+            result.reserve(symbol.size() * count);
+            for (usize index = 0; index < count; ++index) {
+                result.append(symbol);
+            }
+            return result;
+        };
+
+        const auto ansi_color = [&](std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+            if (!options.color || options.color_depth == DiagnosticColorDepth::none) {
+                return std::string{};
+            }
+            if (options.color_depth == DiagnosticColorDepth::truecolor) {
+                return std::format("\x1b[38;2;{};{};{}m", red, green, blue);
+            }
+            if (options.color_depth == DiagnosticColorDepth::ansi256) {
+                const auto channel = [](std::uint8_t value) { return static_cast<int>(std::lround(value * 5.0 / 255.0)); };
+                const int index = 16 + 36 * channel(red) + 6 * channel(green) + channel(blue);
+                return std::format("\x1b[38;5;{}m", index);
+            }
+            constexpr std::array<std::array<int, 3>, 16> palette{{
+                {0, 0, 0},
+                {128, 0, 0},
+                {0, 128, 0},
+                {128, 128, 0},
+                {0, 0, 128},
+                {128, 0, 128},
+                {0, 128, 128},
+                {192, 192, 192},
+                {128, 128, 128},
+                {255, 0, 0},
+                {0, 255, 0},
+                {255, 255, 0},
+                {0, 0, 255},
+                {255, 0, 255},
+                {0, 255, 255},
+                {255, 255, 255},
+            }};
+            usize best_index = 0;
+            u32 best_distance = std::numeric_limits<u32>::max();
+            for (usize index = 0; index < palette.size(); ++index) {
+                const int red_delta = static_cast<int>(red) - palette[index][0];
+                const int green_delta = static_cast<int>(green) - palette[index][1];
+                const int blue_delta = static_cast<int>(blue) - palette[index][2];
+                const u32 distance =
+                    static_cast<u32>(red_delta * red_delta + green_delta * green_delta + blue_delta * blue_delta);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best_index = index;
+                }
+            }
+            const int code = best_index < 8 ? 30 + static_cast<int>(best_index) : 90 + static_cast<int>(best_index - 8);
+            return std::format("\x1b[{}m", code);
+        };
+
+        const auto paint = [&](std::string_view text, std::uint8_t red, std::uint8_t green, std::uint8_t blue) {
+            const std::string ansi = ansi_color(red, green, blue);
+            if (ansi.empty()) {
+                return std::string(text);
+            }
+            return ansi + std::string(text) + "\x1b[0m";
+        };
+
+        const auto syntax_color = [](SyntaxHighlightStyle style) -> std::array<std::uint8_t, 3> {
+            switch (style) {
+            case SyntaxHighlightStyle::keyword:
+                return {197, 163, 232};
+            case SyntaxHighlightStyle::type_name:
+                return {118, 201, 196};
+            case SyntaxHighlightStyle::literal:
+                return {228, 203, 145};
+            case SyntaxHighlightStyle::identifier:
+                return {216, 220, 229};
+            }
+            return {216, 220, 229};
+        };
+
+        const auto line_for_offset = [&](usize offset) {
             usize line_index = 0;
             for (usize index = 1; index < lines.size(); ++index) {
                 if (lines[index].start > offset) {
@@ -218,41 +398,471 @@ namespace core {
                 }
                 line_index = index;
             }
-            const Line& current = lines[line_index];
-            const usize byte_column = std::min(offset - current.start, current.end - current.start);
-            const std::string_view line_prefix = source.substr(current.start, byte_column);
+            return line_index;
+        };
+
+        const auto source_column = [&](SourceSpan span) {
+            const usize offset = std::min(span.offset, source.size());
+            const usize line_index = line_for_offset(offset);
+            const Line& line = lines[line_index];
+            const usize byte_column = std::min(offset - line.start, line.end - line.start);
             usize column = 1;
-            for_each_codepoint(line_prefix, [&](usize, usize, u32) { ++column; });
-            usize marker_column = 0;
-            for_each_codepoint(line_prefix, [&](usize, usize, u32 codepoint) {
-                if (codepoint == '\t') {
-                    marker_column += 4 - (marker_column % 4);
+            for_each_codepoint(source.substr(line.start, byte_column), [&](usize, usize, u32) { ++column; });
+            return std::pair{line_index, column};
+        };
+
+        const auto file_uri = [&](std::string_view path) {
+            constexpr std::string_view hex = "0123456789ABCDEF";
+            const bool unc_path = path.starts_with("\\\\") || path.starts_with("//");
+            std::string uri = unc_path ? "file:" : !path.empty() && path.front() == '/' ? "file://" : "file:///";
+            for (const unsigned char character : path) {
+                if (character == '\\') {
+                    uri += '/';
+                } else if ((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+                           (character >= '0' && character <= '9') || character == '/' || character == ':' ||
+                           character == '-' || character == '_' || character == '.' || character == '~') {
+                    uri += static_cast<char>(character);
                 } else {
-                    marker_column += display_width(codepoint);
-                }
-            });
-            const usize first_line = line_index > 2 ? line_index - 2 : 0;
-            const usize last_line = std::min(lines.size() - 1, line_index + 2);
-            const usize line_number_width = std::to_string(last_line + 1).size();
-            out << filename << '(' << line_index + 1 << ',' << column << "): " << label << ' ' << code << ": "
-                << (message.empty() ? "diagnostic" : message) << "\n\n";
-            out << "  " << std::string(line_number_width, ' ') << " │\n";
-            for (usize index = first_line; index <= last_line; ++index) {
-                const Line& line = lines[index];
-                const std::string_view text = source.substr(line.start, line.end - line.start);
-                out << "  " << std::format("{:>{}}", index + 1, line_number_width) << " │ " << expand_tabs(text) << '\n';
-                if (index == line_index) {
-                    out << "  " << std::string(line_number_width, ' ') << " │ " << std::string(marker_column, ' ') << "^\n";
+                    uri += '%';
+                    uri += hex[character >> 4];
+                    uri += hex[character & 0x0F];
                 }
             }
-            out << "  " << std::string(line_number_width, ' ') << " │\n";
+            return uri;
         };
-        for (const auto& error : diagnostics.errors) {
-            render("error", diagnostic_code(static_cast<ErrorCode>(error.code().value())), error.span(),
-                   error.message().empty() ? error.code().message() : error.message());
+
+        struct VisualUnit {
+            std::string glyph;
+            usize width;
+            std::optional<std::array<std::uint8_t, 3>> color;
+            usize source_offset;
+        };
+
+        const auto build_visual_line = [&](usize line_index) {
+            const Line& line = lines[line_index];
+            std::vector<VisualUnit> units;
+            usize column = 0;
+            for_each_codepoint(
+                source.substr(line.start, line.end - line.start), [&](usize byte_offset, usize length, u32 codepoint) {
+                    const usize absolute_offset = line.start + byte_offset;
+                    std::optional<std::array<std::uint8_t, 3>> color;
+                    for (const SyntaxHighlight& highlight : highlights) {
+                        if (absolute_offset >= highlight.span.offset &&
+                            absolute_offset < highlight.span.offset + highlight.span.length) {
+                            color = syntax_color(highlight.style);
+                            break;
+                        }
+                    }
+                    if (codepoint == '\t') {
+                        const usize spaces = 4 - (column % 4);
+                        units.push_back(VisualUnit{std::string(spaces, ' '), spaces, std::nullopt, absolute_offset});
+                        column += spaces;
+                        return;
+                    }
+                    const std::string glyph = safe_terminal_text(source.substr(absolute_offset, length));
+                    const usize width = measure_width(glyph);
+                    if (width == 0 && !units.empty()) {
+                        units.back().glyph += glyph;
+                    } else {
+                        units.push_back(VisualUnit{glyph, width, color, absolute_offset});
+                        column += width;
+                    }
+                });
+            return units;
+        };
+
+        const auto column_for_offset = [](const std::vector<VisualUnit>& units, usize offset) {
+            usize column = 0;
+            for (const VisualUnit& unit : units) {
+                if (unit.source_offset >= offset) {
+                    break;
+                }
+                column += unit.width;
+            }
+            return column;
+        };
+
+        const auto render_visual_line = [&](const std::vector<VisualUnit>& units, usize view_start, usize view_width) {
+            const usize total_width =
+                std::accumulate(units.begin(), units.end(), usize{0},
+                                [](usize total, const VisualUnit& unit) { return total + unit.width; });
+            const bool clipped_left = view_start != 0;
+            const usize omission_width = options.unicode ? 1 : 3;
+            const usize width_without_left_marker = view_width - static_cast<usize>(clipped_left) * omission_width;
+            const bool clipped_right = view_start + width_without_left_marker < total_width;
+            const usize content_start = view_start;
+            const usize content_width = view_width - static_cast<usize>(clipped_left) * omission_width -
+                                        static_cast<usize>(clipped_right) * omission_width;
+            std::string rendered;
+            if (clipped_left) {
+                rendered += options.unicode ? "…" : "...";
+            }
+            usize column = 0;
+            usize end = content_start + content_width;
+            for (const VisualUnit& unit : units) {
+                const usize unit_start = column;
+                const usize unit_end = column + unit.width;
+                column = unit_end;
+                if (unit.width == 0 || unit_end <= content_start || unit_start >= end) {
+                    continue;
+                }
+                if (unit_start < content_start || unit_end > end) {
+                    continue;
+                }
+                rendered += paint(unit.glyph, 255, 255, 255);
+            }
+            if (clipped_right) {
+                rendered += options.unicode ? "…" : "...";
+            }
+            return rendered;
+        };
+
+        const auto escape_json = [&](std::string_view input) {
+            const std::string value = safe_terminal_text(input);
+            std::string escaped;
+            for (const char character : value) {
+                switch (character) {
+                case '"':
+                    escaped += "\\\"";
+                    break;
+                case '\\':
+                    escaped += "\\\\";
+                    break;
+                case '\b':
+                    escaped += "\\b";
+                    break;
+                case '\f':
+                    escaped += "\\f";
+                    break;
+                case '\n':
+                    escaped += "\\n";
+                    break;
+                case '\r':
+                    escaped += "\\r";
+                    break;
+                case '\t':
+                    escaped += "\\t";
+                    break;
+                default:
+                    if (static_cast<unsigned char>(character) < 0x20) {
+                        escaped +=
+                            std::format("\\u{:04x}", static_cast<unsigned int>(static_cast<unsigned char>(character)));
+                    } else {
+                        escaped += character;
+                    }
+                    break;
+                }
+            }
+            return escaped;
+        };
+
+        if (options.format == DiagnosticFormat::json) {
+            out << "{\"diagnostics\":[";
+            bool first = true;
+            const auto write_separator = [&]() {
+                if (!first) {
+                    out << ',';
+                }
+                first = false;
+            };
+            for (const Error& error : diagnostics.errors) {
+                write_separator();
+                const auto [line, column] = source_column(error.span());
+                out << "{\"severity\":\"error\",\"code\":\"" << diagnostic_code(static_cast<ErrorCode>(error.code().value()))
+                    << "\",\"message\":\"" << escape_json(error.message().empty() ? error.code().message() : error.message())
+                    << "\",\"file\":\"" << escape_json(filename) << "\",\"line\":" << line + 1 << ",\"column\":" << column
+                    << ",\"labels\":[";
+                for (usize index = 0; index < error.labels().size(); ++index) {
+                    if (index != 0) {
+                        out << ',';
+                    }
+                    const SourceLabel& label = error.labels()[index];
+                    const auto [label_line, label_column] = source_column(label.span);
+                    out << "{\"message\":\"" << escape_json(label.message) << "\",\"line\":" << label_line + 1
+                        << ",\"column\":" << label_column << ",\"length\":" << label.span.length << '}';
+                }
+                out << "],\"notes\":[";
+                for (usize index = 0; index < error.notes().size(); ++index) {
+                    if (index != 0) {
+                        out << ',';
+                    }
+                    out << '"' << escape_json(error.notes()[index]) << '"';
+                }
+                out << "],\"help\":[";
+                for (usize index = 0; index < error.help().size(); ++index) {
+                    if (index != 0) {
+                        out << ',';
+                    }
+                    out << '"' << escape_json(error.help()[index]) << '"';
+                }
+                out << "],\"suggestions\":[";
+                for (usize index = 0; index < error.suggestions().size(); ++index) {
+                    if (index != 0) {
+                        out << ',';
+                    }
+                    const DiagnosticSuggestion& suggestion = error.suggestions()[index];
+                    out << "{\"message\":\"" << escape_json(suggestion.message) << "\",\"insertion\":\""
+                        << escape_json(suggestion.insertion) << "\",\"offset\":" << suggestion.insertion_point.offset
+                        << ",\"machineApplicable\":" << (suggestion.machine_applicable ? "true" : "false") << '}';
+                }
+                out << "]}";
+            }
+            for (const Warning& warning : diagnostics.warnings) {
+                write_separator();
+                const auto [line, column] = source_column(warning.span);
+                out << "{\"severity\":\"warning\",\"code\":\"CAT2000\",\"message\":\"" << escape_json(warning.message)
+                    << "\",\"file\":\"" << escape_json(filename) << "\",\"line\":" << line + 1 << ",\"column\":" << column
+                    << '}';
+            }
+            out << "],\"success\":" << (diagnostics.has_errors() || !options.failure_message.empty() ? "false" : "true");
+            if (!options.failure_message.empty()) {
+                out << ",\"error\":\"" << escape_json(options.failure_message) << '"';
+            }
+            out << "}\n";
+            return;
         }
-        for (const auto& warning : diagnostics.warnings) {
-            render("warning", "CAT2000", warning.span, warning.message);
+
+        struct RenderMark {
+            SourceSpan span;
+            SourceLabelStyle style;
+            std::string message;
+        };
+
+        const auto render_frames = [&](const std::vector<RenderMark>& marks) {
+            std::vector<bool> rendered(marks.size(), false);
+            const usize line_number_width = std::to_string(lines.size()).size();
+            const usize gutter_width = line_number_width + 4;
+            const std::string_view vertical = options.unicode ? "┃" : "|";
+            const std::string_view boundary = options.unicode ? "━" : "-";
+            const std::string_view top_end = options.unicode ? "┓" : "+";
+            const std::string_view bottom_end = options.unicode ? "┛" : "+";
+            const usize path_separator = filename.find_last_of("/\\");
+            const std::string_view short_filename =
+                path_separator == std::string_view::npos ? filename : filename.substr(path_separator + 1);
+            const auto [primary_line, primary_column] = source_column(marks.front().span);
+            const std::string location_marker(gutter_width, ' ');
+            if (options.hyperlinks) {
+                out << "\x1b]8;;" << file_uri(filename) << "\x1b\\";
+            }
+            out << location_marker << safe_terminal_text(short_filename) << ':' << primary_line + 1 << ':' << primary_column;
+            if (options.hyperlinks) {
+                out << "\x1b]8;;\x1b\\";
+            }
+            out << '\n' << repeat(boundary, gutter_width) << top_end << '\n';
+
+            std::vector<std::pair<usize, usize>> contexts;
+            for (const RenderMark& mark : marks) {
+                const usize mark_line = line_for_offset(std::min(mark.span.offset, source.size()));
+                contexts.emplace_back(mark_line > 2 ? mark_line - 2 : 0, std::min(lines.size() - 1, mark_line + 2));
+            }
+            std::sort(contexts.begin(), contexts.end());
+            std::vector<std::pair<usize, usize>> merged_contexts;
+            for (const auto& context : contexts) {
+                if (merged_contexts.empty() || context.first > merged_contexts.back().second + 1) {
+                    merged_contexts.push_back(context);
+                } else {
+                    merged_contexts.back().second = std::max(merged_contexts.back().second, context.second);
+                }
+            }
+
+            const auto render_source_row = [&](usize line_index, usize focus_index) {
+                const Line& line = lines[line_index];
+                const std::vector<VisualUnit> units = build_visual_line(line_index);
+                const usize total_width =
+                    std::accumulate(units.begin(), units.end(), usize{0},
+                                    [](usize total, const VisualUnit& unit) { return total + unit.width; });
+                const usize prefix_width = line_number_width + 6;
+                const usize view_width =
+                    options.terminal_width == 0
+                        ? std::max<usize>(total_width, 1)
+                        : std::max<usize>(8,
+                                          options.terminal_width > prefix_width ? options.terminal_width - prefix_width : 8);
+                usize view_start = 0;
+                if (total_width > view_width && focus_index < marks.size()) {
+                    const usize offset = std::min(marks[focus_index].span.offset, source.size());
+                    const usize target = column_for_offset(units, offset);
+                    view_start = target > view_width / 3 ? target - view_width / 3 : 0;
+                    view_start = std::min(view_start, total_width - view_width);
+                    usize column = 0;
+                    for (const VisualUnit& unit : units) {
+                        if (view_start > column && view_start < column + unit.width) {
+                            view_start = column;
+                            break;
+                        }
+                        column += unit.width;
+                    }
+                }
+
+                const usize omission_width = options.unicode ? 1 : 3;
+                const bool clipped_left = view_start != 0;
+                const usize content_width = view_width - static_cast<usize>(clipped_left) * omission_width;
+                const bool clipped_right = view_start + content_width < total_width;
+                const usize visible_content_width = content_width - static_cast<usize>(clipped_right) * omission_width;
+                out << "  " << std::format("{:>{}}", line_index + 1, line_number_width) << "  " << vertical << ' '
+                    << render_visual_line(units, view_start, view_width) << '\n';
+
+                for (usize mark_index = 0; mark_index < marks.size(); ++mark_index) {
+                    if (rendered[mark_index]) {
+                        continue;
+                    }
+                    const RenderMark& mark = marks[mark_index];
+                    const usize offset = std::min(mark.span.offset, source.size());
+                    if (line_for_offset(offset) != line_index) {
+                        continue;
+                    }
+                    const usize marker_column = column_for_offset(units, offset);
+                    const usize source_end = std::min(offset + mark.span.length, source.size());
+                    const usize marker_width =
+                        mark.span.length == 0
+                            ? 1
+                            : std::max(std::accumulate(units.begin(), units.end(), usize{0},
+                                                       [&](usize width, const VisualUnit& unit) {
+                                                           return width + (unit.source_offset >= offset &&
+                                                                                   unit.source_offset < source_end
+                                                                               ? unit.width
+                                                                               : 0);
+                                                       }),
+                                       usize{1});
+                    const usize span_end_column = marker_column + marker_width;
+                    const usize view_end = view_start + visible_content_width;
+                    const usize visible_start = std::max(marker_column, view_start);
+                    const usize visible_end = mark.span.length == 0
+                                                  ? (marker_column <= view_end ? marker_column + 1 : marker_column)
+                                                  : std::min(span_end_column, view_end);
+                    if (visible_end <= visible_start) {
+                        continue;
+                    }
+
+                    const usize marker_column_in_view =
+                        static_cast<usize>(clipped_left) * omission_width + visible_start - view_start;
+                    const usize visible_marker_width = visible_end - visible_start;
+                    const std::string marker = repeat(options.unicode ? "‾" : "~", visible_marker_width);
+                    out << "  " << std::string(line_number_width, ' ') << "  " << vertical << ' '
+                        << std::string(marker_column_in_view, ' ');
+                    if (mark.style == SourceLabelStyle::primary) {
+                        out << paint(marker, 232, 93, 85);
+                    } else {
+                        out << marker;
+                    }
+                    out << '\n';
+                    if (!mark.message.empty()) {
+                        const std::string connector = options.unicode ? "╰" + repeat("─", visible_marker_width) : "\\-";
+                        out << "  " << std::string(line_number_width, ' ') << "  " << vertical << ' '
+                            << std::string(marker_column_in_view, ' ') << connector << ' ' << mark.message << '\n';
+                    }
+                    rendered[mark_index] = true;
+                }
+            };
+
+            usize previous_end = 0;
+            bool first_context = true;
+            for (const auto& [first_line, last_line] : merged_contexts) {
+                if (!first_context && first_line > previous_end) {
+                    out << "  " << std::string(line_number_width + 2, ' ') << vertical << ' '
+                        << (options.unicode ? "…" : "...") << '\n';
+                }
+                for (usize line_index = first_line; line_index <= last_line; ++line_index) {
+                    usize focus_index = marks.size();
+                    for (usize mark_index = 0; mark_index < marks.size(); ++mark_index) {
+                        if (!rendered[mark_index] &&
+                            line_for_offset(std::min(marks[mark_index].span.offset, source.size())) == line_index) {
+                            focus_index = mark_index;
+                            break;
+                        }
+                    }
+                    render_source_row(line_index, focus_index);
+                }
+                previous_end = last_line + 1;
+                first_context = false;
+            }
+            for (usize mark_index = 0; mark_index < marks.size(); ++mark_index) {
+                if (!rendered[mark_index]) {
+                    render_source_row(line_for_offset(std::min(marks[mark_index].span.offset, source.size())), mark_index);
+                }
+            }
+            out << repeat(boundary, gutter_width) << bottom_end << '\n';
+        };
+        const auto render_suggestion = [&](const DiagnosticSuggestion& suggestion) {
+            const usize offset = std::min(suggestion.insertion_point.offset, source.size());
+            const usize line_index = line_for_offset(offset);
+            const Line& line = lines[line_index];
+            const usize local_offset = std::min(offset - line.start, line.end - line.start);
+            const std::string_view prefix = source.substr(line.start, local_offset);
+            const std::string_view suffix = source.substr(line.start + local_offset, line.end - line.start - local_offset);
+            const std::string visible_prefix = expand_tabs(prefix);
+            const usize insertion_column = measure_width(visible_prefix);
+            const std::string visible_insertion = expand_tabs(suggestion.insertion, insertion_column);
+            const std::string visible_suffix = expand_tabs(suffix, insertion_column + measure_width(visible_insertion));
+            const std::string_view add = options.unicode ? "+" : "+";
+            const std::string_view remove = options.unicode ? "−" : "-";
+            const std::string_view vertical = options.unicode ? "┃" : "|";
+            const std::string_view boundary = options.unicode ? "━" : "-";
+            const usize number_width = std::to_string(line_index + 1).size();
+            const usize frame_width = number_width + 4;
+            out << "  help " << (options.unicode ? "── " : "-- ") << suggestion.message << '\n'
+                << repeat(boundary, frame_width) << (options.unicode ? "┓" : "+") << '\n'
+                << "  " << std::format("{:>{}}", line_index + 1, number_width) << "  " << vertical << ' ' << remove << ' '
+                << expand_tabs(source.substr(line.start, line.end - line.start)) << '\n'
+                << "  " << std::format("{:>{}}", line_index + 1, number_width) << "  " << vertical << ' ' << add << ' '
+                << visible_prefix << visible_insertion << visible_suffix << '\n'
+                << "  " << std::string(number_width, ' ') << "  " << vertical << "   " << std::string(insertion_column, ' ')
+                << repeat(options.unicode ? "‾" : "~", std::max<usize>(measure_width(visible_insertion), usize{1})) << '\n'
+                << repeat(boundary, frame_width) << (options.unicode ? "┛" : "+") << '\n';
+            if (suggestion.machine_applicable) {
+                out << "  " << (options.unicode ? "◆" : "*") << " Machine-applicable correction\n";
+            }
+        };
+
+        bool first_diagnostic = true;
+        const auto start_diagnostic = [&]() {
+            if (!first_diagnostic) {
+                out << "  ────────────────────────────\n\n";
+            }
+            first_diagnostic = false;
+        };
+
+        const auto render_error = [&](const Error& error) {
+            start_diagnostic();
+            const auto [line_index, column] = source_column(error.span());
+            out << filename << '(' << line_index + 1 << ',' << column << "): error "
+                << diagnostic_code(static_cast<ErrorCode>(error.code().value())) << ": "
+                << (error.message().empty() ? error.code().message() : error.message()) << "\n\n";
+            if (options.format == DiagnosticFormat::compact) {
+                return;
+            }
+            std::vector<RenderMark> marks;
+            marks.push_back(RenderMark{error.span(), SourceLabelStyle::primary, {}});
+            for (const SourceLabel& label : error.labels()) {
+                marks.push_back(RenderMark{label.span, label.style, label.message});
+            }
+            render_frames(marks);
+            for (const std::string& note : error.notes()) {
+                out << "  note " << (options.unicode ? "── " : "-- ") << note << '\n';
+            }
+            for (const std::string& help : error.help()) {
+                out << "  help " << (options.unicode ? "── " : "-- ") << help << '\n';
+            }
+            for (const DiagnosticSuggestion& suggestion : error.suggestions()) {
+                render_suggestion(suggestion);
+            }
+        };
+
+        const auto render_warning = [&](const Warning& warning) {
+            start_diagnostic();
+            const auto [line_index, column] = source_column(warning.span);
+            out << filename << '(' << line_index + 1 << ',' << column << "): warning CAT2000: " << warning.message << "\n\n";
+            if (options.format == DiagnosticFormat::compact) {
+                return;
+            }
+            const std::vector<RenderMark> marks{RenderMark{warning.span, SourceLabelStyle::primary, {}}};
+            render_frames(marks);
+        };
+
+        for (const Error& error : diagnostics.errors) {
+            render_error(error);
+        }
+        for (const Warning& warning : diagnostics.warnings) {
+            render_warning(warning);
         }
     }
 

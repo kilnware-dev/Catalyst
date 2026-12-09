@@ -51,6 +51,14 @@ By default, the compiler writes an executable beside the source file (`hello.exe
 ./.build/debug/Catalyst ./examples/hello.cb -o ./hello
 ```
 
+## Diagnostics
+
+Diagnostics use a connected source frame by default. The first line keeps the `path(line,column): error ...` form so IDEs such as Visual Studio can navigate to the location. In a terminal, Catalyst colors the primary error span red and keeps the source and frame in the terminal's default foreground color.
+
+Choose a rendering profile with `--diagnostics=rich`, `--diagnostics=compact`, `--diagnostics=plain`, or `--diagnostics=json`. Compact output contains only the IDE-compatible diagnostic line. Plain output uses an ASCII gutter. JSON emits one structured document when a diagnostic is reported.
+
+Color is enabled automatically on terminals unless `NO_COLOR` is set. Use `--diagnostics-color=always` or `--diagnostics-color=never` to override that choice. `--diagnostics-width=<columns>` sets the source excerpt width, and `--diagnostics-ascii` selects ASCII frame characters. OSC 8 file links are enabled automatically in supported terminal emulators; `--diagnostics-hyperlinks=always` and `--diagnostics-hyperlinks=never` override detection.
+
 Catalyst lowers programs to LLVM bitcode in memory, reads that bitcode back through LLVM's C++ API, and uses LLVM's native target backend to emit machine code. On Windows, it links executables in-process with LLD's COFF linker and uses the installed toolchain libraries from the environment; it does not launch `cl.exe`. On other platforms, it invokes the configured C++ toolchain's linker driver. Choose a `.bc` output path to keep the LLVM bitcode, or `.o`/`.obj` to write a native object file. Any other output path produces an executable for the host target.
 
 ## Bootstrapping `cb`

@@ -653,6 +653,21 @@ namespace intermediate {
                 const auto expression_key = [](Expr::ID expression) {
                     return (static_cast<u64>(expression.kind.index()) << 32) | static_cast<u64>(expression.index.index());
                 };
+                const auto expression_source_span = [&](Expr::ID expression) {
+                    if (ast.template is<NameExpr>(expression)) {
+                        return ast.template get<NameExpr>(expression).span;
+                    }
+                    if (ast.template is<MemberExpr>(expression)) {
+                        return ast.template get<MemberExpr>(expression).span;
+                    }
+                    if (ast.template is<MemberCallExpr>(expression)) {
+                        return ast.template get<MemberCallExpr>(expression).span;
+                    }
+                    if (ast.template is<CallExpr>(expression)) {
+                        return ast.template get<CallExpr>(expression).callee_span;
+                    }
+                    return expression.span;
+                };
                 const auto operator_is_accessible = [&](const FunctionDecl& candidate, Expr::ID expression) {
                     if (!candidate.owner_class) {
                         return true;
@@ -1186,13 +1201,23 @@ namespace intermediate {
                         }
 
                         const bool receiver_is_mutable = is_mutable_designator(call.object) && !is_const_object(object_type);
+                        bool missing_mutable_permission = false;
+                        const FunctionDecl* mutating_overload = nullptr;
                         std::vector<Candidate> candidates;
                         std::unordered_set<std::string> seen_link_names;
                         for (const MemberFunctionDecl* method : named_methods) {
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method->function);
+                            const bool accessible = method->access == MemberAccess::public_access ||
+                                                    (function.owner_class && candidate.owner_class &&
+                                                     *function.owner_class == *candidate.owner_class);
+                            const bool missing_permission = candidate.has_object_parameter && candidate.object_is_mutable &&
+                                                            !call.requests_mutable_access && receiver_is_mutable &&
+                                                            accessible;
                             if (candidate.has_object_parameter &&
                                 candidate.object_is_mutable != call.requests_mutable_access) {
-                                continue;
+                                if (!missing_permission) {
+                                    continue;
+                                }
                             }
                             if (!candidate.has_object_parameter && call.requests_mutable_access) {
                                 continue;
@@ -1269,6 +1294,12 @@ namespace intermediate {
                                 continue;
                             }
 
+                            if (missing_permission) {
+                                missing_mutable_permission = true;
+                                mutating_overload = &candidate;
+                                continue;
+                            }
+
                             const std::string link_name = candidate.link_name(interner);
                             if (!seen_link_names.insert(link_name).second) {
                                 continue;
@@ -1308,8 +1339,23 @@ namespace intermediate {
                         }
 
                         if (!selected) {
-                            report_call_error(candidates.empty() ? "No member overload accepts these arguments"
-                                                                 : "Member overload resolution is ambiguous");
+                            if (candidates.empty() && missing_mutable_permission &&
+                                diagnosed_member_calls.insert(expression_key).second) {
+                                const core::SourceSpan receiver_span = expression_source_span(call.object);
+                                core::Error error(core::ErrorCode::SemanticError, call.span,
+                                                  "Mutation requires explicit permission");
+                                error.add_label(receiver_span, "mutable receiver required")
+                                    .add_help("Explicitly permit mutation with '@'.")
+                                    .add_suggestion("Insert the mutation marker.", receiver_span, "@");
+                                if (mutating_overload) {
+                                    error.add_label(mutating_overload->name_span, "method requires 'mut this'",
+                                                    core::SourceLabelStyle::explanation);
+                                }
+                                diagnostics.errors.push_back(std::move(error));
+                            } else {
+                                report_call_error(candidates.empty() ? "No member overload accepts these arguments"
+                                                                     : "Member overload resolution is ambiguous");
+                            }
                             return std::nullopt;
                         }
 
