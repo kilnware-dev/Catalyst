@@ -265,7 +265,7 @@ namespace intermediate {
                     const std::string type_name = member.type.name;
                     const auto member_class = classes.find(member.type.symbol);
 
-                    if (type_name == "void" && member.type.pointer_depth == 0) {
+                    if (member.type.builtin == BuiltinType::void_type && member.type.pointer_depth == 0) {
                         add_semantic_error(diagnostics, member.span, "A data member cannot have type void");
                     } else if (member_class != classes.end() && member.type.pointer_depth == 0 &&
                                !member_class->second->is_definition) {
@@ -2246,7 +2246,7 @@ namespace intermediate {
                                     continue;
                                 }
                                 const CallExpr& construction = ast.template get<CallExpr>(initializer->value);
-                                if (interner.find(construction.callee) != element_type.name) {
+                                if (construction.callee != element_type.symbol) {
                                     add_semantic_error(diagnostics, initializer->span,
                                                        "Member construction must name the declared member type");
                                     function.member_initialization_plan.push_back(std::move(plan));
