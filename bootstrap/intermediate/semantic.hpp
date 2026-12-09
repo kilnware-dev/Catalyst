@@ -2010,6 +2010,43 @@ namespace intermediate {
                 usize loop_depth = 0;
                 usize switch_depth = 0;
                 usize control_flow_depth = 0;
+                const auto is_class_array = [&](const TypeSyntax& type) {
+                    return type.pointer_depth == 0 && !type.array_extents.empty() &&
+                           classes.contains(type.name);
+                };
+                const auto analyze_array_return = [&](Expr::ID value) {
+                    if (!is_class_array(function.return_type)) return;
+
+                    if (ast.template is<NameExpr>(value)) {
+                        add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
+                            "Copy-returning class arrays are not supported yet; relocate the array with '$'");
+                        return;
+                    }
+                    if (!ast.template is<UnaryExpr>(value)) return;
+
+                    const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
+                    if (relocation.operation != frontend::Token::Kind::punc_dollar ||
+                        !ast.template is<NameExpr>(relocation.operand)) return;
+
+                    const NameExpr& name_expression = ast.template get<NameExpr>(relocation.operand);
+                    const std::string name(interner.find(name_expression.name));
+                    const auto local = locals.find(name);
+                    if (local == locals.end() || local->second.pointer_depth != 0 ||
+                        local->second.array_extents.empty() || !same_type(local->second, function.return_type)) {
+                        add_semantic_error(diagnostics, name_expression.span,
+                            "Class-array relocation return requires a local array of the declared return type");
+                        return;
+                    }
+                    if (abandoned_locals.contains(name) || relocated_locals.contains(name)) {
+                        add_semantic_error(diagnostics, name_expression.span,
+                            "Cannot return an abandoned or relocated array");
+                        return;
+                    }
+                    if (control_flow_depth != 0) {
+                        add_semantic_error(diagnostics, name_expression.span,
+                            "Class-array relocation returns inside control flow are not supported yet");
+                    }
+                };
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<VariableDeclGroup>(statement_id)) {
                         for (const Expr::ID declaration :
@@ -2596,6 +2633,7 @@ namespace intermediate {
                     if (ast.template is<ReturnStmt>(statement_id)) {
                         const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
                         require_live_abandoned_arrays_destroyed();
+                        if (statement.value) analyze_array_return(*statement.value);
                         if (statement.value) {
                             if (const auto array_name = directly_addressed_array(*statement.value)) {
                                 escaped_array_names.insert(*array_name);
@@ -2970,6 +3008,7 @@ namespace intermediate {
                         continue;
                     }
                     const Expr::ID return_value = *statement.value;
+                    analyze_array_return(return_value);
                     if (const auto array_name = directly_addressed_array(return_value)) {
                         escaped_array_names.insert(*array_name);
                     }

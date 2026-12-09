@@ -2301,6 +2301,31 @@ namespace backend {
                 }
                 auto value = emit_integer_conversion(*statement.value, function.return_type, return_type);
                 if (!value) return std::unexpected(value.error());
+                if (!function.return_type.array_extents.empty() &&
+                    function.return_type.pointer_depth == 0 &&
+                    class_types.contains(function.return_type.name) &&
+                    ast.is<intermediate::UnaryExpr>(*statement.value)) {
+                    const auto& relocation = ast.get<intermediate::UnaryExpr>(*statement.value);
+                    if (relocation.operation == frontend::Token::Kind::punc_dollar &&
+                        ast.is<intermediate::NameExpr>(relocation.operand)) {
+                        const std::string name(interner.find(
+                            ast.get<intermediate::NameExpr>(relocation.operand).name));
+                        const auto local = locals.find(name);
+                        if (local == locals.end()) {
+                            return std::unexpected(unsupported(
+                                "Relocated return refers to an unknown local array: " + name));
+                        }
+                        const auto cleanup = std::find_if(cleanups.rbegin(), cleanups.rend(),
+                            [&](const CleanupAction& candidate) {
+                                return candidate.object == local->second.slot;
+                            });
+                        if (cleanup == cleanups.rend()) {
+                            return std::unexpected(unsupported(
+                                "Relocated class-array return has no cleanup action"));
+                        }
+                        builder.CreateStore(llvm::ConstantInt::getFalse(context), cleanup->active);
+                    }
+                }
                 auto cleaned = emit_cleanups_to(0);
                 if (!cleaned) return std::unexpected(cleaned.error());
                 builder.CreateRet(*value);
