@@ -64,6 +64,8 @@ namespace intermediate {
         frontend::Token::Symbol callee{};
         core::SourceSpan callee_span{};
         std::vector<Expr::ID> arguments;
+        std::vector<bool> mutable_arguments;
+        std::optional<std::string> selected_link_name;
 
         static constexpr auto grammar = grammar::sequence(
             grammar::capture<&CallExpr::callee>(
@@ -98,9 +100,11 @@ namespace intermediate {
             auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
             if (!open_paren) return std::unexpected(open_paren.error());
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
+                const bool mutable_argument = parser.match(frontend::Token::Kind::punc_at);
                 auto argument = detail::parse_assignment_expression(parser, ast);
                 if (!argument) return std::unexpected(argument.error());
                 call.arguments.push_back(*argument);
+                call.mutable_arguments.push_back(mutable_argument);
                 if (!parser.match(frontend::Token::Kind::punc_comma)) break;
             }
             auto close_paren = parser.expect(frontend::Token::Kind::punc_rparen);

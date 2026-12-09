@@ -1343,30 +1343,45 @@ namespace backend {
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
                     const auto& call = ast.get<intermediate::CallExpr>(id);
-                    const std::string name(interner.find(call.callee));
+                    if (!call.selected_link_name) {
+                        return std::unexpected(unsupported("Function call has no selected overload"));
+                    }
+                    const std::string name(*call.selected_link_name);
                     llvm::Function* target = module.getFunction(name);
-                    if (!target) return std::unexpected(unsupported("Unknown function: " + name));
+                    if (!target) return std::unexpected(unsupported("Selected function was not declared: " + name));
                     const intermediate::FunctionDecl* declaration = nullptr;
                     for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == name) {
+                        if (candidate.link_name(interner) == *call.selected_link_name) {
                             declaration = &candidate;
                             break;
                         }
+                    }
+                    if (!declaration) {
+                        return std::unexpected(unsupported("Selected function metadata is missing: " + name));
                     }
                     const auto* signature = target->getFunctionType();
                     if (call.arguments.size() < signature->getNumParams() ||
                         (!signature->isVarArg() && call.arguments.size() != signature->getNumParams())) {
                         return std::unexpected(unsupported("Wrong number of arguments for function: " + name));
                     }
+                    if (call.mutable_arguments.size() != call.arguments.size()) {
+                        return std::unexpected(unsupported("Mutable-argument metadata is missing for: " + name));
+                    }
                     std::vector<llvm::Value*> arguments;
                     for (usize index = 0; index < call.arguments.size(); ++index) {
                         llvm::Type* parameter_type = index < signature->getNumParams()
                             ? signature->getParamType(static_cast<unsigned>(index)) : nullptr;
-                        core::Result<llvm::Value*> value = std::unexpected(
-                            unsupported("Missing function parameter metadata: " + name));
-                        if (declaration && index < declaration->parameters.size() &&
-                            !(declaration->parameters[index].type.is_mutable_qualified &&
-                              !declaration->parameters[index].type.is_slice)) {
+                        if (index < declaration->parameters.size() &&
+                            declaration->parameters[index].type.is_mutable_qualified &&
+                            !declaration->parameters[index].type.is_slice) {
+                            auto location = emit_lvalue(call.arguments[index]);
+                            if (!location) return std::unexpected(location.error());
+                            arguments.push_back(location->first);
+                            continue;
+                        }
+                        core::Result<llvm::Value*> value = std::unexpected(unsupported(
+                            "Missing function parameter metadata: " + name));
+                        if (index < declaration->parameters.size()) {
                             value = emit_integer_conversion(call.arguments[index],
                                 declaration->parameters[index].type, parameter_type);
                         } else {

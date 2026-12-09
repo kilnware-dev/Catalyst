@@ -130,7 +130,17 @@ namespace intermediate {
                 }
                 return result;
             }
-            if (!owner_class) return function_name;
+            if (!owner_class) {
+                if (c_linkage || function_name == "main") return function_name;
+
+                std::string result = "__cinnabar_fn_" + std::to_string(function_name.size()) + "_" +
+                    function_name + "_arity_" + std::to_string(parameters.size());
+                result += is_variadic ? "_variadic" : "_fixed";
+                for (const FunctionParameter& parameter : parameters) {
+                    append_mangled_type(result, parameter.type);
+                }
+                return result;
+            }
 
             const std::string class_name(interner.find(*owner_class));
             std::string result = "__cinnabar_member_" + std::to_string(class_name.size()) + "_" + class_name + "_" +
