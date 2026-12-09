@@ -8,12 +8,20 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace intermediate::ir {
 
     using TypeId = identifier<struct TypeIdTag>;
     using ClassId = identifier<struct ClassIdTag>;
+    using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
+
+    struct TemplateParameter {
+        TemplateParameterId id;
+        frontend::Token::Symbol name;
+        core::SourceSpan declaration_span{};
+    };
 
     enum class TypeKind { builtin, class_type, intrinsic, unresolved };
 
@@ -68,6 +76,16 @@ namespace intermediate::ir {
                    left.qualifiers.shape == right.qualifiers.shape;
         }
     };
+
+    struct TypePattern {
+        std::variant<TypeId, TemplateParameterId> base;
+        std::vector<TypePattern> type_arguments;
+        usize pointer_depth = 0;
+        std::optional<TypeQualifiers> qualifiers;
+        std::vector<usize> array_extents;
+    };
+
+    using TypeSubstitution = std::unordered_map<TemplateParameterId, TypeId, TemplateParameterId::Hash>;
 
     struct ClassField {
         std::string name;
@@ -166,6 +184,44 @@ namespace intermediate::ir {
                 return nullptr;
             }
             return &classes[index];
+        }
+
+        std::optional<TypeId> substitute_type(const TypePattern& pattern, const TypeSubstitution& substitution) {
+            TypeId base_type;
+            if (const auto* concrete = std::get_if<TypeId>(&pattern.base)) {
+                base_type = *concrete;
+            } else {
+                const auto binding = substitution.find(std::get<TemplateParameterId>(pattern.base));
+                if (binding == substitution.end()) {
+                    return std::nullopt;
+                }
+                base_type = binding->second;
+            }
+
+            const Type* base = find_type(base_type);
+            if (base == nullptr) {
+                return std::nullopt;
+            }
+
+            Type resolved = *base;
+            if (!pattern.type_arguments.empty()) {
+                resolved.type_arguments.clear();
+                resolved.type_arguments.reserve(pattern.type_arguments.size());
+                for (const TypePattern& argument : pattern.type_arguments) {
+                    const auto substituted_argument = substitute_type(argument, substitution);
+                    if (!substituted_argument) {
+                        return std::nullopt;
+                    }
+                    resolved.type_arguments.push_back(*substituted_argument);
+                }
+            }
+            resolved.pointer_depth += pattern.pointer_depth;
+            if (pattern.qualifiers) {
+                resolved.qualifiers = *pattern.qualifiers;
+            }
+            resolved.array_extents.insert(resolved.array_extents.end(), pattern.array_extents.begin(),
+                                          pattern.array_extents.end());
+            return intern_type(std::move(resolved));
         }
 
         const Function* find_function(FunctionDeclId id) const {
