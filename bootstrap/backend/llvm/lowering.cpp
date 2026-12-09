@@ -291,6 +291,14 @@ namespace backend {
                 }
                 if (ast.is<intermediate::BinaryExpr>(id)) {
                     const auto& binary = ast.get<intermediate::BinaryExpr>(id);
+                    if (binary.selected_link_name) {
+                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                            if (candidate.link_name(interner) == *binary.selected_link_name) {
+                                return candidate.return_type;
+                            }
+                        }
+                        return std::unexpected(unsupported("Selected binary operator metadata is missing"));
+                    }
                     if (binary.operation == frontend::Token::Kind::punc_comma) {
                         return type_of(binary.right);
                     }
@@ -352,6 +360,14 @@ namespace backend {
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& unary = ast.get<intermediate::UnaryExpr>(id);
+                    if (unary.selected_link_name) {
+                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                            if (candidate.link_name(interner) == *unary.selected_link_name) {
+                                return candidate.return_type;
+                            }
+                        }
+                        return std::unexpected(unsupported("Selected unary operator metadata is missing"));
+                    }
                     if (unary.operation == frontend::Token::Kind::punc_exclamation) {
                         auto operand_type = type_of(unary.operand);
                         if (operand_type && operand_type->pointer_depth == 0 &&
@@ -785,6 +801,8 @@ namespace backend {
                     const intermediate::FunctionDecl* selected_operator = nullptr;
                     bool ambiguous_operator = false;
                     for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (!expression.selected_link_name ||
+                            candidate.link_name(interner) != *expression.selected_link_name) continue;
                         if (!candidate.operator_kind || *candidate.operator_kind != expression.operation ||
                             candidate.parameters.size() != 1) {
                             continue;
@@ -1082,6 +1100,8 @@ namespace backend {
                     const intermediate::FunctionDecl* selected_operator = nullptr;
                     bool ambiguous_operator = false;
                     for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (!expression.selected_link_name ||
+                            candidate.link_name(interner) != *expression.selected_link_name) continue;
                         if (!candidate.operator_kind || *candidate.operator_kind != operation ||
                             candidate.parameters.size() != 2) {
                             continue;

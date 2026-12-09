@@ -19,11 +19,13 @@
 #include "expr/variable.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace intermediate {
 
@@ -467,6 +469,29 @@ namespace intermediate {
                 std::unordered_set<u64> diagnosed_pointer_differences;
                 std::unordered_set<u64> diagnosed_member_calls;
                 std::unordered_set<u64> diagnosed_function_calls;
+                std::unordered_set<u64> diagnosed_operator_access;
+                const auto operator_is_accessible = [&](const FunctionDecl& candidate, Expr::ID expression) {
+                    if (!candidate.owner_class) return true;
+                    const auto class_entry = classes.find(
+                        std::string(interner.find(*candidate.owner_class)));
+                    if (class_entry == classes.end()) return true;
+                    for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
+                        if (&ast.template get<FunctionDecl>(method.function) != &candidate) continue;
+                        const bool accessible = method.access == MemberAccess::public_access ||
+                            (function.owner_class && interner.find(*function.owner_class) ==
+                                interner.find(*candidate.owner_class));
+                        if (!accessible) {
+                            const u64 key = (static_cast<u64>(expression.kind.index()) << 32) |
+                                static_cast<u64>(expression.index.index());
+                            if (diagnosed_operator_access.insert(key).second) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "The selected operator is not accessible here");
+                            }
+                        }
+                        return accessible;
+                    }
+                    return true;
+                };
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
@@ -1038,39 +1063,87 @@ namespace intermediate {
                         return std::nullopt;
                     }
                     if (ast.template is<BinaryExpr>(expression)) {
-                        const BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
+                        BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
                         const auto operation = binary.operation;
-                        const auto matches_operand = [&](Expr::ID operand, const TypeSyntax& parameter_type,
-                                                         bool requires_mutable) {
+                        const auto operand_rank = [&](Expr::ID operand, const TypeSyntax& parameter_type,
+                                                      bool requires_mutable) -> std::optional<int> {
                             if (ast.template is<IntegerExpr>(operand)) {
                                 const auto integer_type = core::find_integer_type(parameter_type.name);
-                                return !requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
-                                    integer_type->can_represent(ast.template get<IntegerExpr>(operand).value);
+                                if (!requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(ast.template get<IntegerExpr>(operand).value)) {
+                                    return 2;
+                                }
+                                return std::nullopt;
                             }
                             if (ast.template is<BooleanExpr>(operand)) {
-                                return !requires_mutable && parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                                if (requires_mutable) return std::nullopt;
+                                return implicit_conversion_rank(TypeSyntax("bool"), parameter_type);
                             }
                             const auto operand_type = expression_type(operand);
-                            return operand_type && same_type(*operand_type, parameter_type) &&
-                                (!requires_mutable || (is_mutable_designator(operand) &&
-                                                       !is_const_object(*operand_type)));
+                            if (!operand_type || (requires_mutable &&
+                                (!is_mutable_designator(operand) || is_const_object(*operand_type)))) {
+                                return std::nullopt;
+                            }
+                            return implicit_conversion_rank(*operand_type, parameter_type);
                         };
-                        const FunctionDecl* selected_operator = nullptr;
-                        bool ambiguous_operator = false;
+                        struct OperatorCandidate {
+                            const FunctionDecl* function;
+                            std::array<int, 2> ranks;
+                        };
+                        std::vector<OperatorCandidate> operator_candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
                             if (!candidate.operator_kind || *candidate.operator_kind != operation ||
                                 candidate.parameters.size() != 2) continue;
+                            const auto left_type = expression_type(binary.left);
+                            if (candidate.owner_class && (!left_type || left_type->pointer_depth != 0 ||
+                                left_type->name != interner.find(*candidate.owner_class))) continue;
                             const bool left_mutable = candidate.has_object_parameter
-                                ? candidate.object_is_mutable
-                                : requires_mutable_access(candidate.parameters[0].type);
-                            if (matches_operand(binary.left, candidate.parameters[0].type, left_mutable) &&
-                                matches_operand(binary.right, candidate.parameters[1].type,
-                                                requires_mutable_access(candidate.parameters[1].type))) {
-                                if (selected_operator) ambiguous_operator = true;
+                                ? candidate.object_is_mutable : requires_mutable_access(candidate.parameters[0].type);
+                            const auto left_rank = operand_rank(binary.left, candidate.parameters[0].type, left_mutable);
+                            const auto right_rank = operand_rank(binary.right, candidate.parameters[1].type,
+                                requires_mutable_access(candidate.parameters[1].type));
+                            if (left_rank && right_rank) {
+                                operator_candidates.push_back(OperatorCandidate{&candidate, {*left_rank, *right_rank}});
+                            }
+                        }
+                        const auto better = [](const OperatorCandidate& left, const OperatorCandidate& right) {
+                            bool strictly_better = false;
+                            for (usize index = 0; index < left.ranks.size(); ++index) {
+                                if (left.ranks[index] > right.ranks[index]) return false;
+                                strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
+                            }
+                            return strictly_better;
+                        };
+                        const OperatorCandidate* selected_operator = nullptr;
+                        for (const OperatorCandidate& candidate : operator_candidates) {
+                            bool best = true;
+                            for (const OperatorCandidate& other : operator_candidates) {
+                                if (candidate.function != other.function && !better(candidate, other)) {
+                                    best = false;
+                                    break;
+                                }
+                            }
+                            if (best) {
+                                if (selected_operator) {
+                                    selected_operator = nullptr;
+                                    break;
+                                }
                                 selected_operator = &candidate;
                             }
                         }
-                        if (selected_operator && !ambiguous_operator) return selected_operator->return_type;
+                        const bool ambiguous_operator = !operator_candidates.empty() && !selected_operator;
+                        if (selected_operator) {
+                            if (!operator_is_accessible(*selected_operator->function, expression)) {
+                                return std::nullopt;
+                            }
+                            binary.selected_link_name = selected_operator->function->link_name(interner);
+                            return selected_operator->function->return_type;
+                        }
+                        if (ambiguous_operator) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "The binary operator overload is ambiguous");
+                            return std::nullopt;
+                        }
                         if (operation == frontend::Token::Kind::punc_comma && !ambiguous_operator) {
                             return expression_type(binary.right);
                         }
@@ -1120,7 +1193,7 @@ namespace intermediate {
                         return left_type;
                     }
                     if (ast.template is<UnaryExpr>(expression)) {
-                        const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
+                        UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
                         if (unary.operation == frontend::Token::Kind::punc_dollar) {
                             const auto operand_type = expression_type(unary.operand);
                             if (operand_type && !operand_type->array_extents.empty()) return operand_type;
@@ -1131,8 +1204,11 @@ namespace intermediate {
                                 escaped_array_names.insert(*array_name);
                             }
                         }
-                        const FunctionDecl* selected_operator = nullptr;
-                        bool ambiguous_operator = false;
+                        struct UnaryOperatorCandidate {
+                            const FunctionDecl* function;
+                            int rank;
+                        };
+                        std::vector<UnaryOperatorCandidate> operator_candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
                             if (!candidate.operator_kind || *candidate.operator_kind != unary.operation ||
                                 candidate.parameters.size() != 1) {
@@ -1141,27 +1217,57 @@ namespace intermediate {
                             const TypeSyntax& parameter_type = candidate.parameters.front().type;
                             const bool requires_mutable = candidate.has_object_parameter
                                 ? candidate.object_is_mutable : requires_mutable_access(parameter_type);
-                            bool matches = false;
+                            std::optional<int> rank;
                             if (ast.template is<IntegerExpr>(unary.operand)) {
                                 const auto integer_type = core::find_integer_type(parameter_type.name);
-                                matches = !requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
-                                    integer_type->can_represent(ast.template get<IntegerExpr>(unary.operand).value);
+                                if (!requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(ast.template get<IntegerExpr>(unary.operand).value)) {
+                                    rank = 2;
+                                }
                             } else if (ast.template is<BooleanExpr>(unary.operand)) {
-                                matches = !requires_mutable && parameter_type.name == "bool" && parameter_type.pointer_depth == 0;
+                                if (!requires_mutable) rank = implicit_conversion_rank(TypeSyntax("bool"), parameter_type);
                             } else if (const auto operand_type = expression_type(unary.operand)) {
-                                matches = same_type(*operand_type, parameter_type) &&
-                                    (!requires_mutable || (is_mutable_designator(unary.operand) &&
-                                                           !is_const_object(*operand_type)));
+                                if (!requires_mutable || (is_mutable_designator(unary.operand) &&
+                                                          !is_const_object(*operand_type))) {
+                                    rank = implicit_conversion_rank(*operand_type, parameter_type);
+                                }
                             }
-                            if (matches) {
+                            const auto operand_type = expression_type(unary.operand);
+                            if (candidate.owner_class && (!operand_type || operand_type->pointer_depth != 0 ||
+                                operand_type->name != interner.find(*candidate.owner_class))) continue;
+                            if (rank) {
+                                operator_candidates.push_back(UnaryOperatorCandidate{&candidate, *rank});
+                            }
+                        }
+                        const UnaryOperatorCandidate* selected_operator = nullptr;
+                        for (const UnaryOperatorCandidate& candidate : operator_candidates) {
+                            bool best = true;
+                            for (const UnaryOperatorCandidate& other : operator_candidates) {
+                                if (candidate.function != other.function && candidate.rank > other.rank) {
+                                    best = false;
+                                    break;
+                                }
+                            }
+                            if (best) {
                                 if (selected_operator) {
-                                    ambiguous_operator = true;
+                                    selected_operator = nullptr;
+                                    break;
                                 }
                                 selected_operator = &candidate;
                             }
                         }
-                        if (selected_operator && !ambiguous_operator) {
-                            return selected_operator->return_type;
+                        const bool ambiguous_operator = !operator_candidates.empty() && !selected_operator;
+                        if (selected_operator) {
+                            if (!operator_is_accessible(*selected_operator->function, expression)) {
+                                return std::nullopt;
+                            }
+                            unary.selected_link_name = selected_operator->function->link_name(interner);
+                            return selected_operator->function->return_type;
+                        }
+                        if (ambiguous_operator) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "The unary operator overload is ambiguous");
+                            return std::nullopt;
                         }
                         auto operand_type = expression_type(unary.operand);
                         if (ambiguous_operator || (operand_type && operand_type->pointer_depth == 0 &&
