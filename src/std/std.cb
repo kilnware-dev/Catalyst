@@ -1,0 +1,5 @@
+module std {
+	import "string.cb";
+}
+
+import <std>;

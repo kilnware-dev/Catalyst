@@ -4,12 +4,31 @@
 #include "intermediate/semantic.hpp"
 
 #include <filesystem>
+#include <chrono>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <exception>
 #include <string>
 #include <string_view>
+
+namespace {
+    class StageTimer {
+      public:
+        explicit StageTimer(std::string_view name) : name(name), start(std::chrono::steady_clock::now()) {}
+
+        ~StageTimer() {
+            const double elapsed = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            std::cerr << "[timing] " << name << ": " << std::fixed << std::setprecision(2) << elapsed << " ms\n";
+        }
+
+      private:
+        std::string_view name;
+        std::chrono::steady_clock::time_point start;
+    };
+}
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 4) {
@@ -40,13 +59,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    const std::string source = std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    StageTimer total_timer("total");
+    const std::string source = [&]() {
+        StageTimer timer("source loading");
+        return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }();
     const char* stage = "lexing";
     try {
-        const auto tokens = frontend::lex(source);
+        const auto tokens = [&]() {
+            StageTimer timer("lexing");
+            return frontend::lex(source);
+        }();
 
         stage = "parsing";
-        auto parsed = intermediate::parse_cinnabar(tokens);
+        auto parsed = [&]() {
+            StageTimer timer("parsing");
+            return intermediate::parse_cinnabar(tokens);
+        }();
 
         core::render_diagnostics(source, parsed.diagnostics, std::cerr);
         if (parsed.diagnostics.has_errors()) {
@@ -54,14 +83,20 @@ int main(int argc, char** argv) {
         }
 
         stage = "semantic analysis";
-        const core::Diagnostics semantic_diagnostics = intermediate::analyze(parsed.ast, tokens);
+        const core::Diagnostics semantic_diagnostics = [&]() {
+            StageTimer timer("semantic analysis");
+            return intermediate::analyze(parsed.ast, tokens);
+        }();
         core::render_diagnostics(source, semantic_diagnostics, std::cerr);
         if (semantic_diagnostics.has_errors()) {
             return 1;
         }
 
         stage = "code generation";
-        auto compilation = backend::compile(parsed, tokens, output_path);
+        auto compilation = [&]() {
+            StageTimer timer("code generation and linking");
+            return backend::compile(parsed, tokens, output_path);
+        }();
 
         if (!compilation) {
             std::cerr << "error: " << compilation.error().message() << '\n';
