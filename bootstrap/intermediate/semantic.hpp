@@ -64,6 +64,71 @@ namespace intermediate {
         using ClassDeclarations =
             std::unordered_map<frontend::Token::Symbol, const ClassDecl*, frontend::Token::Symbol::Hash>;
 
+        using ClassIds = std::unordered_map<frontend::Token::Symbol, ir::ClassId, frontend::Token::Symbol::Hash>;
+
+        class TypeIdentity {
+          public:
+            TypeIdentity(ir::Program& program, const ClassIds& class_ids) : program(program), class_ids(class_ids) {}
+
+            ir::TypeId intern(const TypeSyntax& syntax) {
+                ir::Type type;
+                if (syntax.intrinsic_type) {
+                    type.kind = ir::TypeKind::intrinsic;
+                    type.intrinsic_type = syntax.intrinsic_type;
+                    type.type_arguments.reserve(syntax.type_arguments.size());
+                    for (const TypeSyntax& argument : syntax.type_arguments) {
+                        type.type_arguments.push_back(intern(argument));
+                    }
+                } else if (const auto class_type = class_ids.find(syntax.symbol); class_type != class_ids.end()) {
+                    type.kind = ir::TypeKind::class_type;
+                    type.class_type = class_type->second;
+                } else {
+                    type.kind = syntax.builtin != BuiltinType::none ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
+                    type.builtin = syntax.builtin;
+                    type.unresolved_name = syntax.symbol;
+                }
+                type.pointer_depth = syntax.pointer_depth;
+                type.qualifiers.object_constness = syntax.qualifiers.object_constness;
+                type.qualifiers.access = syntax.qualifiers.access;
+                type.qualifiers.shape = syntax.qualifiers.shape;
+                type.array_extents = syntax.array_extents;
+                return program.intern_type(std::move(type));
+            }
+
+            bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
+                return intern(normalize_for_comparison(left)) == intern(normalize_for_comparison(right));
+            }
+
+            bool same_base_type(const TypeSyntax& left, const TypeSyntax& right) {
+                return intern(normalize_base(left)) == intern(normalize_base(right));
+            }
+
+          private:
+            static TypeSyntax normalize_for_comparison(TypeSyntax type) {
+                type.binding_constness = BindingConstness::mutable_binding;
+                type.qualifiers.access = AccessQualification::read_only;
+                if (type.pointer_depth == 0 && !type.qualifiers.is_slice()) {
+                    type.qualifiers.object_constness = ObjectConstness::mutable_object;
+                }
+                for (TypeSyntax& argument : type.type_arguments) {
+                    argument = normalize_for_comparison(std::move(argument));
+                }
+                return type;
+            }
+
+            static TypeSyntax normalize_base(TypeSyntax type) {
+                type.pointer_depth = 0;
+                type.qualifiers = {};
+                type.binding_constness = BindingConstness::mutable_binding;
+                type.array_extents.clear();
+                type.type_arguments.clear();
+                return type;
+            }
+
+            ir::Program& program;
+            const ClassIds& class_ids;
+        };
+
         inline void add_semantic_error(core::Diagnostics& diagnostics, core::SourceSpan span, std::string message) {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
@@ -153,20 +218,6 @@ namespace intermediate {
                    core::find_integer_type(type.builtin).has_value();
         }
 
-        inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
-            const bool same_type_arguments =
-                left.type_arguments.size() == right.type_arguments.size() &&
-                std::equal(left.type_arguments.begin(), left.type_arguments.end(), right.type_arguments.begin(),
-                           [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
-                               return same_type(left_argument, right_argument);
-                           });
-            return left.same_base_type(right) && left.pointer_depth == right.pointer_depth &&
-                   ((left.pointer_depth == 0 && !left.qualifiers.is_slice()) ||
-                    left.qualifiers.object_is_const() == right.qualifiers.object_is_const()) &&
-                   left.array_extents == right.array_extents && left.qualifiers.is_slice() == right.qualifiers.is_slice() &&
-                   same_type_arguments;
-        }
-
         inline bool is_const_object(const TypeSyntax& type) {
             return type.binding_constness == BindingConstness::const_binding ||
                    (type.qualifiers.object_is_const() && type.pointer_depth == 0 && !type.qualifiers.is_slice());
@@ -196,27 +247,28 @@ namespace intermediate {
             return core::can_represent_all_values(*source_integer, *target_integer);
         }
 
-        inline std::optional<int> implicit_conversion_rank(const TypeSyntax& source, const TypeSyntax& target) {
-            if (same_type(source, target)) {
+        inline std::optional<int> implicit_conversion_rank(const TypeSyntax& source, const TypeSyntax& target,
+                                                           TypeIdentity& types) {
+            if (types.same_type(source, target)) {
                 return 0;
             }
             if (is_integer_promotion(source, target)) {
                 return 1;
             }
 
-            if (source.pointer_depth == 1 && target.pointer_depth == 1 && source.same_base_type(target) &&
+            if (source.pointer_depth == 1 && target.pointer_depth == 1 && types.same_base_type(source, target) &&
                 !source.qualifiers.object_is_const() && target.qualifiers.object_is_const()) {
                 return 2;
             }
             if (target.qualifiers.is_slice() && source.array_extents.size() == target.array_extents.size() + 1 &&
                 std::equal(target.array_extents.begin(), target.array_extents.end(), source.array_extents.begin() + 1) &&
-                target.pointer_depth == source.pointer_depth && target.same_base_type(source) &&
+                target.pointer_depth == source.pointer_depth && types.same_base_type(target, source) &&
                 (!source.qualifiers.object_is_const() || target.qualifiers.object_is_const())) {
                 return 2;
             }
             if (source.qualifiers.is_slice() && target.qualifiers.is_slice() &&
                 source.array_extents == target.array_extents && source.pointer_depth == target.pointer_depth &&
-                source.same_base_type(target) &&
+                types.same_base_type(source, target) &&
                 (!source.qualifiers.object_is_const() || target.qualifiers.object_is_const())) {
                 return 2;
             }
@@ -230,12 +282,12 @@ namespace intermediate {
             return std::nullopt;
         }
 
-        inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
-            return implicit_conversion_rank(source, target).has_value();
+        inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target, TypeIdentity& types) {
+            return implicit_conversion_rank(source, target, types).has_value();
         }
 
-        inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
-            if (same_type(source, target)) {
+        inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target, TypeIdentity& types) {
+            if (types.same_type(source, target)) {
                 return true;
             }
             if (source.pointer_depth > 0 && target.pointer_depth > 0) {
@@ -251,7 +303,8 @@ namespace intermediate {
         }
 
         template <typename AST>
-        core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens) {
+        core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens, ir::Program& program,
+                                            const ClassIds& class_ids) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
             ClassDeclarations classes;
@@ -267,6 +320,20 @@ namespace intermediate {
                     add_semantic_error(diagnostics, declaration.name_span, "Duplicate class definition: " + name);
                 }
             }
+
+            TypeIdentity type_identity(program, class_ids);
+            const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
+                return type_identity.same_type(left, right);
+            };
+            const auto implicit_conversion_rank = [&](const TypeSyntax& source, const TypeSyntax& target) {
+                return detail::implicit_conversion_rank(source, target, type_identity);
+            };
+            const auto implicitly_convertible = [&](const TypeSyntax& source, const TypeSyntax& target) {
+                return detail::implicitly_convertible(source, target, type_identity);
+            };
+            const auto supported_explicit_cast = [&](const TypeSyntax& source, const TypeSyntax& target) {
+                return detail::supported_explicit_cast(source, target, type_identity);
+            };
 
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 if (!declaration.is_definition) {
@@ -563,6 +630,14 @@ namespace intermediate {
                 }
 
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
+                std::function<std::optional<TypeSyntax>(Expr::ID)> compute_expression_type;
+                expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                    const auto type = compute_expression_type(expression);
+                    if (type) {
+                        program.set_expression_type(expression, type_identity.intern(*type));
+                    }
+                    return type;
+                };
                 auto is_mutable_designator = [&](Expr::ID operand) {
                     return ast.template is<NameExpr>(operand) || ast.template is<MemberExpr>(operand) ||
                            ast.template is<SubscriptExpr>(operand) ||
@@ -603,7 +678,7 @@ namespace intermediate {
                     }
                     return true;
                 };
-                expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                compute_expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
                         const auto source_type = expression_type(cast.operand);
@@ -1670,7 +1745,7 @@ namespace intermediate {
                     const auto array = locals.find(origin->array_name);
                     return array != locals.end() && array->second.pointer_depth == 0 &&
                            array->second.array_extents.size() == 1 && array->second.array_extents.front() > origin->index &&
-                           array->second.same_base_type(target) && classes.contains(array->second.symbol) &&
+                           type_identity.same_base_type(array->second, target) && classes.contains(array->second.symbol) &&
                            (!is_const_object(array->second) || !requires_mutable_access(target)) &&
                            !abandoned_locals.contains(origin->array_name);
                 };
@@ -1691,7 +1766,7 @@ namespace intermediate {
                     const auto array = locals.find(*addressed_array);
                     if (array == locals.end() || array->second.pointer_depth != 0 ||
                         array->second.array_extents.size() != 1 || array->second.array_extents.front() <= origin->index ||
-                        !array->second.same_base_type(declaration.type) || array->second.pointer_depth != 0 ||
+                        !type_identity.same_base_type(array->second, declaration.type) || array->second.pointer_depth != 0 ||
                         !classes.contains(array->second.symbol) ||
                         (is_const_object(array->second) && requires_mutable_access(declaration.type)) ||
                         abandoned_locals.contains(*addressed_array)) {
@@ -3580,10 +3655,8 @@ namespace intermediate {
     template <typename AST>
     AnalysisResult analyze(AST& ast, const frontend::TokenBuffer& tokens) {
         AnalysisResult result;
-        result.diagnostics = detail::analyze_semantics(ast, tokens);
-
         const auto& interner = tokens.string_interner();
-        std::unordered_map<frontend::Token::Symbol, ir::ClassId, frontend::Token::Symbol::Hash> class_ids;
+        detail::ClassIds class_ids;
         const auto& class_declarations = ast.template pool<ClassDecl>();
         for (usize index = 0; index < class_declarations.size(); ++index) {
             const ClassDecl& declaration = class_declarations[index];
@@ -3609,31 +3682,10 @@ namespace intermediate {
             }
         }
 
-        std::function<ir::TypeId(const TypeSyntax&)> intern_type;
-        intern_type = [&](const TypeSyntax& syntax) {
-            ir::Type type;
-            if (syntax.intrinsic_type) {
-                type.kind = ir::TypeKind::intrinsic;
-                type.intrinsic_type = syntax.intrinsic_type;
-                type.type_arguments.reserve(syntax.type_arguments.size());
-                for (const TypeSyntax& argument : syntax.type_arguments) {
-                    type.type_arguments.push_back(intern_type(argument));
-                }
-            } else if (const auto class_type = class_ids.find(syntax.symbol); class_type != class_ids.end()) {
-                type.kind = ir::TypeKind::class_type;
-                type.class_type = class_type->second;
-            } else {
-                type.kind = syntax.builtin != BuiltinType::none ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
-                type.builtin = syntax.builtin;
-                type.unresolved_name = syntax.symbol;
-            }
-            type.pointer_depth = syntax.pointer_depth;
-            type.qualifiers.object_constness = syntax.qualifiers.object_constness;
-            type.qualifiers.access = syntax.qualifiers.access;
-            type.array_extents = syntax.array_extents;
-            type.qualifiers.shape = syntax.qualifiers.shape;
-            return result.program.intern_type(std::move(type));
-        };
+        result.diagnostics = detail::analyze_semantics(ast, tokens, result.program, class_ids);
+
+        detail::TypeIdentity type_identity(result.program, class_ids);
+        const auto intern_type = [&](const TypeSyntax& syntax) { return type_identity.intern(syntax); };
 
         for (ir::Class& class_type : result.program.classes) {
             if (!class_type.is_complete) {

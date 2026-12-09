@@ -62,13 +62,19 @@ namespace intermediate::ir {
         bool object_is_mutable = false;
     };
 
-    // This first IR slice carries validated class layouts and function
-    // signatures. Bodies remain connected to parser declarations until body
-    // lowering moves into the IR in later slices.
+    struct TypedExpression {
+        Expr::ID syntax_expression;
+        TypeId type;
+    };
+
+    // This IR slice carries validated layouts and signatures plus resolved
+    // expression result types. Bodies remain connected to parser declarations
+    // until body lowering moves into the IR in a later slice.
     struct Program {
         std::vector<Type> types;
         std::vector<Class> classes;
         std::vector<Function> functions;
+        std::vector<TypedExpression> typed_expressions;
 
         TypeId intern_type(Type type) {
             for (const Type& existing : types) {
@@ -79,6 +85,17 @@ namespace intermediate::ir {
             type.id = TypeId{static_cast<u32>(types.size() + 1)};
             types.push_back(std::move(type));
             return types.back().id;
+        }
+
+        void set_expression_type(Expr::ID expression, TypeId type) {
+            for (TypedExpression& existing : typed_expressions) {
+                if (existing.syntax_expression.kind == expression.kind &&
+                    existing.syntax_expression.index == expression.index) {
+                    existing.type = type;
+                    return;
+                }
+            }
+            typed_expressions.push_back(TypedExpression{expression, type});
         }
 
         const Type* find_type(TypeId id) const {
