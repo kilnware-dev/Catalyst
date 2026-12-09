@@ -26,6 +26,15 @@ namespace core {
         }
     };
 
+    inline bool can_represent_all_values(const IntegerType& source,
+                                         const IntegerType& destination) noexcept {
+        if (source.is_signed == destination.is_signed) {
+            return destination.bit_width >= source.bit_width;
+        }
+        return !source.is_signed && destination.is_signed &&
+               destination.bit_width > source.bit_width;
+    }
+
     inline constexpr std::array integer_types{
         IntegerType{"i08", 8, true},
         IntegerType{"i16", 16, true},

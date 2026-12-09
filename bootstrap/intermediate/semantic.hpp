@@ -103,13 +103,34 @@ namespace intermediate {
             return type.is_mutable_qualified && !type.is_slice;
         }
 
-        inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
-            if (same_type(source, target)) {
-                return true;
+        inline bool is_integer_promotion(const TypeSyntax& source, const TypeSyntax& target) {
+            if (source.pointer_depth != 0 || target.pointer_depth != 0 ||
+                !source.array_extents.empty() || !target.array_extents.empty() ||
+                source.is_slice || target.is_slice) {
+                return false;
             }
+
+            if (source.name == "bool") {
+                const auto target_integer = core::find_integer_type(target.name);
+                return target_integer && (target_integer->is_signed
+                    ? target_integer->bit_width > 1
+                    : target_integer->bit_width >= 1);
+            }
+
+            const auto source_integer = core::find_integer_type(source.name);
+            const auto target_integer = core::find_integer_type(target.name);
+            if (!source_integer || !target_integer) return false;
+            return core::can_represent_all_values(*source_integer, *target_integer);
+        }
+
+        inline std::optional<int> implicit_conversion_rank(const TypeSyntax& source,
+                                                           const TypeSyntax& target) {
+            if (same_type(source, target)) return 0;
+            if (is_integer_promotion(source, target)) return 1;
+
             if (source.pointer_depth == 1 && target.pointer_depth == 1 &&
                 source.name == target.name && !source.is_const && target.is_const) {
-                return true;
+                return 2;
             }
             if (target.is_slice &&
                 source.array_extents.size() == target.array_extents.size() + 1 &&
@@ -117,16 +138,24 @@ namespace intermediate {
                            source.array_extents.begin() + 1) &&
                 target.pointer_depth == source.pointer_depth && target.name == source.name &&
                 (!source.is_const || target.is_const)) {
-                return true;
+                return 2;
             }
             if (source.is_slice && target.is_slice &&
-                source.array_extents == target.array_extents && source.pointer_depth == target.pointer_depth &&
-                source.name == target.name && (!source.is_const || target.is_const)) {
-                return true;
+                source.array_extents == target.array_extents &&
+                source.pointer_depth == target.pointer_depth && source.name == target.name &&
+                (!source.is_const || target.is_const)) {
+                return 2;
             }
             const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
-            return source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
-                   target.name == "void" && (source.is_const == target.is_const || target.is_const);
+            if (source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
+                target.name == "void" && (source.is_const == target.is_const || target.is_const)) {
+                return 2;
+            }
+            return std::nullopt;
+        }
+
+        inline bool implicitly_convertible(const TypeSyntax& source, const TypeSyntax& target) {
+            return implicit_conversion_rank(source, target).has_value();
         }
 
         inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
@@ -174,6 +203,8 @@ namespace intermediate {
                     const auto type = core::find_integer_type(expected.name);
                     compatible = expected.pointer_depth == 0 && type &&
                                  type->can_represent(ast.template get<IntegerExpr>(argument).value);
+                } else if (ast.template is<BooleanExpr>(argument)) {
+                    compatible = implicitly_convertible(TypeSyntax("bool"), expected);
                 } else if (ast.template is<NameExpr>(argument)) {
                     const auto local = locals.find(std::string(tokens.string_interner().find(
                         ast.template get<NameExpr>(argument).name)));
@@ -541,7 +572,9 @@ namespace intermediate {
                                     viable = !requires_mutable && target.pointer_depth == 1 &&
                                         (target.name == "char" || target.name == "void");
                                 } else if (const auto source = expression_type(operand)) {
-                                    viable = implicitly_convertible(*source, target);
+                                    const auto rank = implicit_conversion_rank(*source, target);
+                                    // Operator overload selection does not yet rank promotion sequences.
+                                    viable = rank && *rank != 1;
                                     if (requires_mutable && (is_const_object(*source) ||
                                         (!ast.template is<NameExpr>(operand) &&
                                          !ast.template is<MemberExpr>(operand) &&
@@ -649,7 +682,9 @@ namespace intermediate {
                                     compatible = expected.pointer_depth == 1 &&
                                         (expected.name == "char" || expected.name == "void");
                                 } else if (const auto argument_type = expression_type(argument)) {
-                                    compatible = implicitly_convertible(*argument_type, expected);
+                                    const auto rank = implicit_conversion_rank(*argument_type, expected);
+                                    // Member overload selection still needs conversion ranking.
+                                    compatible = rank && *rank != 1;
                                 }
                                 if (!compatible) {
                                     add_semantic_error(diagnostics, call.span,
@@ -740,6 +775,17 @@ namespace intermediate {
                         }
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
+                        if (!left_type) return std::nullopt;
+                        if (right_type && !same_type(*left_type, *right_type)) return std::nullopt;
+                        if (!right_type) {
+                            if (!ast.template is<IntegerExpr>(binary.right)) return std::nullopt;
+                            const auto integer_type = core::find_integer_type(left_type->name);
+                            if (left_type->pointer_depth != 0 || !integer_type ||
+                                !integer_type->can_represent(
+                                    ast.template get<IntegerExpr>(binary.right).value)) {
+                                return std::nullopt;
+                            }
+                        }
                         if (operation == frontend::Token::Kind::punc_minus &&
                             ((left_type && left_type->pointer_depth > 0) ||
                              (right_type && right_type->pointer_depth > 0))) {
@@ -871,6 +917,29 @@ namespace intermediate {
                     return type && (type->pointer_depth != 0 || type->name == "bool" ||
                                     core::find_integer_type(type->name).has_value());
                 };
+                const auto can_initialize_from = [&](Expr::ID expression, const TypeSyntax& target) -> bool {
+                    if (ast.template is<IntegerExpr>(expression)) {
+                        const auto integer_type = core::find_integer_type(target.name);
+                        return target.pointer_depth == 0 && target.array_extents.empty() &&
+                               !target.is_slice && integer_type &&
+                               integer_type->can_represent(ast.template get<IntegerExpr>(expression).value);
+                    }
+                    if (ast.template is<BooleanExpr>(expression)) {
+                        return implicitly_convertible(TypeSyntax("bool"), target);
+                    }
+                    if (ast.template is<StringExpr>(expression)) {
+                        return target.pointer_depth == 1 &&
+                               (target.name == "char" || target.name == "void");
+                    }
+                    if (ast.template is<ConditionalExpr>(expression)) {
+                        const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
+                        if (!is_condition(conditional.condition)) return false;
+                        const auto source = expression_type(expression);
+                        return source && implicitly_convertible(*source, target);
+                    }
+                    const auto source = expression_type(expression);
+                    return source && implicitly_convertible(*source, target);
+                };
                 auto select_constructor = [&](VariableDecl& declaration,
                                               const std::vector<Expr::ID>& arguments,
                                               bool implicit_only) {
@@ -909,13 +978,11 @@ namespace intermediate {
                                     }
                                     element_ranks.push_back(2);
                                 } else if (const auto source = expression_type(element)) {
-                                    if (same_type(*source, element_type)) {
-                                        element_ranks.push_back(0);
-                                    } else if (implicitly_convertible(*source, element_type)) {
-                                        element_ranks.push_back(2);
-                                    } else {
+                                    const auto rank = implicit_conversion_rank(*source, element_type);
+                                    if (!rank) {
                                         return std::nullopt;
                                     }
+                                    element_ranks.push_back(*rank);
                                 } else {
                                     return std::nullopt;
                                 }
@@ -947,8 +1014,9 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         if (const auto source = expression_type(argument)) {
-                            if (same_type(*source, target)) return std::vector<int>{0};
-                            if (implicitly_convertible(*source, target)) return std::vector<int>{2};
+                            if (const auto rank = implicit_conversion_rank(*source, target)) {
+                                return std::vector<int>{*rank};
+                            }
                         }
                         return std::nullopt;
                     };
@@ -1167,7 +1235,7 @@ namespace intermediate {
                         compatible = declaration.type.pointer_depth == 0 && integer_type &&
                             integer_type->can_represent(ast.template get<IntegerExpr>(argument).value);
                     } else if (ast.template is<BooleanExpr>(argument)) {
-                        compatible = declaration.type.name == "bool" && declaration.type.pointer_depth == 0;
+                        compatible = implicitly_convertible(TypeSyntax("bool"), declaration.type);
                     } else if (ast.template is<StringExpr>(argument)) {
                         compatible = declaration.type.name == "char" && declaration.type.pointer_depth == 1;
                     } else {
@@ -1538,6 +1606,12 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
+                        } else if (declaration.initializer &&
+                                   ast.template is<BooleanExpr>(*declaration.initializer)) {
+                            if (!implicitly_convertible(TypeSyntax("bool"), declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "A boolean value cannot initialize " + describe_type(declaration.type));
+                            }
                         } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
                                    declaration.type.name != "char" && declaration.type.pointer_depth != 1) {
                             add_semantic_error(diagnostics, declaration.name_span,
@@ -1593,9 +1667,22 @@ namespace intermediate {
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (source_type && !implicitly_convertible(*source_type, declaration.type)) {
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The unary expression does not match the variable type");
+                            }
+                        } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The binary expression does not match the variable type");
+                            }
+                        } else if (declaration.initializer &&
+                                   ast.template is<ConditionalExpr>(*declaration.initializer)) {
+                            const auto source_type = expression_type(*declaration.initializer);
+                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The conditional expression does not match the variable type");
                             }
                         }
                         locals.emplace(name, declaration.type);
@@ -1618,9 +1705,6 @@ namespace intermediate {
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
-                        if (ast.template is<BinaryExpr>(assignment.value)) {
-                            expression_type(assignment.value);
-                        }
                         std::optional<TypeSyntax> target_type;
                         if (ast.template is<NameExpr>(assignment.target)) {
                             const NameExpr& target = ast.template get<NameExpr>(assignment.target);
@@ -1634,36 +1718,17 @@ namespace intermediate {
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<NameExpr>(assignment.value)) {
-                            const NameExpr& source_name = ast.template get<NameExpr>(assignment.value);
-                            const auto source = locals.find(std::string(interner.find(source_name.name)));
-                            if (source != locals.end() &&
-                                !implicitly_convertible(source->second, *target_type)) {
-                                add_semantic_error(diagnostics, source_name.span,
-                                    "Cannot assign " + describe_type(source->second) + " to " +
-                                    describe_type(*target_type));
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<CastExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, function.name_span,
-                                    "Cast result does not match the assignment target type");
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<SubscriptExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, function.name_span,
-                                    "Subscript result does not match the assignment target type");
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<UnaryExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, function.name_span,
-                                    "Unary result does not match the assignment target type");
-                            }
+                            !can_initialize_from(assignment.value, *target_type)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Assignment value cannot be converted to " + describe_type(*target_type));
+                        } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
+                                   ((ast.template is<IntegerExpr>(assignment.value) &&
+                                     !can_initialize_from(assignment.value, *target_type)) ||
+                                    (!ast.template is<IntegerExpr>(assignment.value) &&
+                                     (!expression_type(assignment.value) ||
+                                      !same_type(*expression_type(assignment.value), *target_type))))) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Compound assignment requires an operand of the target type");
                         }
                         return;
                     }
@@ -1792,6 +1857,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
+                        } else if (declaration.initializer &&
+                                   ast.template is<BooleanExpr>(*declaration.initializer)) {
+                            if (!declaration.is_inferred &&
+                                !implicitly_convertible(TypeSyntax("bool"), declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "A boolean value cannot initialize " + describe_type(declaration.type));
+                            }
                         } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0) {
                             add_semantic_error(diagnostics, declaration.name_span,
@@ -1862,14 +1934,21 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Unary initializer type does not match the variable type");
                             }
-                        } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer) &&
-                                   declaration.type.pointer_depth == 0 &&
-                                   !core::find_integer_type(declaration.type.name).has_value() &&
-                                   declaration.type.name != "bool") {
+                        } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
-                            if (!result_type || !same_type(*result_type, declaration.type)) {
+                            if (!result_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*result_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "The binary expression has no matching result for " + describe_type(declaration.type));
+                            }
+                        } else if (declaration.initializer &&
+                                   ast.template is<ConditionalExpr>(*declaration.initializer)) {
+                            const auto result_type = expression_type(*declaration.initializer);
+                            if (!result_type || (!declaration.is_inferred &&
+                                !implicitly_convertible(*result_type, declaration.type))) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "The conditional expression has no matching result for " +
+                                        describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0 && classes.contains(declaration.type.name)) {
@@ -1931,9 +2010,6 @@ namespace intermediate {
                     if (ast.template is<ConditionalExpr>(statement_id)) continue;
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
-                        if (ast.template is<BinaryExpr>(assignment.value)) {
-                            expression_type(assignment.value);
-                        }
                         std::optional<TypeSyntax> target_type;
                         core::SourceSpan target_span = function.name_span;
                         if (ast.template is<NameExpr>(assignment.target)) {
@@ -1956,36 +2032,17 @@ namespace intermediate {
                             add_semantic_error(diagnostics, target_span,
                                                "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<NameExpr>(assignment.value)) {
-                            const NameExpr& source_name = ast.template get<NameExpr>(assignment.value);
-                            const auto source = locals.find(std::string(interner.find(source_name.name)));
-                            if (source != locals.end() &&
-                                !implicitly_convertible(source->second, *target_type)) {
-                                add_semantic_error(diagnostics, source_name.span,
-                                    "Cannot assign " + describe_type(source->second) + " to " +
-                                    describe_type(*target_type));
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<CastExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, target_span,
-                                    "Cast result does not match the assignment target type");
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<SubscriptExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, target_span,
-                                    "Subscript result does not match the assignment target type");
-                            }
-                        } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                                   ast.template is<UnaryExpr>(assignment.value)) {
-                            const auto source_type = expression_type(assignment.value);
-                            if (!source_type || !implicitly_convertible(*source_type, *target_type)) {
-                                add_semantic_error(diagnostics, target_span,
-                                    "Unary result does not match the assignment target type");
-                            }
+                                   !can_initialize_from(assignment.value, *target_type)) {
+                            add_semantic_error(diagnostics, target_span,
+                                "Assignment value cannot be converted to " + describe_type(*target_type));
+                        } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
+                                   ((ast.template is<IntegerExpr>(assignment.value) &&
+                                     !can_initialize_from(assignment.value, *target_type)) ||
+                                    (!ast.template is<IntegerExpr>(assignment.value) &&
+                                     (!expression_type(assignment.value) ||
+                                      !same_type(*expression_type(assignment.value), *target_type))))) {
+                            add_semantic_error(diagnostics, target_span,
+                                "Compound assignment requires an operand of the target type");
                         }
                         continue;
                     }
@@ -2007,9 +2064,10 @@ namespace intermediate {
                     }
                     const Expr::ID return_value = *statement.value;
                     if (ast.template is<BooleanExpr>(return_value)) {
-                        if (function.return_type.name != "bool" || function.return_type.pointer_depth != 0) {
+                        if (!implicitly_convertible(TypeSyntax("bool"), function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                               "A boolean literal requires a bool return type");
+                                               "A boolean literal cannot be returned as " +
+                                                   describe_type(function.return_type));
                         }
                     } else if (ast.template is<IntegerExpr>(return_value)) {
                         const auto integer_type = core::find_integer_type(function.return_type.name);
@@ -2081,7 +2139,7 @@ namespace intermediate {
                     } else if (ast.template is<BinaryExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
                         if (result_type) {
-                            if (!same_type(*result_type, function.return_type)) {
+                            if (!implicitly_convertible(*result_type, function.return_type)) {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "Binary expression result does not match " + describe_type(function.return_type));
                             }
@@ -2115,18 +2173,12 @@ namespace intermediate {
                         const bool numeric_return = function.return_type.pointer_depth == 0 &&
                             (core::find_integer_type(function.return_type.name).has_value() ||
                              function.return_type.name == "bool");
-                        if (!numeric_return) {
+                        const auto result_type = expression_type(return_value);
+                        if (!numeric_return || !is_condition(conditional.condition) || !result_type ||
+                            !implicitly_convertible(*result_type, function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                               "A conditional expression cannot return " + describe_type(function.return_type));
-                        }
-                        for (const Expr::ID branch : {conditional.when_true, conditional.when_false}) {
-                            if (!ast.template is<IntegerExpr>(branch)) continue;
-                            const auto integer_type = core::find_integer_type(function.return_type.name);
-                            const u64 literal = ast.template get<IntegerExpr>(branch).value;
-                            if (!integer_type || !integer_type->can_represent(literal)) {
-                                add_semantic_error(diagnostics, function.name_span,
-                                                   "A conditional branch does not fit the return type");
-                            }
+                                "The conditional expression does not have a specified result type convertible to " +
+                                    describe_type(function.return_type));
                         }
                     } else if (ast.template is<AssignmentExpr>(return_value)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(return_value);

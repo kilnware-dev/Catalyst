@@ -268,11 +268,46 @@ namespace backend {
                 if (ast.is<intermediate::CastExpr>(id)) {
                     return ast.get<intermediate::CastExpr>(id).target_type;
                 }
+                if (ast.is<intermediate::BooleanExpr>(id)) return intermediate::TypeSyntax("bool");
                 if (ast.is<intermediate::NameExpr>(id)) {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
                     if (local == locals.end()) return std::unexpected(unsupported("Unknown local variable: " + name));
                     return local->second.type;
+                }
+                if (ast.is<intermediate::CallExpr>(id)) {
+                    const std::string name(interner.find(ast.get<intermediate::CallExpr>(id).callee));
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (candidate.link_name(interner) == name) return candidate.return_type;
+                    }
+                    return std::unexpected(unsupported("Unknown function result type: " + name));
+                }
+                if (ast.is<intermediate::AssignmentExpr>(id)) {
+                    return type_of(ast.get<intermediate::AssignmentExpr>(id).target);
+                }
+                if (ast.is<intermediate::BinaryExpr>(id)) {
+                    const auto& binary = ast.get<intermediate::BinaryExpr>(id);
+                    if (binary.operation == frontend::Token::Kind::punc_comma) {
+                        return type_of(binary.right);
+                    }
+                    auto operand_type = type_of(binary.left);
+                    auto right_type = type_of(binary.right);
+                    if ((operand_type && operand_type->pointer_depth == 0 &&
+                         class_types.contains(operand_type->name)) ||
+                        (right_type && right_type->pointer_depth == 0 &&
+                         class_types.contains(right_type->name))) {
+                        return std::unexpected(unsupported("Overloaded operator result type is not recorded"));
+                    }
+                    if (is_comparison_operator(binary.operation) || is_logical_operator(binary.operation)) {
+                        return intermediate::TypeSyntax("bool");
+                    }
+                    return operand_type;
+                }
+                if (ast.is<intermediate::ConditionalExpr>(id)) {
+                    const auto& conditional = ast.get<intermediate::ConditionalExpr>(id);
+                    auto true_type = type_of(conditional.when_true);
+                    if (true_type) return true_type;
+                    return type_of(conditional.when_false);
                 }
                 if (ast.is<intermediate::OperatorCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::OperatorCallExpr>(id);
@@ -313,6 +348,14 @@ namespace backend {
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& unary = ast.get<intermediate::UnaryExpr>(id);
+                    if (unary.operation == frontend::Token::Kind::punc_exclamation) {
+                        auto operand_type = type_of(unary.operand);
+                        if (operand_type && operand_type->pointer_depth == 0 &&
+                            class_types.contains(operand_type->name)) {
+                            return std::unexpected(unsupported("Overloaded operator result type is not recorded"));
+                        }
+                        return intermediate::TypeSyntax("bool");
+                    }
                     if (unary.operation == frontend::Token::Kind::punc_dollar) {
                         auto operand_type = type_of(unary.operand);
                         if (!operand_type || operand_type->array_extents.empty()) {
@@ -372,6 +415,74 @@ namespace backend {
                     return target->return_type;
                 }
                 return std::unexpected(unsupported("Expression is not an assignable value"));
+            };
+            std::function<core::Result<llvm::Value*>(intermediate::Expr::ID,
+                const intermediate::TypeSyntax&, llvm::Type*)> emit_integer_conversion;
+            emit_integer_conversion = [&](intermediate::Expr::ID id,
+                                          const intermediate::TypeSyntax& target_syntax,
+                                          llvm::Type* target_type) -> core::Result<llvm::Value*> {
+                if (ast.is<intermediate::IntegerExpr>(id)) {
+                    const auto target_integer = core::find_integer_type(target_syntax.name);
+                    const bool valid_target = target_syntax.pointer_depth == 0 &&
+                        target_syntax.array_extents.empty() && !target_syntax.is_slice &&
+                        target_integer && target_integer->can_represent(
+                            ast.get<intermediate::IntegerExpr>(id).value);
+                    if (!valid_target) {
+                        return std::unexpected(unsupported(
+                            "Integer literal is not representable in " + target_syntax.name));
+                    }
+                    return emit(id, target_type);
+                }
+                std::optional<intermediate::TypeSyntax> source_syntax;
+                if (ast.is<intermediate::ConditionalExpr>(id)) {
+                    const auto& conditional = ast.get<intermediate::ConditionalExpr>(id);
+                    auto true_type = type_of(conditional.when_true);
+                    auto false_type = type_of(conditional.when_false);
+                    if (!true_type || !false_type || true_type->name != false_type->name ||
+                        true_type->pointer_depth != false_type->pointer_depth ||
+                        true_type->array_extents != false_type->array_extents ||
+                        true_type->is_slice != false_type->is_slice ||
+                        (true_type->pointer_depth != 0 && true_type->is_const != false_type->is_const)) {
+                        return std::unexpected(unsupported(
+                            "Conditional expression branches do not have one type"));
+                    }
+                    source_syntax = *true_type;
+                } else {
+                    auto source_result = type_of(id);
+                    if (source_result) source_syntax = *source_result;
+                }
+                if (!source_syntax || source_syntax->pointer_depth != 0 ||
+                    !source_syntax->array_extents.empty() || source_syntax->is_slice ||
+                    target_syntax.pointer_depth != 0 || !target_syntax.array_extents.empty() ||
+                    target_syntax.is_slice || !target_type || !target_type->isIntegerTy()) {
+                    return emit(id, target_type);
+                }
+                if (source_syntax->name == target_syntax.name) return emit(id, target_type);
+
+                if (source_syntax->name == "bool") {
+                    const auto target_integer = core::find_integer_type(target_syntax.name);
+                    if (!target_integer || !target_integer->can_represent(1)) {
+                        return std::unexpected(unsupported("Invalid Boolean promotion reached LLVM lowering"));
+                    }
+                    auto value = emit(id, llvm::Type::getInt1Ty(context));
+                    if (!value) return std::unexpected(value.error());
+                    return builder.CreateZExt(*value, target_type, "bool.promote");
+                }
+
+                const auto source_integer = core::find_integer_type(source_syntax->name);
+                const auto target_integer = core::find_integer_type(target_syntax.name);
+                if (!source_integer || !target_integer ||
+                    !core::can_represent_all_values(*source_integer, *target_integer)) {
+                    return std::unexpected(unsupported("Invalid integer promotion reached LLVM lowering"));
+                }
+
+                if (source_integer->name == target_integer->name) return emit(id, target_type);
+
+                llvm::Type* source_type = lower_type(*source_syntax, context, class_types);
+                auto value = emit(id, source_type);
+                if (!value) return std::unexpected(value.error());
+                return builder.CreateIntCast(*value, target_type, source_integer->is_signed,
+                                             "integer.promote");
             };
             std::function<core::Result<std::pair<llvm::Value*, intermediate::TypeSyntax>>(
                 intermediate::Expr::ID)> emit_lvalue;
@@ -628,7 +739,8 @@ namespace backend {
                             if (!location) return std::unexpected(location.error());
                             arguments.push_back(location->first);
                         } else {
-                            auto value = emit(operands[index],
+                            auto value = emit_integer_conversion(operands[index],
+                                declaration->parameters[index].type,
                                 target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
                             if (!value) return std::unexpected(value.error());
                             arguments.push_back(*value);
@@ -729,7 +841,9 @@ namespace backend {
                             if (!location) return std::unexpected(location.error());
                             argument = location->first;
                         } else {
-                            auto value = emit(expression.operand, target->getFunctionType()->getParamType(0));
+                            auto value = emit_integer_conversion(expression.operand,
+                                selected_operator->parameters.front().type,
+                                target->getFunctionType()->getParamType(0));
                             if (!value) return std::unexpected(value.error());
                             argument = *value;
                         }
@@ -840,7 +954,14 @@ namespace backend {
                     auto location = emit_lvalue(assignment.target);
                     if (!location) return std::unexpected(location.error());
                     llvm::Type* type = lower_type(location->second, context, class_types);
-                    auto value = emit(assignment.value, type);
+                    core::Result<llvm::Value*> value = std::unexpected(
+                        unsupported("Could not lower assignment value"));
+                    if (assignment.operation == frontend::Token::Kind::punc_equal ||
+                        ast.is<intermediate::IntegerExpr>(assignment.value)) {
+                        value = emit_integer_conversion(assignment.value, location->second, type);
+                    } else {
+                        value = emit(assignment.value, nullptr);
+                    }
                     if (!value) return std::unexpected(value.error());
                     llvm::Value* stored_value = *value;
                     if (assignment.operation != frontend::Token::Kind::punc_equal) {
@@ -999,7 +1120,8 @@ namespace backend {
                                 if (!location) return std::unexpected(location.error());
                                 argument = location->first;
                             } else {
-                                auto value = emit(operand,
+                                auto value = emit_integer_conversion(operand,
+                                    selected_operator->parameters[index].type,
                                     target->getFunctionType()->getParamType(static_cast<unsigned>(index)));
                                 if (!value) return std::unexpected(value.error());
                                 argument = *value;
@@ -1134,12 +1256,15 @@ namespace backend {
                         }
                         return result;
                     }
-                    auto left = emit(expression.left, comparison || logical ? nullptr : expected);
+                    auto left = emit(expression.left, nullptr);
                     if (!left) return std::unexpected(left.error());
                     if (!(*left)->getType()->isIntegerTy()) {
                         return std::unexpected(unsupported("Binary operators require integer operands"));
                     }
-                    auto right = emit(expression.right, (*left)->getType());
+                    llvm::Type* right_expected = ast.is<intermediate::IntegerExpr>(expression.right)
+                        ? (*left)->getType()
+                        : nullptr;
+                    auto right = emit(expression.right, right_expected);
                     if (!right) return std::unexpected(right.error());
                     if ((*left)->getType() != (*right)->getType()) {
                         return std::unexpected(unsupported("Binary operands must have the same type"));
@@ -1238,6 +1363,13 @@ namespace backend {
                     const std::string name(interner.find(call.callee));
                     llvm::Function* target = module.getFunction(name);
                     if (!target) return std::unexpected(unsupported("Unknown function: " + name));
+                    const intermediate::FunctionDecl* declaration = nullptr;
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (candidate.link_name(interner) == name) {
+                            declaration = &candidate;
+                            break;
+                        }
+                    }
                     const auto* signature = target->getFunctionType();
                     if (call.arguments.size() < signature->getNumParams() ||
                         (!signature->isVarArg() && call.arguments.size() != signature->getNumParams())) {
@@ -1247,7 +1379,16 @@ namespace backend {
                     for (usize index = 0; index < call.arguments.size(); ++index) {
                         llvm::Type* parameter_type = index < signature->getNumParams()
                             ? signature->getParamType(static_cast<unsigned>(index)) : nullptr;
-                        auto value = emit(call.arguments[index], parameter_type);
+                        core::Result<llvm::Value*> value = std::unexpected(
+                            unsupported("Missing function parameter metadata: " + name));
+                        if (declaration && index < declaration->parameters.size() &&
+                            !(declaration->parameters[index].type.is_mutable_qualified &&
+                              !declaration->parameters[index].type.is_slice)) {
+                            value = emit_integer_conversion(call.arguments[index],
+                                declaration->parameters[index].type, parameter_type);
+                        } else {
+                            value = emit(call.arguments[index], parameter_type);
+                        }
                         if (!value) return std::unexpected(value.error());
                         arguments.push_back(*value);
                     }
@@ -1381,7 +1522,7 @@ namespace backend {
                     }
                     llvm::Value* value = nullptr;
                     if (initializer) {
-                        auto emitted = emit(*initializer, llvm_type);
+                        auto emitted = emit_integer_conversion(*initializer, type, llvm_type);
                         if (!emitted) return std::unexpected(emitted.error());
                         value = *emitted;
                     } else {
@@ -1507,7 +1648,8 @@ namespace backend {
                                             return std::unexpected(unsupported(
                                                 "Nested initializer_list elements are not supported"));
                                         }
-                                        auto element = emit(list.elements[element_index], llvm_element_type);
+                                        auto element = emit_integer_conversion(
+                                            list.elements[element_index], element_syntax, llvm_element_type);
                                         if (!element) return std::unexpected(element.error());
                                         const std::array<llvm::Value*, 2> indices{
                                             llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
@@ -1533,7 +1675,8 @@ namespace backend {
                                                                        "initializer_list.with_count");
                                 arguments.push_back(list_value);
                             } else {
-                                auto value = emit(initializer_argument, llvm_parameter_type);
+                                auto value = emit_integer_conversion(
+                                    initializer_argument, parameter_syntax, llvm_parameter_type);
                                 if (!value) return std::unexpected(value.error());
                                 arguments.push_back(*value);
                             }
@@ -1581,7 +1724,7 @@ namespace backend {
                                     } else {
                                         llvm::Type* element_type = lower_type(element_syntax, context, class_types);
                                         if (!element_type) return std::unexpected(unsupported("Invalid array element type"));
-                                        auto value = emit(element, element_type);
+                                        auto value = emit_integer_conversion(element, element_syntax, element_type);
                                         if (!value) return std::unexpected(value.error());
                                         builder.CreateStore(*value, element_address);
                                     }
@@ -1599,7 +1742,8 @@ namespace backend {
                         if (initializer.elements.empty()) {
                             initial_value = llvm::Constant::getNullValue(type);
                         } else if (initializer.elements.size() == 1) {
-                            auto initial = emit(initializer.elements.front(), type);
+                            auto initial = emit_integer_conversion(
+                                initializer.elements.front(), declaration.type, type);
                             if (!initial) return std::unexpected(initial.error());
                             initial_value = *initial;
                         } else {
@@ -1616,12 +1760,13 @@ namespace backend {
                             return std::unexpected(unsupported(
                                 "Parenthesized initialization currently supports one scalar argument"));
                         }
-                        auto initial = emit(declaration.direct_arguments.front(), type);
+                        auto initial = emit_integer_conversion(
+                            declaration.direct_arguments.front(), declaration.type, type);
                         if (!initial) return std::unexpected(initial.error());
                         initial_value = *initial;
                     }
                     if (declaration.initializer) {
-                        auto initial = emit(*declaration.initializer, type);
+                        auto initial = emit_integer_conversion(*declaration.initializer, declaration.type, type);
                         if (!initial) return std::unexpected(initial.error());
                         initial_value = *initial;
                     } else if (!initial_value) {
@@ -1976,7 +2121,7 @@ namespace backend {
                     builder.CreateRetVoid();
                     return true;
                 }
-                auto value = emit(*statement.value, return_type);
+                auto value = emit_integer_conversion(*statement.value, function.return_type, return_type);
                 if (!value) return std::unexpected(value.error());
                 auto cleaned = emit_cleanups_to(0);
                 if (!cleaned) return std::unexpected(cleaned.error());
