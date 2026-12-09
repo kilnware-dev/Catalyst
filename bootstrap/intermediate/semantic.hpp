@@ -41,6 +41,9 @@ namespace intermediate {
                 result += "[" + std::to_string(extent) + "]";
             }
             if (type.is_slice) result += "[]";
+            if (type.is_initializer_list && type.initializer_list_element_type) {
+                result = "initializer_list<" + describe_type(*type.initializer_list_element_type) + ">";
+            }
             return result;
         }
 
@@ -50,6 +53,13 @@ namespace intermediate {
                 TypeSyntax element_type = type;
                 element_type.array_extents.clear();
                 return supported_type(element_type, false, classes);
+            }
+            if (type.is_initializer_list) {
+                return type.pointer_depth == 0 && !type.is_slice &&
+                       type.array_extents.empty() &&
+                       type.initializer_list_element_type &&
+                       !type.initializer_list_element_type->is_initializer_list &&
+                       supported_type(*type.initializer_list_element_type, false, classes);
             }
             if (type.is_slice) {
                 TypeSyntax element_type = type;
@@ -71,11 +81,17 @@ namespace intermediate {
         }
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
+            const bool same_initializer_list_element =
+                (!left.initializer_list_element_type && !right.initializer_list_element_type) ||
+                (left.initializer_list_element_type && right.initializer_list_element_type &&
+                 same_type(*left.initializer_list_element_type, *right.initializer_list_element_type));
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
                    ((left.pointer_depth == 0 && !left.is_slice) ||
                     left.is_const == right.is_const) &&
                    left.array_extents == right.array_extents &&
-                   left.is_slice == right.is_slice;
+                   left.is_slice == right.is_slice &&
+                   left.is_initializer_list == right.is_initializer_list &&
+                   same_initializer_list_element;
         }
 
         inline bool is_const_object(const TypeSyntax& type) {
@@ -629,6 +645,12 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         TypeSyntax result = *object_type;
+                        if (result.is_initializer_list) {
+                            if (!result.initializer_list_element_type) return std::nullopt;
+                            result = *result.initializer_list_element_type;
+                            result.is_const = true;
+                            return result;
+                        }
                         if (result.is_slice) {
                             result.is_slice = false;
                             return result;
@@ -826,45 +848,145 @@ namespace intermediate {
                                               bool implicit_only) {
                     const auto class_entry = classes.find(declaration.type.name);
                     if (class_entry == classes.end() || !class_entry->second->is_definition) return;
-                    const FunctionDecl* selected = nullptr;
-                    bool ambiguous = false;
+                    const auto conversion_ranks = [&](Expr::ID argument,
+                                                      const TypeSyntax& target) -> std::optional<std::vector<int>> {
+                        if (ast.template is<InitializerListExpr>(argument)) {
+                            if (!target.is_initializer_list || !target.initializer_list_element_type) {
+                                return std::nullopt;
+                            }
+                            const TypeSyntax& element_type = *target.initializer_list_element_type;
+                            std::vector<int> element_ranks;
+                            for (const Expr::ID element :
+                                 ast.template get<InitializerListExpr>(argument).elements) {
+                                if (ast.template is<InitializerListExpr>(element)) return std::nullopt;
+                                if (ast.template is<IntegerExpr>(element)) {
+                                    const auto integer_type = core::find_integer_type(element_type.name);
+                                    if (element_type.pointer_depth != 0 || !integer_type ||
+                                        !integer_type->can_represent(
+                                            ast.template get<IntegerExpr>(element).value)) return std::nullopt;
+                                    element_ranks.push_back(2);
+                                } else if (ast.template is<BooleanExpr>(element)) {
+                                    if (element_type.pointer_depth == 0 && element_type.name == "bool") {
+                                        element_ranks.push_back(0);
+                                    } else if (element_type.pointer_depth == 0 &&
+                                               core::find_integer_type(element_type.name)) {
+                                        element_ranks.push_back(1);
+                                    } else {
+                                        return std::nullopt;
+                                    }
+                                } else if (ast.template is<StringExpr>(element)) {
+                                    if (element_type.pointer_depth != 1 ||
+                                        (element_type.name != "char" && element_type.name != "void")) {
+                                        return std::nullopt;
+                                    }
+                                    element_ranks.push_back(2);
+                                } else if (const auto source = expression_type(element)) {
+                                    if (same_type(*source, element_type)) {
+                                        element_ranks.push_back(0);
+                                    } else if (implicitly_convertible(*source, element_type)) {
+                                        element_ranks.push_back(2);
+                                    } else {
+                                        return std::nullopt;
+                                    }
+                                } else {
+                                    return std::nullopt;
+                                }
+                            }
+                            return element_ranks;
+                        }
+                        if (target.is_initializer_list) return std::nullopt;
+                        if (ast.template is<IntegerExpr>(argument)) {
+                            const auto integer_type = core::find_integer_type(target.name);
+                            if (target.pointer_depth != 0 || !integer_type ||
+                                !integer_type->can_represent(
+                                    ast.template get<IntegerExpr>(argument).value)) return std::nullopt;
+                            return std::vector<int>{2};
+                        }
+                        if (ast.template is<BooleanExpr>(argument)) {
+                            if (target.pointer_depth == 0 && target.name == "bool") {
+                                return std::vector<int>{0};
+                            }
+                            if (target.pointer_depth == 0 && core::find_integer_type(target.name)) {
+                                return std::vector<int>{1};
+                            }
+                            return std::nullopt;
+                        }
+                        if (ast.template is<StringExpr>(argument)) {
+                            if (target.pointer_depth == 1 &&
+                                (target.name == "char" || target.name == "void")) {
+                                return std::vector<int>{2};
+                            }
+                            return std::nullopt;
+                        }
+                        if (const auto source = expression_type(argument)) {
+                            if (same_type(*source, target)) return std::vector<int>{0};
+                            if (implicitly_convertible(*source, target)) return std::vector<int>{2};
+                        }
+                        return std::nullopt;
+                    };
+                    struct ConstructorCandidate {
+                        const FunctionDecl* function;
+                        std::vector<std::vector<int>> ranks;
+                    };
+                    std::vector<ConstructorCandidate> candidates;
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
                         if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) continue;
                         const usize first = candidate.has_object_parameter ? 1 : 0;
                         if (candidate.parameters.size() - first != arguments.size()) continue;
                         bool viable = true;
+                        std::vector<std::vector<int>> ranks;
+                        ranks.reserve(arguments.size());
                         for (usize index = 0; index < arguments.size(); ++index) {
-                            const Expr::ID argument = arguments[index];
                             const TypeSyntax& target = candidate.parameters[index + first].type;
-                            if (ast.template is<IntegerExpr>(argument)) {
-                                const auto integer_type = core::find_integer_type(target.name);
-                                viable = target.pointer_depth == 0 && integer_type &&
-                                    integer_type->can_represent(ast.template get<IntegerExpr>(argument).value);
-                            } else if (ast.template is<BooleanExpr>(argument)) {
-                                viable = target.pointer_depth == 0 && target.name == "bool";
-                            } else if (ast.template is<StringExpr>(argument)) {
-                                viable = target.pointer_depth == 1 &&
-                                    (target.name == "char" || target.name == "void");
-                            } else if (const auto source = expression_type(argument)) {
-                                viable = implicitly_convertible(*source, target);
-                            } else {
+                            auto argument_ranks = conversion_ranks(arguments[index], target);
+                            if (!argument_ranks) {
                                 viable = false;
+                                break;
                             }
-                            if (!viable) break;
+                            ranks.push_back(std::move(*argument_ranks));
                         }
-                        if (!viable) continue;
-                        if (selected) ambiguous = true;
-                        selected = &candidate;
+                        if (viable) candidates.push_back(ConstructorCandidate{&candidate, std::move(ranks)});
                     }
-                    if (!selected) {
+                    if (candidates.empty()) {
                         add_semantic_error(diagnostics, declaration.name_span,
                             implicit_only
-                                ? "No implicit constructor accepts this initializer list"
+                                ? "No implicit constructor accepts these copy-initialization arguments"
                                 : "No constructor accepts these initialization arguments");
                         return;
                     }
-                    if (ambiguous) {
+                    const auto better = [](const ConstructorCandidate& left,
+                                           const ConstructorCandidate& right) {
+                        if (left.ranks.size() != right.ranks.size()) return false;
+                        bool strictly_better = false;
+                        for (usize index = 0; index < left.ranks.size(); ++index) {
+                            if (left.ranks[index].size() != right.ranks[index].size()) return false;
+                            for (usize element = 0; element < left.ranks[index].size(); ++element) {
+                                if (left.ranks[index][element] > right.ranks[index][element]) return false;
+                                strictly_better = strictly_better ||
+                                    left.ranks[index][element] < right.ranks[index][element];
+                            }
+                        }
+                        return strictly_better;
+                    };
+                    const FunctionDecl* selected = nullptr;
+                    for (const ConstructorCandidate& candidate : candidates) {
+                        bool best = true;
+                        for (const ConstructorCandidate& other : candidates) {
+                            if (candidate.function != other.function && !better(candidate, other)) {
+                                best = false;
+                                break;
+                            }
+                        }
+                        if (best) {
+                            if (selected) {
+                                selected = nullptr;
+                                break;
+                            }
+                            selected = candidate.function;
+                        }
+                    }
+                    if (!selected) {
                         add_semantic_error(diagnostics, declaration.name_span,
                             "Constructor overload resolution is ambiguous");
                         return;

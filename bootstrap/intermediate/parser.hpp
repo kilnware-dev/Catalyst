@@ -288,7 +288,25 @@ namespace intermediate {
             auto token = parser.consume();
             if (!token) return std::unexpected(token.error());
             type.name = std::string(parser.text(*token));
+            if (type.name == "initializer_list" &&
+                parser.match(frontend::Token::Kind::punc_lchevron)) {
+                auto element_type = parse_type_name(parser);
+                if (!element_type) return std::unexpected(element_type.error());
+                auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
+                if (!close) return std::unexpected(close.error());
+                type.is_initializer_list = true;
+                type.initializer_list_element_type =
+                    std::make_shared<TypeSyntax>(std::move(*element_type));
+                if (type.is_const || type.is_mutable_qualified) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                        parser.current_span(), "An initializer_list descriptor cannot be qualified"));
+                }
+            }
             while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
+            if (type.is_initializer_list && type.pointer_depth != 0) {
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                    parser.current_span(), "initializer_list parameters are passed by value"));
+            }
             type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
             type.is_mutable_qualified = is_mutable;
             return type;

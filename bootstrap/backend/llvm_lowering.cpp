@@ -59,6 +59,27 @@ namespace backend {
 
         llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context,
                                const std::unordered_map<std::string, llvm::StructType*>& class_types) {
+            if (type.is_initializer_list) {
+                if (!type.initializer_list_element_type) return nullptr;
+                const auto usize_type = core::find_integer_type("usize");
+                if (!usize_type) return nullptr;
+                const intermediate::TypeSyntax& element = *type.initializer_list_element_type;
+                std::string list_name = "__cinnabar.initializer_list." + element.name + ".p" +
+                    std::to_string(element.pointer_depth) + (element.is_const ? ".c" : ".m") +
+                    (element.is_mutable_qualified ? ".mut" : ".const");
+                for (const usize extent : element.array_extents) {
+                    list_name += ".a" + std::to_string(extent);
+                }
+                auto* list_type = llvm::StructType::getTypeByName(context, list_name);
+                if (!list_type) {
+                    list_type = llvm::StructType::create(context, list_name);
+                    list_type->setBody({
+                        llvm::PointerType::get(context, 0),
+                        llvm::IntegerType::get(context, usize_type->bit_width)});
+                }
+                return list_type;
+            }
+
             llvm::Type* base = nullptr;
             if (type.name == "void") {
                 base = llvm::Type::getVoidTy(context);
@@ -381,6 +402,15 @@ namespace backend {
                     const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
                     auto object_type = type_of(subscript.object);
                     if (!object_type) return std::unexpected(object_type.error());
+                    if (object_type->is_initializer_list) {
+                        if (!object_type->initializer_list_element_type) {
+                            return std::unexpected(unsupported("Missing initializer_list element type"));
+                        }
+                        intermediate::TypeSyntax element_type =
+                            *object_type->initializer_list_element_type;
+                        element_type.is_const = true;
+                        return element_type;
+                    }
                     if (object_type->is_slice) {
                         object_type->is_slice = false;
                         return *object_type;
@@ -483,7 +513,24 @@ namespace backend {
                     auto index = emit(subscript.index, nullptr);
                     if (!index) return std::unexpected(index.error());
                     llvm::Value* element_address = nullptr;
-                    if (object_type->is_slice) {
+                    if (object_type->is_initializer_list) {
+                        if (!object_type->initializer_list_element_type) {
+                            return std::unexpected(unsupported("Missing initializer_list element type"));
+                        }
+                        intermediate::TypeSyntax element_type =
+                            *object_type->initializer_list_element_type;
+                        element_type.is_const = true;
+                        llvm::Type* llvm_element_type = lower_type(element_type, context, class_types);
+                        if (!llvm_element_type) {
+                            return std::unexpected(unsupported("Invalid initializer_list element type"));
+                        }
+                        auto initializer_list = emit(subscript.object, nullptr);
+                        if (!initializer_list) return std::unexpected(initializer_list.error());
+                        llvm::Value* pointer = builder.CreateExtractValue(
+                            *initializer_list, 0, "initializer_list.data");
+                        element_address = builder.CreateInBoundsGEP(
+                            llvm_element_type, pointer, *index, "initializer_list.element.addr");
+                    } else if (object_type->is_slice) {
                         intermediate::TypeSyntax element_type = *object_type;
                         element_type.is_slice = false;
                         llvm::Type* llvm_element_type = lower_type(element_type, context, class_types);
@@ -1405,6 +1452,16 @@ namespace backend {
                         if (!target || target->arg_size() == 0) {
                             return std::unexpected(unsupported("Selected constructor is missing its object parameter"));
                         }
+                        const intermediate::FunctionDecl* constructor = nullptr;
+                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                            if (candidate.link_name(interner) == *declaration.selected_constructor) {
+                                constructor = &candidate;
+                                break;
+                            }
+                        }
+                        if (!constructor || constructor->parameters.size() != target->arg_size()) {
+                            return std::unexpected(unsupported("Selected constructor metadata is missing"));
+                        }
                         auto* slot = builder.CreateAlloca(type, nullptr, name);
                         std::vector<llvm::Value*> arguments{slot};
                         std::vector<intermediate::Expr::ID> initializer_arguments;
@@ -1421,10 +1478,73 @@ namespace backend {
                             if (index + 1 >= target->arg_size()) {
                                 return std::unexpected(unsupported("Selected constructor arity changed after semantic analysis"));
                             }
-                            auto value = emit(initializer_arguments[index],
-                                target->getFunctionType()->getParamType(static_cast<unsigned>(index + 1)));
-                            if (!value) return std::unexpected(value.error());
-                            arguments.push_back(*value);
+                            const intermediate::Expr::ID initializer_argument = initializer_arguments[index];
+                            const intermediate::TypeSyntax& parameter_syntax =
+                                constructor->parameters[index + 1].type;
+                            llvm::Type* llvm_parameter_type =
+                                target->getFunctionType()->getParamType(static_cast<unsigned>(index + 1));
+                            if (ast.is<intermediate::InitializerListExpr>(initializer_argument)) {
+                                if (!parameter_syntax.is_initializer_list ||
+                                    !parameter_syntax.initializer_list_element_type ||
+                                    !llvm_parameter_type->isStructTy()) {
+                                    return std::unexpected(unsupported(
+                                        "A braced constructor argument requires an initializer_list<T> parameter"));
+                                }
+                                const auto& list = ast.get<intermediate::InitializerListExpr>(initializer_argument);
+                                const intermediate::TypeSyntax& element_syntax =
+                                    *parameter_syntax.initializer_list_element_type;
+                                llvm::Type* llvm_element_type = lower_type(element_syntax, context, class_types);
+                                auto* descriptor_type = llvm::cast<llvm::StructType>(llvm_parameter_type);
+                                if (!llvm_element_type || descriptor_type->getNumElements() != 2 ||
+                                    !descriptor_type->getElementType(0)->isPointerTy() ||
+                                    !descriptor_type->getElementType(1)->isIntegerTy()) {
+                                    return std::unexpected(unsupported("Invalid initializer_list<T> parameter type"));
+                                }
+
+                                llvm::Value* data = nullptr;
+                                if (list.elements.empty()) {
+                                    data = llvm::ConstantPointerNull::get(llvm::PointerType::get(context, 0));
+                                } else {
+                                    llvm::ArrayType* backing_type =
+                                        llvm::ArrayType::get(llvm_element_type, list.elements.size());
+                                    llvm::Value* backing = builder.CreateAlloca(
+                                        backing_type, nullptr, "initializer_list.storage");
+                                    for (usize element_index = 0; element_index < list.elements.size();
+                                         ++element_index) {
+                                        if (ast.is<intermediate::InitializerListExpr>(list.elements[element_index])) {
+                                            return std::unexpected(unsupported(
+                                                "Nested initializer_list elements are not supported"));
+                                        }
+                                        auto element = emit(list.elements[element_index], llvm_element_type);
+                                        if (!element) return std::unexpected(element.error());
+                                        const std::array<llvm::Value*, 2> indices{
+                                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                            llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), element_index)};
+                                        llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                            backing_type, backing, indices, "initializer_list.element");
+                                        builder.CreateStore(*element, element_address);
+                                    }
+                                    const std::array<llvm::Value*, 2> data_indices{
+                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0)};
+                                    data = builder.CreateInBoundsGEP(
+                                        backing_type, backing, data_indices, "initializer_list.data");
+                                }
+
+                                llvm::Value* list_value = llvm::UndefValue::get(llvm_parameter_type);
+                                list_value = builder.CreateInsertValue(list_value, data, 0,
+                                                                      "initializer_list.with_data");
+                                auto* count_type = llvm::cast<llvm::IntegerType>(descriptor_type->getElementType(1));
+                                llvm::Value* count = llvm::ConstantInt::get(
+                                    count_type, static_cast<u64>(list.elements.size()));
+                                list_value = builder.CreateInsertValue(list_value, count, 1,
+                                                                       "initializer_list.with_count");
+                                arguments.push_back(list_value);
+                            } else {
+                                auto value = emit(initializer_argument, llvm_parameter_type);
+                                if (!value) return std::unexpected(value.error());
+                                arguments.push_back(*value);
+                            }
                         }
                         if (arguments.size() != target->arg_size()) {
                             return std::unexpected(unsupported("Selected constructor arity changed after semantic analysis"));

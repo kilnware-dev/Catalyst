@@ -80,6 +80,13 @@ namespace intermediate {
                         result += "_a" + std::to_string(extent);
                     }
                     if (parameter.type.is_slice) result += "_s";
+                    if (parameter.type.is_initializer_list && parameter.type.initializer_list_element_type) {
+                        const TypeSyntax& element_type = *parameter.type.initializer_list_element_type;
+                        result += "_il_" + std::to_string(element_type.name.size()) + "_" + element_type.name;
+                        result.append(element_type.pointer_depth, 'p');
+                        if (element_type.is_const) result += "_c";
+                        if (element_type.is_mutable_qualified) result += "_m";
+                    }
                     if (parameter.type.is_const) result += "_c";
                     if (parameter.type.is_mutable_qualified) result += "_m";
                 }

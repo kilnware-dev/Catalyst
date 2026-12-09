@@ -5,6 +5,7 @@
 #include "frontend/token.hpp"
 
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -22,6 +23,8 @@ namespace intermediate {
         std::vector<usize> array_extents;
         bool is_slice = false;
         bool is_binding_const = false;
+        bool is_initializer_list = false;
+        std::shared_ptr<TypeSyntax> initializer_list_element_type;
     };
 
     struct Expr {
