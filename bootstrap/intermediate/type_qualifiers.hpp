@@ -12,6 +12,8 @@ namespace intermediate {
         AccessQualification access = AccessQualification::read_only;
         TypeShape shape = TypeShape::scalar_or_array;
 
+        bool operator==(const TypeQualifiers&) const = default;
+
         constexpr bool object_is_const() const { return object_constness == ObjectConstness::const_object; }
         constexpr bool has_mutable_access() const { return access == AccessQualification::mutable_access; }
         constexpr bool is_slice() const { return shape == TypeShape::slice; }

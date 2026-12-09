@@ -5,6 +5,7 @@
 #include "expr/call.hpp"
 #include "expr/cast.hpp"
 #include "expr/class.hpp"
+#include "expr/concept.hpp"
 #include "expr/conditional.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
@@ -25,14 +26,14 @@ namespace intermediate {
                            OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl,
                            VariableDeclGroup, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr,
                            ConditionalExpr, BlockStmt, IfStmt, WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt,
-                           DiscardStmt, AbandonStmt, FunctionDecl, OperatorDecl, ExternalFunctionDecl>;
+                           DiscardStmt, AbandonStmt, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
         return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                      OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                      ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
-                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, FunctionDecl,
-                     OperatorDecl, ExternalFunctionDecl>(tokens);
+                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
+                     FunctionDecl, OperatorDecl, ExternalFunctionDecl>(tokens);
     }
 
 } // namespace intermediate

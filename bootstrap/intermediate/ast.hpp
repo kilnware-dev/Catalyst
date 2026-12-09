@@ -10,6 +10,7 @@
 
 #include <format>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -23,6 +24,13 @@ namespace intermediate {
     enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
 
     using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
+    using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
+
+    struct TemplateParameterDecl {
+        TemplateParameterId id;
+        frontend::Token::Symbol name;
+        core::SourceSpan span{};
+    };
 
     struct TypeSyntax {
         TypeSyntax() = default;
@@ -38,15 +46,40 @@ namespace intermediate {
         std::vector<usize> array_extents;
         std::optional<IntrinsicTypeId> intrinsic_type;
         std::vector<TypeSyntax> type_arguments;
+        std::optional<TemplateParameterId> template_parameter;
 
         bool same_base_type(const TypeSyntax& other) const {
-            return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type;
+            return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&
+                   template_parameter == other.template_parameter;
         }
 
         bool is_void() const {
             return builtin == core::BuiltinType::void_type && pointer_depth == 0 && array_extents.empty() &&
                    !qualifiers.is_slice();
         }
+    };
+
+    struct ConstraintExpression {
+        enum class Kind { predicate, conjunction, disjunction };
+
+        Kind kind = Kind::predicate;
+        std::vector<frontend::Token::Symbol> concept_name;
+        std::vector<TypeSyntax> type_arguments;
+        std::shared_ptr<ConstraintExpression> left;
+        std::shared_ptr<ConstraintExpression> right;
+        core::SourceSpan span{};
+    };
+
+    struct OperationRequirement {
+        enum class Kind { function, operator_overload };
+
+        Kind kind = Kind::function;
+        std::optional<TypeSyntax> member_owner;
+        frontend::Token::Symbol name{};
+        std::optional<frontend::Token::Kind> operator_kind;
+        std::vector<TypeSyntax> parameter_types;
+        std::optional<TypeSyntax> return_type;
+        core::SourceSpan span{};
     };
 
     struct Expr {

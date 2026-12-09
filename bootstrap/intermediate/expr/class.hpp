@@ -118,7 +118,9 @@ namespace intermediate {
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }
-                if (next_kind && *next_kind == frontend::Token::Kind::kw_fn) {
+                if (next_kind &&
+                    (*next_kind == frontend::Token::Kind::kw_fn || *next_kind == frontend::Token::Kind::kw_template ||
+                     *next_kind == frontend::Token::Kind::kw_requires)) {
                     auto function = FunctionDecl::parse(parser, ast, declaration.name, is_implicit);
                     if (!function) {
                         return std::unexpected(function.error());

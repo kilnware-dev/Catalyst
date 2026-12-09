@@ -69,6 +69,26 @@ namespace intermediate {
 
         class Parser {
           public:
+            class TemplateParameterScope {
+              public:
+                explicit TemplateParameterScope(Parser& parser)
+                    : parser(&parser), original_size(parser.template_parameters.size()) {}
+                TemplateParameterScope(const TemplateParameterScope&) = delete;
+                TemplateParameterScope& operator=(const TemplateParameterScope&) = delete;
+                TemplateParameterScope(TemplateParameterScope&& other) noexcept
+                    : parser(std::exchange(other.parser, nullptr)), original_size(other.original_size) {}
+                usize start_index() const { return original_size; }
+                ~TemplateParameterScope() {
+                    if (parser != nullptr) {
+                        parser->template_parameters.resize(original_size);
+                    }
+                }
+
+              private:
+                Parser* parser;
+                usize original_size;
+            };
+
             explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics)
                 : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()) {}
 
@@ -115,12 +135,9 @@ namespace intermediate {
 
             core::Result<frontend::Token> expect(TokenKind kind) {
                 if (!check(kind)) {
-                    return std::unexpected(
-                        core::Error(
-                            eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken, current_span(),
-                            std::format("Expected {}{}", expected_token_name(kind), eof() ? " before end of file" : "")
-                        )
-                    );
+                    return std::unexpected(core::Error(
+                        eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken, current_span(),
+                        std::format("Expected {}{}", expected_token_name(kind), eof() ? " before end of file" : "")));
                 }
                 auto token = *current++;
                 return token;
@@ -171,12 +188,36 @@ namespace intermediate {
                 }
             }
             void report(core::Error error) { diagnostics.errors.push_back(std::move(error)); }
+            TemplateParameterScope template_parameter_scope() { return TemplateParameterScope(*this); }
+            bool has_template_parameter_in_current_scope(frontend::Token::Symbol name, usize scope_start) const {
+                for (usize index = scope_start; index < template_parameters.size(); ++index) {
+                    if (template_parameters[index].first == name) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            TemplateParameterId declare_template_parameter(frontend::Token::Symbol name) {
+                const TemplateParameterId id{next_template_parameter_id++};
+                template_parameters.emplace_back(name, id);
+                return id;
+            }
+            std::optional<TemplateParameterId> find_template_parameter(frontend::Token::Symbol name) const {
+                for (auto parameter = template_parameters.rbegin(); parameter != template_parameters.rend(); ++parameter) {
+                    if (parameter->first == name) {
+                        return parameter->second;
+                    }
+                }
+                return std::nullopt;
+            }
 
           private:
             using Iterator = decltype(std::declval<const frontend::TokenBuffer&>().begin());
 
             const frontend::TokenBuffer& tokens;
             core::Diagnostics& diagnostics;
+            std::vector<std::pair<frontend::Token::Symbol, TemplateParameterId>> template_parameters;
+            u32 next_template_parameter_id = 1;
 
             Iterator current;
             Iterator end;
@@ -356,6 +397,9 @@ namespace intermediate {
             const std::string_view spelling = parser.text(*token);
             const core::BuiltinType builtin = core::find_builtin_type(spelling);
             type = builtin == core::BuiltinType::none ? TypeSyntax(spelling, token->text) : TypeSyntax(builtin);
+            if (const auto parameter = parser.find_template_parameter(token->text)) {
+                type.template_parameter = *parameter;
+            }
             const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
             if (intrinsic && parser.match(frontend::Token::Kind::punc_lchevron)) {
                 type.intrinsic_type = intrinsic->id;
@@ -389,6 +433,97 @@ namespace intermediate {
                                                    "Invalid qualifiers or declarator for intrinsic type " + type.name));
             }
             return type;
+        }
+
+        inline core::Result<ConstraintExpression> parse_constraint_expression(Parser& parser);
+
+        inline core::Result<ConstraintExpression> parse_constraint_primary(Parser& parser) {
+            using Kind = frontend::Token::Kind;
+            if (parser.match(Kind::punc_lparen)) {
+                auto expression = parse_constraint_expression(parser);
+                if (!expression) {
+                    return std::unexpected(expression.error());
+                }
+                auto close = parser.expect(Kind::punc_rparen);
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
+                expression->span.length = close->offset + close->length - expression->span.offset;
+                return expression;
+            }
+
+            ConstraintExpression expression;
+            auto first_name = parser.expect(Kind::identifier);
+            if (!first_name) {
+                return std::unexpected(first_name.error());
+            }
+            expression.concept_name.push_back(first_name->text);
+            expression.span = parser.span(*first_name);
+            while (parser.match(Kind::punc_coloncolon)) {
+                auto component = parser.expect(Kind::identifier);
+                if (!component) {
+                    return std::unexpected(component.error());
+                }
+                expression.concept_name.push_back(component->text);
+                expression.span.length = component->offset + component->length - expression.span.offset;
+            }
+            if (parser.match(Kind::punc_lchevron)) {
+                do {
+                    auto argument = parse_type_name(parser);
+                    if (!argument) {
+                        return std::unexpected(argument.error());
+                    }
+                    expression.type_arguments.push_back(std::move(*argument));
+                } while (parser.match(Kind::punc_comma));
+                auto close = parser.expect(Kind::punc_rchevron);
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
+                expression.span.length = close->offset + close->length - expression.span.offset;
+            }
+            return expression;
+        }
+
+        inline core::Result<ConstraintExpression> parse_constraint_conjunction(Parser& parser) {
+            using Kind = frontend::Token::Kind;
+            auto left = parse_constraint_primary(parser);
+            if (!left) {
+                return std::unexpected(left.error());
+            }
+            while (parser.match(Kind::punc_ampersandampersand)) {
+                auto right = parse_constraint_primary(parser);
+                if (!right) {
+                    return std::unexpected(right.error());
+                }
+                ConstraintExpression combined;
+                combined.kind = ConstraintExpression::Kind::conjunction;
+                combined.span = {left->span.offset, right->span.offset + right->span.length - left->span.offset};
+                combined.left = std::make_shared<ConstraintExpression>(std::move(*left));
+                combined.right = std::make_shared<ConstraintExpression>(std::move(*right));
+                left = std::move(combined);
+            }
+            return left;
+        }
+
+        inline core::Result<ConstraintExpression> parse_constraint_expression(Parser& parser) {
+            using Kind = frontend::Token::Kind;
+            auto left = parse_constraint_conjunction(parser);
+            if (!left) {
+                return std::unexpected(left.error());
+            }
+            while (parser.match(Kind::punc_pipepipe)) {
+                auto right = parse_constraint_conjunction(parser);
+                if (!right) {
+                    return std::unexpected(right.error());
+                }
+                ConstraintExpression combined;
+                combined.kind = ConstraintExpression::Kind::disjunction;
+                combined.span = {left->span.offset, right->span.offset + right->span.length - left->span.offset};
+                combined.left = std::make_shared<ConstraintExpression>(std::move(*left));
+                combined.right = std::make_shared<ConstraintExpression>(std::move(*right));
+                left = std::move(combined);
+            }
+            return left;
         }
 
         template <auto Member, typename Rule, typename AST, typename State>

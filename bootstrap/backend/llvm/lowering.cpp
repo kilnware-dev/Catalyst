@@ -208,6 +208,9 @@ namespace backend {
             }
         }
         for (const intermediate::ir::Function& declaration : program.functions) {
+            if (declaration.is_template || declaration.has_constraint) {
+                continue;
+            }
             const intermediate::ir::Type* return_type = program.find_type(declaration.return_type);
             if (!return_type) {
                 return std::unexpected(unsupported("Function has an invalid return TypeId"));
@@ -320,6 +323,9 @@ namespace backend {
         std::unordered_map<usize, llvm::Function*> function_targets;
         function_targets.reserve(program.functions.size());
         for (const intermediate::ir::Function& declaration : program.functions) {
+            if (declaration.is_template || declaration.has_constraint) {
+                continue;
+            }
             const std::string& name = declaration.link_name;
             const intermediate::ir::Type* return_type = program.find_type(declaration.return_type);
             if (!return_type) {
@@ -362,7 +368,7 @@ namespace backend {
         }
 
         for (const intermediate::ir::Function& signature : program.functions) {
-            if (!signature.is_definition) {
+            if (!signature.is_definition || signature.is_template || signature.has_constraint) {
                 continue;
             }
             const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(signature.syntax_declaration);

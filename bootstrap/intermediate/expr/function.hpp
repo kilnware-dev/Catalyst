@@ -73,6 +73,8 @@ namespace intermediate {
         Name name{};
         std::optional<Name> owner_class;
         core::SourceSpan name_span{};
+        std::vector<TemplateParameterDecl> template_parameters;
+        std::optional<ConstraintExpression> constraint;
         TypeSyntax return_type{core::BuiltinType::void_type};
         ExpressionDiscardability return_discardability = ExpressionDiscardability::requires_explicit_discard;
         std::vector<FunctionParameter> parameters;
@@ -184,6 +186,11 @@ namespace intermediate {
         }
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
+
+        static bool matches_special_prefix(detail::Parser& parser) {
+            return parser.peek_kind() == frontend::Token::Kind::kw_template ||
+                   parser.peek_kind() == frontend::Token::Kind::kw_requires;
+        }
 
         template <typename AST>
         static core::Result<Expr::ID> parse_destructor(detail::Parser& parser, AST& ast, Name owner_class) {
@@ -386,6 +393,42 @@ namespace intermediate {
             FunctionDecl function;
             function.owner_class = owner_class;
             function.is_implicit = is_implicit;
+            auto template_scope = parser.template_parameter_scope();
+            if (parser.match(frontend::Token::Kind::kw_template)) {
+                using Kind = frontend::Token::Kind;
+                auto open_template_parameters = parser.expect(Kind::punc_lchevron);
+                if (!open_template_parameters) {
+                    return std::unexpected(open_template_parameters.error());
+                }
+                do {
+                    auto type_keyword = parser.expect(Kind::kw_typename);
+                    if (!type_keyword) {
+                        return std::unexpected(type_keyword.error());
+                    }
+                    auto parameter_name = parser.expect(Kind::identifier);
+                    if (!parameter_name) {
+                        return std::unexpected(parameter_name.error());
+                    }
+                    if (parser.has_template_parameter_in_current_scope(parameter_name->text, template_scope.start_index())) {
+                        return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*parameter_name),
+                                                           "Duplicate template parameter name"));
+                    }
+                    const TemplateParameterId id = parser.declare_template_parameter(parameter_name->text);
+                    function.template_parameters.push_back(
+                        TemplateParameterDecl{id, parameter_name->text, parser.span(*parameter_name)});
+                } while (parser.match(Kind::punc_comma));
+                auto close_template_parameters = parser.expect(Kind::punc_rchevron);
+                if (!close_template_parameters) {
+                    return std::unexpected(close_template_parameters.error());
+                }
+            }
+            if (parser.match(frontend::Token::Kind::kw_requires)) {
+                auto constraint = detail::parse_constraint_expression(parser);
+                if (!constraint) {
+                    return std::unexpected(constraint.error());
+                }
+                function.constraint = std::move(*constraint);
+            }
             if (parser.match(frontend::Token::Kind::kw_extern)) {
                 auto linkage = parser.expect(frontend::Token::Kind::string_literal);
                 if (!linkage) {

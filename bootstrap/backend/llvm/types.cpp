@@ -130,6 +130,7 @@ namespace backend {
             return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", name, *element,
                                        context);
         }
+        case TypeKind::template_parameter:
         case TypeKind::unresolved:
             return nullptr;
         }

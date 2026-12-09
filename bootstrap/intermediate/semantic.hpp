@@ -6,6 +6,7 @@
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
 #include "expr/class.hpp"
+#include "expr/concept.hpp"
 #include "expr/conditional.hpp"
 #include "expr/external_function.hpp"
 #include "expr/function.hpp"
@@ -104,7 +105,10 @@ namespace intermediate {
 
             ir::TypeId intern(const TypeSyntax& syntax) {
                 ir::Type type;
-                if (syntax.intrinsic_type) {
+                if (syntax.template_parameter) {
+                    type.kind = ir::TypeKind::template_parameter;
+                    type.template_parameter = syntax.template_parameter;
+                } else if (syntax.intrinsic_type) {
                     type.kind = ir::TypeKind::intrinsic;
                     type.intrinsic_type = syntax.intrinsic_type;
                     type.type_arguments.reserve(syntax.type_arguments.size());
@@ -340,6 +344,10 @@ namespace intermediate {
                                             const ClassIds& class_ids) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
+            for (const ConceptDecl& declaration : ast.template pool<ConceptDecl>()) {
+                diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, declaration.name_span,
+                                                "Concept satisfaction is not implemented yet");
+            }
             ClassDeclarations classes;
             std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> defined_classes;
 
@@ -460,6 +468,9 @@ namespace intermediate {
 
                 for (const MemberFunctionDecl& method : declaration.member_functions) {
                     const FunctionDecl& function = ast.template get<FunctionDecl>(method.function);
+                    if (!function.template_parameters.empty() || function.constraint) {
+                        continue;
+                    }
                     if (!function.is_destructor) {
                         const FunctionSignature signature = signature_of(function);
                         const auto [existing, inserted] = method_signatures.emplace(
@@ -534,6 +545,12 @@ namespace intermediate {
             std::unordered_set<FunctionSignature, FunctionSignatureHash> defined_functions;
 
             for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
+                if (!function.template_parameters.empty() || function.constraint) {
+                    diagnostics.errors.emplace_back(
+                        core::ErrorCode::UnsupportedFeature, function.name_span,
+                        "Function template instantiation and constraints are not implemented yet");
+                    continue;
+                }
                 const FunctionSignature signature = signature_of(function);
                 const auto [found, inserted] = function_signatures.emplace(signature, &function);
                 if (!inserted) {
@@ -636,7 +653,7 @@ namespace intermediate {
             }
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                if (!function.is_definition) {
+                if (!function.is_definition || !function.template_parameters.empty() || function.constraint) {
                     continue;
                 }
 
@@ -3947,8 +3964,17 @@ namespace intermediate {
             function.id = FunctionDeclId{static_cast<u32>(index + 1)};
             function.syntax_declaration =
                 Expr::ID{AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+            function.is_template = !declaration.template_parameters.empty();
+            function.template_parameters.reserve(declaration.template_parameters.size());
+            for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
+                function.template_parameters.push_back(parameter.id);
+            }
+            function.has_constraint = declaration.constraint.has_value();
             function.link_name = declaration.link_name(interner);
             function.return_type = intern_type(declaration.return_type);
+            if (const auto pattern = result.program.make_type_pattern(function.return_type)) {
+                function.return_pattern = *pattern;
+            }
             function.return_discardability = declaration.return_discardability;
             function.is_definition = declaration.is_definition;
             function.is_variadic = declaration.is_variadic;
@@ -3962,6 +3988,9 @@ namespace intermediate {
                     intern_type(parameter.type),
                     object_parameter ? declaration.object_is_mutable : detail::requires_mutable_access(parameter.type),
                     object_parameter});
+                if (const auto pattern = result.program.make_type_pattern(function.parameters.back().type)) {
+                    function.parameter_patterns.push_back(*pattern);
+                }
             }
             result.program.functions.push_back(std::move(function));
         }

@@ -15,15 +15,8 @@ namespace intermediate::ir {
 
     using TypeId = identifier<struct TypeIdTag>;
     using ClassId = identifier<struct ClassIdTag>;
-    using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
 
-    struct TemplateParameter {
-        TemplateParameterId id;
-        frontend::Token::Symbol name;
-        core::SourceSpan declaration_span{};
-    };
-
-    enum class TypeKind { builtin, class_type, intrinsic, unresolved };
+    enum class TypeKind { builtin, class_type, intrinsic, template_parameter, unresolved };
 
     struct Type {
         TypeId id;
@@ -32,6 +25,7 @@ namespace intermediate::ir {
         frontend::Token::Symbol unresolved_name;
         std::optional<ClassId> class_type;
         std::optional<IntrinsicTypeId> intrinsic_type;
+        std::optional<TemplateParameterId> template_parameter;
         std::vector<TypeId> type_arguments;
         usize pointer_depth = 0;
         TypeQualifiers qualifiers;
@@ -46,6 +40,7 @@ namespace intermediate::ir {
             combine(result, frontend::Token::Symbol::Hash{}(type.unresolved_name));
             combine(result, type.class_type ? ClassId::Hash{}(*type.class_type) : 0);
             combine(result, type.intrinsic_type ? std::hash<IntrinsicTypeId>{}(*type.intrinsic_type) : 0);
+            combine(result, type.template_parameter ? TemplateParameterId::Hash{}(*type.template_parameter) : 0);
             for (const TypeId argument : type.type_arguments) {
                 combine(result, TypeId::Hash{}(argument));
             }
@@ -69,8 +64,8 @@ namespace intermediate::ir {
         bool operator()(const Type& left, const Type& right) const noexcept {
             return left.kind == right.kind && left.builtin == right.builtin &&
                    left.unresolved_name == right.unresolved_name && left.class_type == right.class_type &&
-                   left.intrinsic_type == right.intrinsic_type && left.type_arguments == right.type_arguments &&
-                   left.pointer_depth == right.pointer_depth &&
+                   left.intrinsic_type == right.intrinsic_type && left.template_parameter == right.template_parameter &&
+                   left.type_arguments == right.type_arguments && left.pointer_depth == right.pointer_depth &&
                    left.qualifiers.object_constness == right.qualifiers.object_constness &&
                    left.qualifiers.access == right.qualifiers.access && left.array_extents == right.array_extents &&
                    left.qualifiers.shape == right.qualifiers.shape;
@@ -111,10 +106,15 @@ namespace intermediate::ir {
     struct Function {
         FunctionDeclId id;
         Expr::ID syntax_declaration;
+        bool is_template = false;
         std::string link_name;
         TypeId return_type;
+        TypePattern return_pattern;
         ExpressionDiscardability return_discardability = ExpressionDiscardability::requires_explicit_discard;
         std::vector<Parameter> parameters;
+        std::vector<TypePattern> parameter_patterns;
+        std::vector<TemplateParameterId> template_parameters;
+        bool has_constraint = false;
         bool is_definition = false;
         bool is_variadic = false;
         bool has_object_parameter = false;
@@ -145,6 +145,41 @@ namespace intermediate::ir {
             types.push_back(std::move(type));
             type_ids.emplace(types.back(), types.back().id);
             return types.back().id;
+        }
+
+        std::optional<TypePattern> make_type_pattern(TypeId id) {
+            const Type* source = find_type(id);
+            if (source == nullptr) {
+                return std::nullopt;
+            }
+
+            const Type type = *source;
+            TypePattern pattern;
+            if (type.kind == TypeKind::template_parameter && type.template_parameter) {
+                pattern.base = *type.template_parameter;
+            } else {
+                Type base = type;
+                base.id = {};
+                base.type_arguments.clear();
+                base.pointer_depth = 0;
+                base.array_extents.clear();
+                base.qualifiers = {};
+                pattern.base = intern_type(std::move(base));
+            }
+            pattern.pointer_depth = type.pointer_depth;
+            if (type.qualifiers != TypeQualifiers{}) {
+                pattern.qualifiers = type.qualifiers;
+            }
+            pattern.array_extents = type.array_extents;
+            pattern.type_arguments.reserve(type.type_arguments.size());
+            for (const TypeId argument : type.type_arguments) {
+                auto argument_pattern = make_type_pattern(argument);
+                if (!argument_pattern) {
+                    return std::nullopt;
+                }
+                pattern.type_arguments.push_back(std::move(*argument_pattern));
+            }
+            return pattern;
         }
 
         void set_expression_type(Expr::ID expression, TypeId type, ExpressionDiscardability discardability) {
