@@ -510,7 +510,7 @@ namespace backend {
                     if (!candidate.is_destructor) {
                         continue;
                     }
-                    const intermediate::FunctionDeclId destructor_id{static_cast<u32>(method.function.index.index())};
+                    const intermediate::FunctionDeclId destructor_id{static_cast<u32>(method.function.index.index() + 1)};
                     const std::string* destructor_name = find_function_link_name(destructor_id);
                     llvm::Function* destructor = destructor_name ? module.getFunction(*destructor_name) : nullptr;
                     if (!destructor || destructor->arg_size() != 1) {
@@ -1283,13 +1283,13 @@ namespace backend {
                         auto operand_type = type_of(expression.operand);
                         if (expression.member_relocation) {
                             const intermediate::MemberRelocationPlan& plan = *expression.member_relocation;
-                            if (!ast.is<intermediate::MemberExpr>(plan.selected_member)) {
-                                return std::unexpected(unsupported("Member relocation plan has no selected field"));
+                            intermediate::Expr::ID root_identity = plan.selected_member;
+                            while (ast.is<intermediate::MemberExpr>(root_identity)) {
+                                root_identity = ast.get<intermediate::MemberExpr>(root_identity).object;
                             }
-                            const intermediate::MemberExpr& selected_member =
-                                ast.get<intermediate::MemberExpr>(plan.selected_member);
-                            if (selected_member.object.kind != plan.root_identity.kind ||
-                                selected_member.object.index != plan.root_identity.index) {
+                            if (!ast.is<intermediate::MemberExpr>(plan.selected_member) ||
+                                root_identity.kind != plan.root_identity.kind ||
+                                root_identity.index != plan.root_identity.index) {
                                 return std::unexpected(unsupported("Member relocation plan has an inconsistent root"));
                             }
                             auto field = emit_lvalue(plan.selected_member);

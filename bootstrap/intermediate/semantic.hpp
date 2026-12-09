@@ -577,11 +577,6 @@ namespace intermediate {
                     add_semantic_error(diagnostics, function.name_span,
                                        "Unsupported return type: " + describe_type(function.return_type));
                 }
-                if (function.return_discardability == ExpressionDiscardability::may_be_discarded &&
-                    function.return_type.is_void()) {
-                    add_semantic_error(diagnostics, function.name_span,
-                                       "A void function result cannot be marked discardable");
-                }
                 if (function.c_linkage && function.return_type.pointer_depth == 0 &&
                     classes.contains(function.return_type.symbol)) {
                     add_semantic_error(diagnostics, function.name_span,
@@ -727,7 +722,9 @@ namespace intermediate {
                     if (!selected_function) {
                         return ExpressionDiscardability::requires_explicit_discard;
                     }
-                    return ast.template pool<FunctionDecl>().at(selected_function->index()).return_discardability;
+                    const FunctionDecl& selected = ast.template pool<FunctionDecl>().at(selected_function->index());
+                    return selected.return_type.is_void() ? ExpressionDiscardability::requires_explicit_discard
+                                                          : selected.return_discardability;
                 };
                 const auto expression_discardability = [&](Expr::ID expression) {
                     if (ast.template is<CallExpr>(expression)) {
@@ -744,10 +741,6 @@ namespace intermediate {
                         if (binary.selected_function) {
                             return discardability_for_function(binary.selected_function);
                         }
-                        if (binary.operation == frontend::Token::Kind::punc_comma) {
-                            const ir::TypedExpression* right = program.find_typed_expression(binary.right);
-                            return right ? right->discardability : ExpressionDiscardability::requires_explicit_discard;
-                        }
                     }
                     if (ast.template is<UnaryExpr>(expression)) {
                         const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
@@ -758,16 +751,6 @@ namespace intermediate {
                         }
                         if (unary.selected_function) {
                             return discardability_for_function(unary.selected_function);
-                        }
-                    }
-                    if (ast.template is<ConditionalExpr>(expression)) {
-                        const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
-                        const ir::TypedExpression* when_true = program.find_typed_expression(conditional.when_true);
-                        const ir::TypedExpression* when_false = program.find_typed_expression(conditional.when_false);
-                        if (when_true && when_false &&
-                            when_true->discardability == ExpressionDiscardability::may_be_discarded &&
-                            when_false->discardability == ExpressionDiscardability::may_be_discarded) {
-                            return ExpressionDiscardability::may_be_discarded;
                         }
                     }
                     return ExpressionDiscardability::requires_explicit_discard;
@@ -1708,18 +1691,29 @@ namespace intermediate {
                         if (unary.operation == frontend::Token::Kind::punc_dollar) {
                             const auto operand_type = expression_type(unary.operand);
                             if (ast.template is<MemberExpr>(unary.operand)) {
-                                const MemberExpr& selected_member = ast.template get<MemberExpr>(unary.operand);
-                                if (selected_member.through_pointer || !ast.template is<NameExpr>(selected_member.object)) {
+                                std::vector<Expr::ID> member_path;
+                                Expr::ID root_identity = unary.operand;
+                                bool supported_path = true;
+                                while (ast.template is<MemberExpr>(root_identity)) {
+                                    const MemberExpr& access = ast.template get<MemberExpr>(root_identity);
+                                    member_path.push_back(root_identity);
+                                    if (access.through_pointer) {
+                                        supported_path = false;
+                                        break;
+                                    }
+                                    root_identity = access.object;
+                                }
+                                if (!supported_path || !ast.template is<NameExpr>(root_identity)) {
                                     add_semantic_error(
                                         diagnostics, expression.span,
-                                        "This compiler slice supports relocation of one direct field on a local "
-                                        "class object");
+                                        "Member relocation requires by-value field accesses rooted in a local identity");
                                     return std::nullopt;
                                 }
-                                const NameExpr& root = ast.template get<NameExpr>(selected_member.object);
+                                std::reverse(member_path.begin(), member_path.end());
+                                const NameExpr& root = ast.template get<NameExpr>(root_identity);
                                 const std::string root_name(interner.find(root.name));
                                 const auto local = locals.find(root_name);
-                                const auto root_type = expression_type(selected_member.object);
+                                const auto root_type = expression_type(root_identity);
                                 if (local == locals.end() || !root_type || root_type->pointer_depth != 0 ||
                                     !root_type->array_extents.empty() || root_type->qualifiers.is_slice() ||
                                     !classes.contains(root_type->symbol) || is_const_object(*root_type) ||
@@ -1727,6 +1721,21 @@ namespace intermediate {
                                     add_semantic_error(diagnostics, root.span,
                                                        "Member relocation requires a live, mutable local class object");
                                     return std::nullopt;
+                                }
+                                for (usize index = 0; index + 1 < member_path.size(); ++index) {
+                                    const auto intermediate_type = expression_type(member_path[index]);
+                                    const auto intermediate_class =
+                                        intermediate_type ? classes.find(intermediate_type->symbol) : classes.end();
+                                    if (!intermediate_type || intermediate_type->pointer_depth != 0 ||
+                                        !intermediate_type->array_extents.empty() ||
+                                        intermediate_type->qualifiers.is_slice() || intermediate_class == classes.end() ||
+                                        !intermediate_class->second->is_definition || is_const_object(*intermediate_type)) {
+                                        add_semantic_error(
+                                            diagnostics, ast.template get<MemberExpr>(member_path[index]).span,
+                                            "Every intermediate member in a relocation path must be a live, mutable "
+                                            "class object");
+                                        return std::nullopt;
+                                    }
                                 }
                                 if (!operand_type || operand_type->is_void() ||
                                     operand_type->pointer_depth == 0 && (operand_type->builtin == BuiltinType::none ||
@@ -1738,7 +1747,7 @@ namespace intermediate {
                                         "Member relocation currently supports mutable scalar and pointer fields");
                                     return std::nullopt;
                                 }
-                                unary.member_relocation = MemberRelocationPlan{selected_member.object, unary.operand};
+                                unary.member_relocation = MemberRelocationPlan{root_identity, unary.operand};
                                 return operand_type;
                             }
                             if (operand_type && !operand_type->array_extents.empty()) {
