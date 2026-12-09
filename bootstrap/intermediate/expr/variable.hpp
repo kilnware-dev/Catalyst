@@ -31,6 +31,7 @@ namespace intermediate {
         bool has_direct_initializer = false;
         bool is_inferred = false;
         std::optional<std::string> selected_constructor;
+        std::optional<std::string> selected_array_element_constructor;
 
         static constexpr auto grammar = grammar::type_name();
 

@@ -1688,6 +1688,47 @@ namespace backend {
                         register_cleanup(declaration.type, slot);
                         return false;
                     }
+                    if (declaration.selected_array_element_constructor) {
+                        llvm::Function* target =
+                            module.getFunction(*declaration.selected_array_element_constructor);
+                        if (!target || target->arg_size() != 1) {
+                            return std::unexpected(unsupported(
+                                "Selected array-element constructor is missing its object parameter"));
+                        }
+                        auto* slot = builder.CreateAlloca(type, nullptr, name);
+                        std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*)>
+                            construct_array;
+                        construct_array = [&](const intermediate::TypeSyntax& array_syntax,
+                                              llvm::Value* array_address) -> core::Result<void> {
+                            if (array_syntax.array_extents.empty()) {
+                                builder.CreateCall(target, {array_address});
+                                return {};
+                            }
+                            llvm::Type* array_type = lower_type(array_syntax, context, class_types);
+                            if (!array_type || !array_type->isArrayTy()) {
+                                return std::unexpected(unsupported(
+                                    "Invalid fixed-array type during default construction"));
+                            }
+                            intermediate::TypeSyntax element_syntax = array_syntax;
+                            const usize count = element_syntax.array_extents.front();
+                            element_syntax.array_extents.erase(element_syntax.array_extents.begin());
+                            for (usize index = 0; index < count; ++index) {
+                                const std::array<llvm::Value*, 2> indices{
+                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                    array_type, array_address, indices, "array.default.element");
+                                auto initialized = construct_array(element_syntax, element_address);
+                                if (!initialized) return std::unexpected(initialized.error());
+                            }
+                            return {};
+                        };
+                        auto initialized = construct_array(declaration.type, slot);
+                        if (!initialized) return std::unexpected(initialized.error());
+                        locals.emplace(name, LocalValue{slot, declaration.type});
+                        register_cleanup(declaration.type, slot);
+                        return false;
+                    }
                     if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
                             *declaration.initializer)) {
                         if (!declaration.type.array_extents.empty() && type->isArrayTy()) {

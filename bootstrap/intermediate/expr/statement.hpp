@@ -269,6 +269,15 @@ namespace intermediate {
                 !is_declared_class_type(ast, parser.token_buffer(), parser.text(parser.peek(offset)))) return false;
             usize lookahead = offset + 1;
             while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_star) ++lookahead;
+            while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_lbracket) {
+                ++lookahead;
+                while (parser.peek_kind(lookahead) &&
+                       parser.peek_kind(lookahead) != frontend::Token::Kind::punc_rbracket) {
+                    ++lookahead;
+                }
+                if (parser.peek_kind(lookahead) != frontend::Token::Kind::punc_rbracket) return false;
+                ++lookahead;
+            }
             return parser.peek_kind(lookahead) == frontend::Token::Kind::identifier;
         }
 

@@ -1075,7 +1075,8 @@ namespace intermediate {
                 };
                 auto select_constructor = [&](VariableDecl& declaration,
                                               const std::vector<Expr::ID>& arguments,
-                                              bool implicit_only) {
+                                              bool implicit_only,
+                                              bool for_array_elements = false) {
                     const auto class_entry = classes.find(declaration.type.name);
                     if (class_entry == classes.end() || !class_entry->second->is_definition) return;
                     const auto conversion_ranks = [&](Expr::ID argument,
@@ -1158,11 +1159,13 @@ namespace intermediate {
                         std::vector<std::vector<int>> ranks;
                     };
                     std::vector<ConstructorCandidate> candidates;
+                    std::unordered_set<std::string> seen_candidates;
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
                         if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) continue;
                         const usize first = candidate.has_object_parameter ? 1 : 0;
                         if (candidate.parameters.size() - first != arguments.size()) continue;
+                        if (!seen_candidates.insert(candidate.link_name(interner)).second) continue;
                         bool viable = true;
                         std::vector<std::vector<int>> ranks;
                         ranks.reserve(arguments.size());
@@ -1231,7 +1234,24 @@ namespace intermediate {
                         add_semantic_error(diagnostics, declaration.name_span,
                             "The selected constructor is not accessible here");
                     }
-                    declaration.selected_constructor = selected->link_name(interner);
+                    if (for_array_elements) {
+                        declaration.selected_array_element_constructor = selected->link_name(interner);
+                    } else {
+                        declaration.selected_constructor = selected->link_name(interner);
+                    }
+                };
+                auto select_default_array_element_constructor = [&](VariableDecl& declaration) {
+                    declaration.selected_array_element_constructor.reset();
+                    if (declaration.initializer || declaration.has_direct_initializer ||
+                        declaration.type.pointer_depth != 0 || declaration.type.is_slice ||
+                        declaration.type.array_extents.empty()) return;
+
+                    TypeSyntax element_type = declaration.type;
+                    element_type.array_extents.clear();
+                    if (element_type.pointer_depth == 0 && !element_type.is_slice &&
+                        classes.contains(element_type.name)) {
+                        select_constructor(declaration, {}, false, true);
+                    }
                 };
                 auto validate_array_initializer = [&](VariableDecl& declaration) {
                     std::function<void(const TypeSyntax&, Expr::ID)> validate_list;
@@ -1821,6 +1841,7 @@ namespace intermediate {
                                     "The conditional expression does not match the variable type");
                             }
                         }
+                        select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
                         return;
                     }
@@ -2095,6 +2116,7 @@ namespace intermediate {
                                     "The unary expression has no matching result for " + describe_type(declaration.type));
                             }
                         }
+                        select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
                         continue;
                     }
