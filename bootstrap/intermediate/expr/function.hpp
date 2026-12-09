@@ -63,6 +63,7 @@ namespace intermediate {
         bool has_object_parameter = false;
         bool object_is_mutable = false;
         bool is_constructor = false;
+        bool is_destructor = false;
         bool is_implicit = false;
         std::optional<frontend::Token::Kind> operator_kind;
         std::string operator_link_name;
@@ -70,6 +71,10 @@ namespace intermediate {
         std::string link_name(const StringInterner& interner) const {
             if (operator_kind) return operator_link_name;
             const std::string function_name(interner.find(name));
+            if (is_destructor && owner_class) {
+                const std::string class_name(interner.find(*owner_class));
+                return "__cinnabar_dtor_" + std::to_string(class_name.size()) + "_" + class_name;
+            }
             if (is_constructor && owner_class) {
                 const std::string class_name(interner.find(*owner_class));
                 std::string result = "__cinnabar_ctor_" + std::to_string(class_name.size()) + "_" + class_name;
@@ -100,6 +105,52 @@ namespace intermediate {
         }
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
+
+        template<typename AST>
+        static core::Result<Expr::ID> parse_destructor(detail::Parser& parser, AST& ast, Name owner_class) {
+            using Kind = frontend::Token::Kind;
+            FunctionDecl function;
+            function.owner_class = owner_class;
+            function.is_destructor = true;
+            auto keyword = parser.expect(Kind::kw_fn);
+            if (!keyword) return std::unexpected(keyword.error());
+            auto tilde = parser.expect(Kind::punc_tilde);
+            if (!tilde) return std::unexpected(tilde.error());
+            auto name = parser.expect(Kind::identifier);
+            if (!name) return std::unexpected(name.error());
+            if (parser.token_buffer().string_interner().find(name->text) !=
+                parser.token_buffer().string_interner().find(owner_class)) {
+                return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*name),
+                    "A destructor name must match its class name"));
+            }
+            function.name = name->text;
+            function.name_span = parser.span(*name);
+            auto open_paren = parser.expect(Kind::punc_lparen);
+            if (!open_paren) return std::unexpected(open_paren.error());
+            auto object_parameter = parser.expect(Kind::kw_this);
+            if (!object_parameter) return std::unexpected(object_parameter.error());
+            auto close_paren = parser.expect(Kind::punc_rparen);
+            if (!close_paren) return std::unexpected(close_paren.error());
+            function.has_object_parameter = true;
+            TypeSyntax object_type;
+            object_type.name = std::string(parser.token_buffer().string_interner().find(owner_class));
+            object_type.is_const = true;
+            function.parameters.push_back(FunctionParameter{
+                std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
+            if (parser.match(Kind::punc_arrow)) {
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                    "A destructor cannot declare a return type"));
+            }
+            if (parser.match(Kind::punc_semicolon)) {
+                function.is_definition = false;
+            } else {
+                function.is_definition = true;
+                std::monostate ignored;
+                auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
+                if (!body) return std::unexpected(body.error());
+            }
+            return ast.template emplace<FunctionDecl>(std::move(function));
+        }
 
         template<typename AST>
         static core::Result<Expr::ID> parse_operator(detail::Parser& parser, AST& ast,

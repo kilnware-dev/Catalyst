@@ -86,12 +86,29 @@ namespace intermediate {
 
                 const bool is_implicit = parser.match(frontend::Token::Kind::kw_implicit);
                 const auto next_kind = parser.peek_kind();
+                if (next_kind == frontend::Token::Kind::kw_fn &&
+                    parser.peek_kind(1) == frontend::Token::Kind::punc_tilde) {
+                    if (is_implicit) {
+                        return std::unexpected(core::Error(core::ErrorCode::SemanticError,
+                            parser.current_span(), "A destructor cannot be implicit"));
+                    }
+                    auto function = FunctionDecl::parse_destructor(parser, ast, declaration.name);
+                    if (!function) return std::unexpected(function.error());
+                    for (const MemberFunctionDecl& existing : declaration.member_functions) {
+                        if (ast.template get<FunctionDecl>(existing.function).is_destructor) {
+                            return std::unexpected(core::Error(core::ErrorCode::SemanticError,
+                                parser.current_span(), "A class may declare only one destructor"));
+                        }
+                    }
+                    declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
+                    continue;
+                }
                 if (next_kind && *next_kind == frontend::Token::Kind::kw_fn) {
                     auto function = FunctionDecl::parse(parser, ast, declaration.name, is_implicit);
                     if (!function) return std::unexpected(function.error());
                     const FunctionDecl& member_function = ast.template get<FunctionDecl>(*function);
                     const auto& interner = parser.token_buffer().string_interner();
-                    if (!member_function.is_constructor) {
+                    if (!member_function.is_constructor && !member_function.is_destructor) {
                         for (const MemberFunctionDecl& existing : declaration.member_functions) {
                             const FunctionDecl& existing_function = ast.template get<FunctionDecl>(existing.function);
                             if (!existing_function.is_constructor &&
@@ -115,11 +132,6 @@ namespace intermediate {
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }
-                if (next_kind && *next_kind == frontend::Token::Kind::punc_tilde) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
-                                                       "Destructors are not supported yet"));
-                }
-
                 DataMemberDecl member = DataMemberDecl();
                 member.access = access;
                 member.is_static = parser.match(frontend::Token::Kind::kw_static);

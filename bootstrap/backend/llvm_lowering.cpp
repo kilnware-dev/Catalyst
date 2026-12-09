@@ -332,18 +332,25 @@ namespace backend {
             auto* entry = llvm::BasicBlock::Create(context, "entry", llvm_function);
             builder.SetInsertPoint(entry);
             std::unordered_map<std::string, LocalValue> locals;
+            struct CleanupAction {
+                llvm::Value* object;
+                llvm::Function* destructor;
+            };
+            std::vector<CleanupAction> cleanups;
             auto argument = llvm_function->arg_begin();
             for (usize index = 0; index < function.parameters.size(); ++index) {
                 const auto& parameter = function.parameters[index];
                 const std::string name(interner.find(parameter.name));
                 argument->setName(name);
+                intermediate::TypeSyntax local_type = parameter.type;
+                if (function.is_destructor && index == 0) local_type.is_const = false;
                 if ((function.has_object_parameter && index == 0) ||
                     (parameter.type.is_mutable_qualified && !parameter.type.is_slice)) {
-                    locals.emplace(name, LocalValue{&*argument, parameter.type});
+                    locals.emplace(name, LocalValue{&*argument, std::move(local_type)});
                 } else {
                     auto* slot = builder.CreateAlloca(lower_type(parameter.type, context, class_types), nullptr, name);
                     builder.CreateStore(&*argument, slot);
-                    locals.emplace(name, LocalValue{slot, parameter.type});
+                    locals.emplace(name, LocalValue{slot, std::move(local_type)});
                 }
                 ++argument;
             }
@@ -375,6 +382,36 @@ namespace backend {
                     ++index;
                 }
                 return std::nullopt;
+            };
+            auto destructor_for = [&](const intermediate::TypeSyntax& type) -> llvm::Function* {
+                if (type.pointer_depth != 0 || !type.array_extents.empty()) return nullptr;
+                const intermediate::ClassDecl* declaration = class_declaration(type.name);
+                if (!declaration) return nullptr;
+                for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
+                    const intermediate::FunctionDecl& candidate = ast.get<intermediate::FunctionDecl>(method.function);
+                    if (!candidate.is_destructor) continue;
+                    return module.getFunction(candidate.link_name(interner));
+                }
+                return nullptr;
+            };
+            auto emit_cleanups_to = [&](usize depth) -> core::Result<void> {
+                if (depth > cleanups.size()) {
+                    return std::unexpected(unsupported("Invalid object cleanup depth"));
+                }
+                for (usize index = cleanups.size(); index > depth; --index) {
+                    const CleanupAction& cleanup = cleanups[index - 1];
+                    if (!cleanup.destructor || cleanup.destructor->arg_size() != 1) {
+                        return std::unexpected(unsupported("Invalid destructor declaration"));
+                    }
+                    builder.CreateCall(cleanup.destructor, {cleanup.object});
+                }
+                cleanups.resize(depth);
+                return {};
+            };
+            auto register_cleanup = [&](const intermediate::TypeSyntax& type, llvm::Value* object) {
+                if (llvm::Function* destructor = destructor_for(type)) {
+                    cleanups.push_back(CleanupAction{object, destructor});
+                }
             };
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID, llvm::Type*)> emit;
             std::function<core::Result<intermediate::TypeSyntax>(intermediate::Expr::ID)> type_of;
@@ -1429,7 +1466,12 @@ namespace backend {
                 return std::unexpected(unsupported("Unsupported expression"));
             };
 
-            std::vector<std::pair<llvm::BasicBlock*, llvm::BasicBlock*>> loop_targets;
+            struct LoopTarget {
+                llvm::BasicBlock* break_target;
+                llvm::BasicBlock* continue_target;
+                usize cleanup_depth;
+            };
+            std::vector<LoopTarget> loop_targets;
             std::function<core::Result<bool>(intermediate::Expr::ID)> emit_statement;
             emit_statement = [&](intermediate::Expr::ID id) -> core::Result<bool> {
                 if (ast.is<intermediate::VariableDeclGroup>(id)) {
@@ -1551,6 +1593,7 @@ namespace backend {
                         }
                         builder.CreateCall(target, arguments);
                         locals.emplace(name, LocalValue{slot, declaration.type});
+                        register_cleanup(declaration.type, slot);
                         return false;
                     }
                     if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(
@@ -1637,10 +1680,12 @@ namespace backend {
                     auto* slot = builder.CreateAlloca(type, nullptr, name);
                     builder.CreateStore(initial_value, slot);
                     locals.emplace(name, LocalValue{slot, declaration.type});
+                    register_cleanup(declaration.type, slot);
                     return false;
                 }
                 if (ast.is<intermediate::BlockStmt>(id)) {
                     const auto saved_locals = locals;
+                    const auto saved_cleanups = cleanups;
                     bool terminated = false;
                     for (const intermediate::Expr::ID nested : ast.get<intermediate::BlockStmt>(id).statements) {
                         auto result = emit_statement(nested);
@@ -1650,7 +1695,12 @@ namespace backend {
                             break;
                         }
                     }
+                    if (!terminated) {
+                        auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                    }
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     return terminated;
                 }
                 if (ast.is<intermediate::IfStmt>(id)) {
@@ -1673,20 +1723,31 @@ namespace backend {
                     builder.CreateCondBr(condition_value, then_block, else_block);
 
                     const auto saved_locals = locals;
+                    const auto saved_cleanups = cleanups;
                     builder.SetInsertPoint(then_block);
                     auto then_terminated = emit_statement(statement.then_branch);
                     if (!then_terminated) return std::unexpected(then_terminated.error());
-                    if (!*then_terminated) builder.CreateBr(merge_block);
+                    if (!*then_terminated) {
+                        auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(merge_block);
+                    }
 
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     builder.SetInsertPoint(else_block);
                     core::Result<bool> else_terminated = false;
                     if (statement.else_branch) {
                         else_terminated = emit_statement(*statement.else_branch);
                         if (!else_terminated) return std::unexpected(else_terminated.error());
                     }
-                    if (!*else_terminated) builder.CreateBr(merge_block);
+                    if (!*else_terminated) {
+                        auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(merge_block);
+                    }
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
 
                     builder.SetInsertPoint(merge_block);
                     if (*then_terminated && *else_terminated) {
@@ -1716,13 +1777,19 @@ namespace backend {
                     builder.CreateCondBr(condition_value, body_block, exit_block);
 
                     const auto saved_locals = locals;
+                    const auto saved_cleanups = cleanups;
                     builder.SetInsertPoint(body_block);
-                    loop_targets.emplace_back(exit_block, condition_block);
+                    loop_targets.push_back(LoopTarget{exit_block, condition_block, cleanups.size()});
                     auto body_terminated = emit_statement(statement.body);
                     loop_targets.pop_back();
                     if (!body_terminated) return std::unexpected(body_terminated.error());
-                    if (!*body_terminated) builder.CreateBr(condition_block);
+                    if (!*body_terminated) {
+                        auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(condition_block);
+                    }
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     builder.SetInsertPoint(exit_block);
                     return false;
                 }
@@ -1734,13 +1801,19 @@ namespace backend {
                     auto* exit_block = llvm::BasicBlock::Create(context, "do.end", parent);
                     builder.CreateBr(body_block);
                     const auto saved_locals = locals;
+                    const auto saved_cleanups = cleanups;
                     builder.SetInsertPoint(body_block);
-                    loop_targets.emplace_back(exit_block, condition_block);
+                    loop_targets.push_back(LoopTarget{exit_block, condition_block, cleanups.size()});
                     auto body_terminated = emit_statement(statement.body);
                     loop_targets.pop_back();
                     if (!body_terminated) return std::unexpected(body_terminated.error());
-                    if (!*body_terminated) builder.CreateBr(condition_block);
+                    if (!*body_terminated) {
+                        auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(condition_block);
+                    }
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     builder.SetInsertPoint(condition_block);
                     auto condition = emit(statement.condition, nullptr);
                     if (!condition) return std::unexpected(condition.error());
@@ -1757,6 +1830,7 @@ namespace backend {
                 if (ast.is<intermediate::ForStmt>(id)) {
                     const auto& statement = ast.get<intermediate::ForStmt>(id);
                     const auto saved_locals = locals;
+                    const auto saved_cleanups = cleanups;
                     if (statement.initializer) {
                         if (ast.is<intermediate::VariableDecl>(*statement.initializer) ||
                             ast.is<intermediate::VariableDeclGroup>(*statement.initializer)) {
@@ -1768,6 +1842,8 @@ namespace backend {
                         }
                     }
                     const auto loop_locals = locals;
+                    const usize loop_cleanup_depth = cleanups.size();
+                    const auto loop_cleanups = cleanups;
                     llvm::Function* parent = builder.GetInsertBlock()->getParent();
                     auto* condition_block = llvm::BasicBlock::Create(context, "for.condition", parent);
                     auto* body_block = llvm::BasicBlock::Create(context, "for.body", parent);
@@ -1789,12 +1865,17 @@ namespace backend {
                         builder.CreateBr(body_block);
                     }
                     builder.SetInsertPoint(body_block);
-                    loop_targets.emplace_back(exit_block, iteration_block);
+                    loop_targets.push_back(LoopTarget{exit_block, iteration_block, loop_cleanup_depth});
                     auto body_terminated = emit_statement(statement.body);
                     loop_targets.pop_back();
                     if (!body_terminated) return std::unexpected(body_terminated.error());
-                    if (!*body_terminated) builder.CreateBr(iteration_block);
+                    if (!*body_terminated) {
+                        auto cleaned = emit_cleanups_to(loop_cleanup_depth);
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(iteration_block);
+                    }
                     locals = loop_locals;
+                    cleanups = loop_cleanups;
                     builder.SetInsertPoint(iteration_block);
                     if (statement.iteration) {
                         auto iteration = emit(*statement.iteration, nullptr);
@@ -1802,7 +1883,10 @@ namespace backend {
                     }
                     builder.CreateBr(condition_block);
                     builder.SetInsertPoint(exit_block);
+                    auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                    if (!cleaned) return std::unexpected(cleaned.error());
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     return false;
                 }
                 if (ast.is<intermediate::SwitchStmt>(id)) {
@@ -1846,7 +1930,8 @@ namespace backend {
                     }
 
                     const auto saved_locals = locals;
-                    loop_targets.emplace_back(exit_block, nullptr);
+                    const auto saved_cleanups = cleanups;
+                    loop_targets.push_back(LoopTarget{exit_block, nullptr, cleanups.size()});
                     for (usize index = 0; index < statement.clauses.size(); ++index) {
                         builder.SetInsertPoint(clause_blocks[index]);
                         bool terminated = false;
@@ -1864,7 +1949,10 @@ namespace backend {
                     }
                     loop_targets.pop_back();
                     locals = saved_locals;
+                    cleanups = saved_cleanups;
                     builder.SetInsertPoint(exit_block);
+                    auto cleaned = emit_cleanups_to(saved_cleanups.size());
+                    if (!cleaned) return std::unexpected(cleaned.error());
                     bool has_default = false;
                     bool every_clause_returns = true;
                     for (const intermediate::SwitchStmt::Clause& clause : statement.clauses) {
@@ -1881,12 +1969,17 @@ namespace backend {
                 if (ast.is<intermediate::JumpStmt>(id)) {
                     if (loop_targets.empty()) return std::unexpected(unsupported("Loop jump outside a loop or switch"));
                     if (!ast.get<intermediate::JumpStmt>(id).is_continue) {
-                        builder.CreateBr(loop_targets.back().first);
+                        const LoopTarget target = loop_targets.back();
+                        auto cleaned = emit_cleanups_to(target.cleanup_depth);
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(target.break_target);
                     } else {
                         const auto target = std::find_if(loop_targets.rbegin(), loop_targets.rend(),
-                            [](const auto& candidate) { return candidate.second != nullptr; });
+                            [](const auto& candidate) { return candidate.continue_target != nullptr; });
                         if (target == loop_targets.rend()) return std::unexpected(unsupported("continue outside a loop"));
-                        builder.CreateBr(target->second);
+                        auto cleaned = emit_cleanups_to(target->cleanup_depth);
+                        if (!cleaned) return std::unexpected(cleaned.error());
+                        builder.CreateBr(target->continue_target);
                     }
                     return true;
                 }
@@ -1916,6 +2009,8 @@ namespace backend {
                     if (!return_type->isVoidTy()) {
                         return std::unexpected(unsupported("A non-void function must return a value"));
                     }
+                    auto cleaned = emit_cleanups_to(0);
+                    if (!cleaned) return std::unexpected(cleaned.error());
                     builder.CreateRetVoid();
                     return true;
                 }
@@ -1926,11 +2021,15 @@ namespace backend {
                         return std::unexpected(unsupported(
                             "A void function return operand must not supply a value"));
                     }
+                    auto cleaned = emit_cleanups_to(0);
+                    if (!cleaned) return std::unexpected(cleaned.error());
                     builder.CreateRetVoid();
                     return true;
                 }
                 auto value = emit(*statement.value, return_type);
                 if (!value) return std::unexpected(value.error());
+                auto cleaned = emit_cleanups_to(0);
+                if (!cleaned) return std::unexpected(cleaned.error());
                 builder.CreateRet(*value);
                 return true;
             };
@@ -1943,7 +2042,11 @@ namespace backend {
                 if (has_return) break;
             }
             if (!has_return) {
-                if (return_type->isVoidTy()) builder.CreateRetVoid();
+                if (return_type->isVoidTy()) {
+                    auto cleaned = emit_cleanups_to(0);
+                    if (!cleaned) return std::unexpected(cleaned.error());
+                    builder.CreateRetVoid();
+                }
                 else return std::unexpected(unsupported("Every non-void function must return a value"));
             }
         }

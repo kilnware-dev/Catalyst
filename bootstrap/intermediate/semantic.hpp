@@ -423,9 +423,12 @@ namespace intermediate {
 
                 const std::string function_name(function.link_name(interner));
                 std::unordered_map<std::string, TypeSyntax> locals;
-                for (const FunctionParameter& parameter : function.parameters) {
+                for (usize index = 0; index < function.parameters.size(); ++index) {
+                    const FunctionParameter& parameter = function.parameters[index];
                     const std::string name(interner.find(parameter.name));
-                    if (!locals.emplace(name, parameter.type).second) {
+                    TypeSyntax local_type = parameter.type;
+                    if (function.is_destructor && index == 0) local_type.is_const = false;
+                    if (!locals.emplace(name, std::move(local_type)).second) {
                         add_semantic_error(diagnostics, parameter.span,
                                            "Duplicate parameter name: " + name);
                     }
