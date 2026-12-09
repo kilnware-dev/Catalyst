@@ -1613,6 +1613,40 @@ namespace intermediate {
                         UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
                         if (unary.operation == frontend::Token::Kind::punc_dollar) {
                             const auto operand_type = expression_type(unary.operand);
+                            if (ast.template is<MemberExpr>(unary.operand)) {
+                                const MemberExpr& selected_member = ast.template get<MemberExpr>(unary.operand);
+                                if (selected_member.through_pointer || !ast.template is<NameExpr>(selected_member.object)) {
+                                    add_semantic_error(
+                                        diagnostics, expression.span,
+                                        "This compiler slice supports relocation of one direct field on a local "
+                                        "class object");
+                                    return std::nullopt;
+                                }
+                                const NameExpr& root = ast.template get<NameExpr>(selected_member.object);
+                                const std::string root_name(interner.find(root.name));
+                                const auto local = locals.find(root_name);
+                                const auto root_type = expression_type(selected_member.object);
+                                if (local == locals.end() || !root_type || root_type->pointer_depth != 0 ||
+                                    !root_type->array_extents.empty() || root_type->qualifiers.is_slice() ||
+                                    !classes.contains(root_type->symbol) || is_const_object(*root_type) ||
+                                    abandoned_locals.contains(root_name) || relocated_locals.contains(root_name)) {
+                                    add_semantic_error(diagnostics, root.span,
+                                                       "Member relocation requires a live, mutable local class object");
+                                    return std::nullopt;
+                                }
+                                if (!operand_type || operand_type->is_void() ||
+                                    operand_type->pointer_depth == 0 && (operand_type->builtin == BuiltinType::none ||
+                                                                         operand_type->builtin == BuiltinType::void_type) ||
+                                    !operand_type->array_extents.empty() || operand_type->qualifiers.is_slice() ||
+                                    operand_type->intrinsic_type || is_const_object(*operand_type)) {
+                                    add_semantic_error(
+                                        diagnostics, expression.span,
+                                        "Member relocation currently supports mutable scalar and pointer fields");
+                                    return std::nullopt;
+                                }
+                                unary.member_relocation = MemberRelocationPlan{selected_member.object, unary.operand};
+                                return operand_type;
+                            }
                             if (operand_type && !operand_type->array_extents.empty()) {
                                 return operand_type;
                             }
@@ -2817,11 +2851,16 @@ namespace intermediate {
                         const bool is_relocation =
                             ast.template is<UnaryExpr>(value) &&
                             ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar;
-                        if (!is_relocation) {
+                        const bool is_member_relocation =
+                            is_relocation && ast.template is<MemberExpr>(ast.template get<UnaryExpr>(value).operand);
+                        if (!is_relocation || is_member_relocation) {
                             expression_type(value);
                         }
                         if (is_relocation) {
                             const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
+                            if (is_member_relocation) {
+                                return;
+                            }
                             Expr::ID base = relocation.operand;
                             while (ast.template is<UnaryExpr>(base) &&
                                    ast.template get<UnaryExpr>(base).operation == frontend::Token::Kind::punc_dollar) {

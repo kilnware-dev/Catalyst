@@ -686,6 +686,9 @@ namespace backend {
                     }
                     if (unary.operation == frontend::Token::Kind::punc_dollar) {
                         auto operand_type = type_of(unary.operand);
+                        if (unary.member_relocation && operand_type) {
+                            return *operand_type;
+                        }
                         if (!operand_type || operand_type->array_extents.empty()) {
                             return std::unexpected(unsupported("Relocation is currently supported for arrays only"));
                         }
@@ -1281,6 +1284,39 @@ namespace backend {
                     using Kind = frontend::Token::Kind;
                     if (expression.operation == Kind::punc_dollar) {
                         auto operand_type = type_of(expression.operand);
+                        if (expression.member_relocation) {
+                            const intermediate::MemberRelocationPlan& plan = *expression.member_relocation;
+                            if (!ast.is<intermediate::MemberExpr>(plan.selected_member)) {
+                                return std::unexpected(unsupported("Member relocation plan has no selected field"));
+                            }
+                            const intermediate::MemberExpr& selected_member =
+                                ast.get<intermediate::MemberExpr>(plan.selected_member);
+                            if (selected_member.object.kind != plan.root_identity.kind ||
+                                selected_member.object.index != plan.root_identity.index) {
+                                return std::unexpected(unsupported("Member relocation plan has an inconsistent root"));
+                            }
+                            auto field = emit_lvalue(plan.selected_member);
+                            if (!field) {
+                                return std::unexpected(field.error());
+                            }
+                            llvm::Type* value_type = lower_type(field->second, context, class_types);
+                            if (!value_type || !value_type->isFirstClassType()) {
+                                return std::unexpected(unsupported("Member relocation requires a scalar or pointer field"));
+                            }
+                            llvm::AllocaInst* replacement_storage = create_entry_alloca(value_type, "member.replacement");
+                            llvm::AllocaInst* result_storage = create_entry_alloca(value_type, "member.extracted");
+                            builder.CreateStore(llvm::Constant::getNullValue(value_type), replacement_storage);
+                            llvm::Value* source = builder.CreateLoad(value_type, field->first, "member.source");
+                            builder.CreateStore(source, result_storage);
+                            llvm::Value* replacement =
+                                builder.CreateLoad(value_type, replacement_storage, "member.replacement.value");
+                            builder.CreateStore(replacement, field->first);
+                            llvm::Value* result = builder.CreateLoad(value_type, result_storage, "member.result");
+                            if (expected && result->getType() != expected) {
+                                return std::unexpected(unsupported("Member relocation result type mismatch"));
+                            }
+                            return result;
+                        }
                         if (!operand_type || operand_type->array_extents.empty()) {
                             return std::unexpected(unsupported("Relocation is currently supported for arrays only"));
                         }
@@ -2971,6 +3007,13 @@ namespace backend {
                     if (ast.is<intermediate::UnaryExpr>(expression) &&
                         ast.get<intermediate::UnaryExpr>(expression).operation == frontend::Token::Kind::punc_dollar) {
                         const auto& relocation = ast.get<intermediate::UnaryExpr>(expression);
+                        if (relocation.member_relocation) {
+                            auto extracted = emit(expression, nullptr);
+                            if (!extracted) {
+                                return std::unexpected(extracted.error());
+                            }
+                            return false;
+                        }
                         if (!ast.is<intermediate::UnaryExpr>(relocation.operand) ||
                             ast.get<intermediate::UnaryExpr>(relocation.operand).operation !=
                                 frontend::Token::Kind::punc_star) {
