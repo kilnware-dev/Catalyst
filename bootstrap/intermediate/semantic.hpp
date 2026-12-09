@@ -3,6 +3,7 @@
 #include "core/diagnostic.hpp"
 #include "core/integer_type.hpp"
 #include "intermediate/constant_expression.hpp"
+#include "intermediate/ir/program.hpp"
 #include "expr/assignment.hpp"
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
@@ -105,6 +106,20 @@ namespace intermediate {
                     left.is_const == right.is_const) &&
                    left.array_extents == right.array_extents &&
                    left.is_slice == right.is_slice &&
+                   left.intrinsic_type == right.intrinsic_type && same_type_arguments;
+        }
+
+        inline bool same_ir_type(const TypeSyntax& left, const TypeSyntax& right) {
+            const bool same_type_arguments = left.type_arguments.size() == right.type_arguments.size() &&
+                std::equal(left.type_arguments.begin(), left.type_arguments.end(), right.type_arguments.begin(),
+                    [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
+                        return same_ir_type(left_argument, right_argument);
+                    });
+            return left.name == right.name && left.pointer_depth == right.pointer_depth &&
+                   left.is_const == right.is_const &&
+                   left.is_mutable_qualified == right.is_mutable_qualified &&
+                   left.array_extents == right.array_extents && left.is_slice == right.is_slice &&
+                   left.is_binding_const == right.is_binding_const &&
                    left.intrinsic_type == right.intrinsic_type && same_type_arguments;
         }
 
@@ -3306,9 +3321,55 @@ namespace intermediate {
 
     } // namespace detail
 
+    struct AnalysisResult {
+        core::Diagnostics diagnostics;
+        ir::Program program;
+    };
+
     template<typename AST>
-    core::Diagnostics analyze(AST& ast, const frontend::TokenBuffer& tokens) {
-        return detail::analyze_semantics(ast, tokens);
+    AnalysisResult analyze(AST& ast, const frontend::TokenBuffer& tokens) {
+        AnalysisResult result;
+        result.diagnostics = detail::analyze_semantics(ast, tokens);
+
+        const auto intern_type = [&](const TypeSyntax& syntax) {
+            const auto existing = std::find_if(result.program.types.begin(), result.program.types.end(),
+                [&](const ir::Type& type) { return detail::same_ir_type(type.syntax, syntax); });
+            if (existing != result.program.types.end()) return existing->id;
+
+            const ir::TypeId id{static_cast<u32>(result.program.types.size() + 1)};
+            result.program.types.push_back(ir::Type{id, syntax});
+            return id;
+        };
+
+        const auto& interner = tokens.string_interner();
+        const auto& functions = ast.template pool<FunctionDecl>();
+        result.program.functions.reserve(functions.size());
+        for (usize index = 0; index < functions.size(); ++index) {
+            const FunctionDecl& declaration = functions[index];
+            ir::Function function;
+            function.id = ir::FunctionDeclId{static_cast<u32>(index + 1)};
+            function.syntax_declaration = Expr::ID{
+                AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+            function.link_name = declaration.link_name(interner);
+            function.return_type = intern_type(declaration.return_type);
+            function.is_definition = declaration.is_definition;
+            function.is_variadic = declaration.is_variadic;
+            function.has_object_parameter = declaration.has_object_parameter;
+            function.object_is_mutable = declaration.object_is_mutable;
+            function.parameters.reserve(declaration.parameters.size());
+            for (usize parameter_index = 0; parameter_index < declaration.parameters.size(); ++parameter_index) {
+                const FunctionParameter& parameter = declaration.parameters[parameter_index];
+                const bool object_parameter = declaration.has_object_parameter && parameter_index == 0;
+                function.parameters.push_back(ir::Parameter{
+                    intern_type(parameter.type),
+                    object_parameter ? declaration.object_is_mutable :
+                        detail::requires_mutable_access(parameter.type),
+                    object_parameter});
+            }
+            result.program.functions.push_back(std::move(function));
+        }
+
+        return result;
     }
 
 } // namespace intermediate

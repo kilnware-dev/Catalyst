@@ -83,19 +83,19 @@ int main(int argc, char** argv) {
         }
 
         stage = "semantic analysis";
-        const core::Diagnostics semantic_diagnostics = [&]() {
+        intermediate::AnalysisResult analysis = [&]() {
             StageTimer timer("semantic analysis");
             return intermediate::analyze(parsed.ast, tokens);
         }();
-        core::render_diagnostics(source, semantic_diagnostics, std::cerr);
-        if (semantic_diagnostics.has_errors()) {
+        core::render_diagnostics(source, analysis.diagnostics, std::cerr);
+        if (analysis.diagnostics.has_errors()) {
             return 1;
         }
 
         stage = "code generation";
         auto compilation = [&]() {
             StageTimer timer("code generation and linking");
-            return backend::compile(parsed, tokens, output_path);
+            return backend::compile(parsed.ast, analysis.program, tokens, output_path);
         }();
 
         if (!compilation) {

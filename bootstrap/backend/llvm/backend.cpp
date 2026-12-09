@@ -1,6 +1,6 @@
 #include "backend.hpp"
 #include "lowering.hpp"
-#include "intermediate/ast.hpp"
+#include "intermediate/cinnabar_ast.hpp"
 
 #include <llvm/ADT/SmallVector.h>
 #if defined(_MSC_VER)
@@ -69,7 +69,7 @@ namespace backend {
     } // namespace
 
     template<typename AST>
-    core::Result<void> compile(const intermediate::ParseResult<AST>& parsed,
+    core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program,
                                const frontend::TokenBuffer& tokens,
                                const std::filesystem::path& output) {
         llvm::LLVMContext context = llvm::LLVMContext();
@@ -78,7 +78,7 @@ namespace backend {
         llvm::Triple target_triple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
         set_module_target_triple(module, target_triple);
 
-        auto lowered = lower_to_llvm(parsed.ast, tokens, module);
+        auto lowered = lower_to_llvm(ast, program, tokens, module);
         if (!lowered) {
             return std::unexpected(lowered.error());
         }
@@ -231,7 +231,8 @@ namespace backend {
         return core::Result<void>();
     }
 
-    template core::Result<void> compile(const intermediate::ParseResult<intermediate::CinnabarAST>&,
+    template core::Result<void> compile(const intermediate::CinnabarAST&,
+        const intermediate::ir::Program&,
         const frontend::TokenBuffer&, const std::filesystem::path&);
 
 } // namespace backend

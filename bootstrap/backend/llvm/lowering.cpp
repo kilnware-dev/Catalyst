@@ -94,7 +94,8 @@ namespace backend {
 
     } // namespace
 
-    core::Result<void> lower_to_llvm(const CinnabarAST& ast, const frontend::TokenBuffer& tokens, llvm::Module& module) {
+    core::Result<void> lower_to_llvm(const CinnabarAST& ast, const intermediate::ir::Program& program,
+                                     const frontend::TokenBuffer& tokens, llvm::Module& module) {
         auto& context = module.getContext();
         const auto& interner = tokens.string_interner();
         llvm::IRBuilder<> builder(context);
@@ -261,21 +262,29 @@ namespace backend {
             return {};
         };
 
-        for (const auto& declaration : ast.pool<intermediate::FunctionDecl>()) {
-            const std::string name(declaration.link_name(interner));
-            llvm::Type* result_type = lower_type(declaration.return_type, context, class_types);
+        std::unordered_map<usize, llvm::Function*> function_targets;
+        function_targets.reserve(program.functions.size());
+        for (const intermediate::ir::Function& declaration : program.functions) {
+            const std::string& name = declaration.link_name;
+            const intermediate::TypeSyntax* return_syntax = program.find_type(declaration.return_type);
+            if (!return_syntax) {
+                return std::unexpected(unsupported("Function signature has an invalid return TypeId"));
+            }
+            llvm::Type* result_type = lower_type(*return_syntax, context, class_types);
             if (!result_type) {
                 return std::unexpected(unsupported("Unsupported return type in " + name));
             }
 
             std::vector<llvm::Type*> parameter_types;
             for (usize index = 0; index < declaration.parameters.size(); ++index) {
-                const auto& parameter = declaration.parameters[index];
-                llvm::Type* parameter_type = declaration.has_object_parameter && index == 0
+                const intermediate::ir::Parameter& parameter = declaration.parameters[index];
+                const intermediate::TypeSyntax* parameter_syntax = program.find_type(parameter.type);
+                if (!parameter_syntax) {
+                    return std::unexpected(unsupported("Function signature has an invalid parameter TypeId"));
+                }
+                llvm::Type* parameter_type = parameter.is_object_parameter || parameter.requires_mutable_access
                     ? llvm::PointerType::get(context, 0)
-                    : parameter.type.is_mutable_qualified && !parameter.type.is_slice
-                        ? llvm::PointerType::get(context, 0)
-                        : lower_type(parameter.type, context, class_types);
+                    : lower_type(*parameter_syntax, context, class_types);
                 if (!parameter_type || parameter_type->isVoidTy()) {
                     return std::unexpected(unsupported("Unsupported parameter type in " + name));
                 }
@@ -290,14 +299,20 @@ namespace backend {
             }
 
             if (!target) {
-                llvm::Function::Create(signature, llvm::GlobalValue::ExternalLinkage, name, module);
+                target = llvm::Function::Create(signature, llvm::GlobalValue::ExternalLinkage, name, module);
+            }
+            if (!function_targets.emplace(declaration.id.index(), target).second) {
+                return std::unexpected(unsupported("Duplicate function declaration ID in intermediate program"));
             }
         }
 
-        for (const auto& function : ast.pool<intermediate::FunctionDecl>()) {
-            if (!function.is_definition) continue;
-            const std::string function_name(function.link_name(interner));
-            llvm::Function* llvm_function = module.getFunction(function_name);
+        for (const intermediate::ir::Function& signature : program.functions) {
+            if (!signature.is_definition) continue;
+            const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(
+                signature.syntax_declaration);
+            const std::string& function_name = signature.link_name;
+            const auto target = function_targets.find(signature.id.index());
+            llvm::Function* llvm_function = target == function_targets.end() ? nullptr : target->second;
             if (!llvm_function || !llvm_function->empty()) {
                 return std::unexpected(unsupported("Duplicate function definition: " + function_name));
             }
