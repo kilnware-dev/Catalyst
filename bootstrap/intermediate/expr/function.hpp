@@ -54,6 +54,12 @@ namespace intermediate {
         core::SourceSpan span{};
     };
 
+    struct MemberInitializationPlan {
+        frontend::Token::Symbol member{};
+        std::optional<Expr::ID> value;
+        std::optional<std::string> selected_constructor;
+    };
+
     struct FunctionDecl {
         using Name = frontend::Token::Symbol;
 
@@ -63,6 +69,7 @@ namespace intermediate {
         TypeSyntax return_type{"void"};
         std::vector<FunctionParameter> parameters;
         std::vector<MemberInitializer> member_initializers;
+        std::vector<MemberInitializationPlan> member_initialization_plan;
         std::vector<Expr::ID> body;
         bool is_definition = false;
         bool c_linkage = false;

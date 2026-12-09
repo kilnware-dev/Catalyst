@@ -1324,9 +1324,11 @@ namespace backend {
                 }
 
                 std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
-                                                   std::optional<intermediate::Expr::ID>)> initialize_subobject;
+                                                   std::optional<intermediate::Expr::ID>,
+                                                   const std::optional<std::string>&)> initialize_subobject;
                 initialize_subobject = [&](const intermediate::TypeSyntax& type, llvm::Value* address,
-                                           std::optional<intermediate::Expr::ID> initializer)
+                                           std::optional<intermediate::Expr::ID> initializer,
+                                           const std::optional<std::string>& selected_constructor)
                     -> core::Result<void> {
                     if (!type.array_extents.empty()) {
                         if (initializer) {
@@ -1345,7 +1347,8 @@ namespace backend {
                                 llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
                             llvm::Value* element_address = builder.CreateInBoundsGEP(
                                 array_type, address, indices, "array.member.initialize");
-                            auto initialized = initialize_subobject(element_type, element_address, std::nullopt);
+                            auto initialized = initialize_subobject(
+                                element_type, element_address, std::nullopt, selected_constructor);
                             if (!initialized) return std::unexpected(initialized.error());
                         }
                         return {};
@@ -1356,26 +1359,20 @@ namespace backend {
                             return std::unexpected(unsupported(
                                 "Class-valued member initializers are not supported yet"));
                         }
-                        const intermediate::ClassDecl* member_class = class_declaration(type.name);
-                        if (!member_class) return std::unexpected(unsupported("Missing member class definition"));
-                        const intermediate::FunctionDecl* default_constructor = nullptr;
-                        for (const intermediate::MemberFunctionDecl& method : member_class->member_functions) {
-                            const intermediate::FunctionDecl& candidate = ast.get<intermediate::FunctionDecl>(method.function);
-                            if (!candidate.is_constructor || candidate.parameters.size() != 1) continue;
-                            if (default_constructor) {
-                                return std::unexpected(unsupported("Ambiguous default constructor for member"));
-                            }
-                            default_constructor = &candidate;
+                        if (!selected_constructor) {
+                            return std::unexpected(unsupported(
+                                "Semantic analysis did not select a member default constructor"));
                         }
-                        if (!default_constructor) {
-                            return std::unexpected(unsupported("Class-valued member has no default constructor"));
-                        }
-                        llvm::Function* target = module.getFunction(default_constructor->link_name(interner));
+                        llvm::Function* target = module.getFunction(*selected_constructor);
                         if (!target || target->arg_size() != 1) {
                             return std::unexpected(unsupported("Invalid member default constructor"));
                         }
                         builder.CreateCall(target, {address});
                         return {};
+                    }
+                    if (selected_constructor) {
+                        return std::unexpected(unsupported(
+                            "Semantic analysis selected a constructor for a non-class member"));
                     }
 
                     llvm::Type* llvm_type = lower_type(type, context, class_types);
@@ -1404,15 +1401,17 @@ namespace backend {
                         llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), *field_index)};
                     llvm::Value* field_address = builder.CreateInBoundsGEP(
                         class_type, receiver->second.slot, indices, "class.member.initialize");
-                    const auto initializer = std::find_if(function.member_initializers.begin(),
-                        function.member_initializers.end(), [&](const intermediate::MemberInitializer& candidate) {
+                    const auto initialization = std::find_if(function.member_initialization_plan.begin(),
+                        function.member_initialization_plan.end(), [&](const intermediate::MemberInitializationPlan& candidate) {
                             return interner.find(candidate.member) == interner.find(member.name);
                         });
-                    const std::optional<intermediate::Expr::ID> initializer_value =
-                        initializer == function.member_initializers.end()
-                            ? std::nullopt
-                            : std::optional<intermediate::Expr::ID>(initializer->value);
-                    auto initialized = initialize_subobject(member.type, field_address, initializer_value);
+                    if (initialization == function.member_initialization_plan.end()) {
+                        return std::unexpected(unsupported(
+                            "Semantic analysis did not produce a member initialization plan"));
+                    }
+                    auto initialized = initialize_subobject(
+                        member.type, field_address, initialization->value,
+                        initialization->selected_constructor);
                     if (!initialized) return std::unexpected(initialized.error());
                 }
             }

@@ -443,7 +443,7 @@ namespace intermediate {
                 }
             }
 
-            for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
+            for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 if (!function.is_definition) continue;
 
                 const std::string function_name(function.link_name(interner));
@@ -1200,27 +1200,35 @@ namespace intermediate {
                     const auto class_entry = classes.find(class_name);
                     if (class_entry == classes.end()) return;
                     const ClassDecl& declaration = *class_entry->second;
+                    function.member_initialization_plan.clear();
 
                     for (const DataMemberDecl& member : declaration.data_members) {
+                        if (member.is_static) continue;
+
                         const std::string member_name(interner.find(member.name));
                         const auto initializer = std::find_if(function.member_initializers.begin(),
                             function.member_initializers.end(), [&](const MemberInitializer& candidate) {
                                 return interner.find(candidate.member) == member_name;
                             });
+                        MemberInitializationPlan plan;
+                        plan.member = member.name;
                         TypeSyntax element_type = member.type;
                         element_type.array_extents.clear();
                         const bool class_element = element_type.pointer_depth == 0 &&
                             classes.contains(element_type.name);
 
                         if (initializer != function.member_initializers.end()) {
+                            plan.value = initializer->value;
                             if (!member.type.array_extents.empty()) {
                                 add_semantic_error(diagnostics, initializer->span,
                                     "Array member initializers are not supported yet");
+                                function.member_initialization_plan.push_back(std::move(plan));
                                 continue;
                             }
                             if (class_element) {
                                 add_semantic_error(diagnostics, initializer->span,
                                     "Class-valued member initializers are not supported yet");
+                                function.member_initialization_plan.push_back(std::move(plan));
                                 continue;
                             }
 
@@ -1244,26 +1252,47 @@ namespace intermediate {
                                     "Constructor initializer does not match member type " +
                                     describe_type(member.type));
                             }
+                            function.member_initialization_plan.push_back(std::move(plan));
                             continue;
                         }
 
-                        if (!class_element) continue;
-                        const auto member_class = classes.find(element_type.name);
-                        if (member_class == classes.end()) continue;
-                        usize default_constructor_count = 0;
-                        for (const MemberFunctionDecl& candidate_method :
-                             member_class->second->member_functions) {
-                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(candidate_method.function);
-                            if (candidate.is_constructor && candidate.parameters.size() == 1) {
-                                ++default_constructor_count;
+                        if (class_element) {
+                            const auto member_class = classes.find(element_type.name);
+                            if (member_class != classes.end()) {
+                                const FunctionDecl* selected_constructor = nullptr;
+                                const MemberFunctionDecl* selected_method = nullptr;
+                                bool ambiguous = false;
+                                for (const MemberFunctionDecl& candidate_method :
+                                     member_class->second->member_functions) {
+                                    const FunctionDecl& candidate =
+                                        ast.template get<FunctionDecl>(candidate_method.function);
+                                    if (!candidate.is_constructor || candidate.parameters.size() != 1) continue;
+                                    if (!selected_constructor) {
+                                        selected_constructor = &candidate;
+                                        selected_method = &candidate_method;
+                                    } else if (candidate.link_name(interner) !=
+                                               selected_constructor->link_name(interner)) {
+                                        ambiguous = true;
+                                    }
+                                }
+
+                                if (!selected_constructor || ambiguous) {
+                                    add_semantic_error(diagnostics, member.span,
+                                        !selected_constructor
+                                            ? "Class-valued member has no default constructor"
+                                            : "Class-valued member has ambiguous default construction");
+                                } else {
+                                    plan.selected_constructor = selected_constructor->link_name(interner);
+                                    if (selected_method->access != MemberAccess::public_access &&
+                                        class_name != element_type.name) {
+                                        add_semantic_error(diagnostics, member.span,
+                                            "The selected member default constructor is not accessible here");
+                                    }
+                                }
                             }
                         }
-                        if (default_constructor_count != 1) {
-                            add_semantic_error(diagnostics, member.span,
-                                default_constructor_count == 0
-                                    ? "Class-valued member has no default constructor"
-                                    : "Class-valued member has ambiguous default construction");
-                        }
+
+                        function.member_initialization_plan.push_back(std::move(plan));
                     }
                 };
                 validate_constructor_initializers();
