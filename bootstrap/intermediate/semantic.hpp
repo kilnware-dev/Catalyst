@@ -407,6 +407,8 @@ namespace intermediate {
 
                 const std::string function_name(function.link_name(interner));
                 std::unordered_map<std::string, TypeSyntax> locals;
+                std::unordered_set<std::string> abandoned_locals;
+                std::unordered_set<std::string> diagnosed_abandoned_uses;
                 for (usize index = 0; index < function.parameters.size(); ++index) {
                     const FunctionParameter& parameter = function.parameters[index];
                     const std::string name(interner.find(parameter.name));
@@ -442,6 +444,13 @@ namespace intermediate {
                     if (ast.template is<BooleanExpr>(expression)) return TypeSyntax{"bool"};
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
+                        if (abandoned_locals.contains(name)) {
+                            if (diagnosed_abandoned_uses.insert(name).second) {
+                                add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
+                                    "Use of abandoned object '" + name + "'");
+                            }
+                            return std::nullopt;
+                        }
                         const auto found = locals.find(name);
                         if (found != locals.end()) return found->second;
                         return std::nullopt;
@@ -1640,6 +1649,7 @@ namespace intermediate {
                 std::function<void(Expr::ID)> analyze_nested;
                 usize loop_depth = 0;
                 usize switch_depth = 0;
+                usize control_flow_depth = 0;
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<VariableDeclGroup>(statement_id)) {
                         for (const Expr::ID declaration :
@@ -1661,6 +1671,10 @@ namespace intermediate {
                             terminated = always_returns(nested);
                         }
                         locals = saved_locals;
+                        for (auto iterator = abandoned_locals.begin(); iterator != abandoned_locals.end();) {
+                            if (!locals.contains(*iterator)) iterator = abandoned_locals.erase(iterator);
+                            else ++iterator;
+                        }
                         return;
                     }
                     if (ast.template is<IfStmt>(statement_id)) {
@@ -1670,12 +1684,14 @@ namespace intermediate {
                                                "An if condition must be implicitly convertible to bool");
                         }
                         const auto saved_locals = locals;
+                        ++control_flow_depth;
                         analyze_nested(conditional.then_branch);
                         locals = saved_locals;
                         if (conditional.else_branch) {
                             analyze_nested(*conditional.else_branch);
                             locals = saved_locals;
                         }
+                        --control_flow_depth;
                         return;
                     }
                     if (ast.template is<WhileStmt>(statement_id)) {
@@ -1685,9 +1701,11 @@ namespace intermediate {
                                                "A while condition must be implicitly convertible to bool");
                         }
                         const auto saved_locals = locals;
+                        ++control_flow_depth;
                         ++loop_depth;
                         analyze_nested(loop.body);
                         --loop_depth;
+                        --control_flow_depth;
                         locals = saved_locals;
                         return;
                     }
@@ -1698,15 +1716,18 @@ namespace intermediate {
                                                "A do-while condition must be implicitly convertible to bool");
                         }
                         const auto saved_locals = locals;
+                        ++control_flow_depth;
                         ++loop_depth;
                         analyze_nested(loop.body);
                         --loop_depth;
+                        --control_flow_depth;
                         locals = saved_locals;
                         return;
                     }
                     if (ast.template is<ForStmt>(statement_id)) {
                         const ForStmt& loop = ast.template get<ForStmt>(statement_id);
                         const auto saved_locals = locals;
+                        ++control_flow_depth;
                         if (loop.initializer) analyze_nested(*loop.initializer);
                         if (loop.condition && !is_boolean_condition(*loop.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
@@ -1716,6 +1737,7 @@ namespace intermediate {
                         analyze_nested(loop.body);
                         --loop_depth;
                         if (loop.iteration) analyze_nested(*loop.iteration);
+                        --control_flow_depth;
                         locals = saved_locals;
                         return;
                     }
@@ -1741,6 +1763,7 @@ namespace intermediate {
                         std::unordered_set<u64> case_values;
                         bool has_default = false;
                         const auto saved_locals = locals;
+                        ++control_flow_depth;
                         ++switch_depth;
                         for (const SwitchStmt::Clause& clause : selection.clauses) {
                             if (!clause.value) {
@@ -1765,6 +1788,7 @@ namespace intermediate {
                             for (const Expr::ID nested : clause.statements) analyze_nested(nested);
                         }
                         --switch_depth;
+                        --control_flow_depth;
                         locals = saved_locals;
                         return;
                     }
@@ -1781,10 +1805,46 @@ namespace intermediate {
                             expression_type(value);
                         } else if (ast.template is<NameExpr>(value)) {
                             const std::string name(interner.find(ast.template get<NameExpr>(value).name));
-                            if (!locals.contains(name)) {
+                            if (abandoned_locals.contains(name)) {
+                                if (diagnosed_abandoned_uses.insert(name).second) {
+                                    add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
+                                        "Use of abandoned object '" + name + "'");
+                                }
+                            } else if (!locals.contains(name)) {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
                                                    "Unknown local variable: " + name);
                             }
+                        }
+                        return;
+                    }
+                    if (ast.template is<AbandonStmt>(statement_id)) {
+                        const AbandonStmt& abandon = ast.template get<AbandonStmt>(statement_id);
+                        if (control_flow_depth != 0) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Abandonment inside conditional or repeated control flow is not supported yet");
+                            return;
+                        }
+                        if (!ast.template is<UnaryExpr>(abandon.value) ||
+                            ast.template get<UnaryExpr>(abandon.value).operation !=
+                                frontend::Token::Kind::punc_dollar ||
+                            !ast.template is<NameExpr>(ast.template get<UnaryExpr>(abandon.value).operand)) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                "Abandonment currently requires '$' applied directly to a local array name");
+                            return;
+                        }
+                        const NameExpr& name_expression = ast.template get<NameExpr>(
+                            ast.template get<UnaryExpr>(abandon.value).operand);
+                        const std::string name(interner.find(name_expression.name));
+                        const auto local = locals.find(name);
+                        if (local == locals.end() || local->second.array_extents.empty() ||
+                            local->second.pointer_depth != 0) {
+                            add_semantic_error(diagnostics, name_expression.span,
+                                "Abandonment requires a live local array object");
+                            return;
+                        }
+                        if (!abandoned_locals.insert(name).second) {
+                            add_semantic_error(diagnostics, name_expression.span,
+                                "Object '" + name + "' has already been abandoned");
                         }
                         return;
                     }
@@ -2023,7 +2083,8 @@ namespace intermediate {
                     }
                     if (ast.template is<DoWhileStmt>(statement_id) || ast.template is<ForStmt>(statement_id) ||
                         ast.template is<SwitchStmt>(statement_id) || ast.template is<BlockStmt>(statement_id) ||
-                        ast.template is<JumpStmt>(statement_id) || ast.template is<DiscardStmt>(statement_id)) {
+                        ast.template is<JumpStmt>(statement_id) || ast.template is<DiscardStmt>(statement_id) ||
+                        ast.template is<AbandonStmt>(statement_id)) {
                         analyze_nested(statement_id);
                         if (always_returns(statement_id)) saw_return = true;
                         continue;

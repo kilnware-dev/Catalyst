@@ -20,6 +20,7 @@ namespace frontend {
 
             kw_alignas,      // "alignas"
             kw_alignof,      // "alignof"
+            kw_abandon,      // "abandon"
             kw_auto,         // "auto"
             kw_bool,         // "bool"
             kw_break,        // "break"

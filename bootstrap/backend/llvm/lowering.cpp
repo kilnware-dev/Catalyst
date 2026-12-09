@@ -143,6 +143,7 @@ namespace backend {
             struct CleanupAction {
                 llvm::Value* object;
                 intermediate::TypeSyntax type;
+                llvm::Value* active;
             };
             std::vector<CleanupAction> cleanups;
             auto argument = llvm_function->arg_begin();
@@ -241,15 +242,28 @@ namespace backend {
                 }
                 for (usize index = cleanups.size(); index > depth; --index) {
                     const CleanupAction& cleanup = cleanups[index - 1];
+                    auto* destroy_block = llvm::BasicBlock::Create(
+                        context, "cleanup.destroy", llvm_function);
+                    auto* continue_block = llvm::BasicBlock::Create(
+                        context, "cleanup.continue", llvm_function);
+                    llvm::Value* active = builder.CreateLoad(
+                        llvm::Type::getInt1Ty(context), cleanup.active, "cleanup.active");
+                    builder.CreateCondBr(active, destroy_block, continue_block);
+                    builder.SetInsertPoint(destroy_block);
                     auto destroyed = destroy_subobject(cleanup.type, cleanup.object);
                     if (!destroyed) return std::unexpected(destroyed.error());
+                    builder.CreateBr(continue_block);
+                    builder.SetInsertPoint(continue_block);
                 }
                 cleanups.resize(depth);
                 return {};
             };
             auto register_cleanup = [&](const intermediate::TypeSyntax& type, llvm::Value* object) {
                 if (type.pointer_depth == 0 && class_types.contains(type.name)) {
-                    cleanups.push_back(CleanupAction{object, type});
+                    auto* active = builder.CreateAlloca(
+                        llvm::Type::getInt1Ty(context), nullptr, "cleanup.active.flag");
+                    builder.CreateStore(llvm::ConstantInt::getTrue(context), active);
+                    cleanups.push_back(CleanupAction{object, type, active});
                 }
             };
             std::function<core::Result<llvm::Value*>(intermediate::Expr::ID, llvm::Type*)> emit;
@@ -2120,6 +2134,33 @@ namespace backend {
                 if (ast.is<intermediate::DiscardStmt>(id)) {
                     auto value = emit(ast.get<intermediate::DiscardStmt>(id).value, nullptr);
                     if (!value) return std::unexpected(value.error());
+                    return false;
+                }
+                if (ast.is<intermediate::AbandonStmt>(id)) {
+                    const auto& statement = ast.get<intermediate::AbandonStmt>(id);
+                    if (!ast.is<intermediate::UnaryExpr>(statement.value)) {
+                        return std::unexpected(unsupported(
+                            "Abandon lowering requires a direct array relocation"));
+                    }
+                    const auto& relocation = ast.get<intermediate::UnaryExpr>(statement.value);
+                    if (relocation.operation != frontend::Token::Kind::punc_dollar ||
+                        !ast.is<intermediate::NameExpr>(relocation.operand)) {
+                        return std::unexpected(unsupported(
+                            "Abandon lowering requires a direct array relocation"));
+                    }
+                    const std::string name(interner.find(
+                        ast.get<intermediate::NameExpr>(relocation.operand).name));
+                    const auto local = locals.find(name);
+                    if (local == locals.end()) {
+                        return std::unexpected(unsupported("Unknown local array: " + name));
+                    }
+                    const auto cleanup = std::find_if(cleanups.rbegin(), cleanups.rend(),
+                        [&](const CleanupAction& candidate) {
+                            return candidate.object == local->second.slot;
+                        });
+                    if (cleanup != cleanups.rend()) {
+                        builder.CreateStore(llvm::ConstantInt::getFalse(context), cleanup->active);
+                    }
                     return false;
                 }
                 if (ast.is<intermediate::CallExpr>(id) || ast.is<intermediate::MemberCallExpr>(id) ||

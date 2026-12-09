@@ -8,6 +8,7 @@
 namespace frontend {
 
     const std::unordered_map<std::string_view, Token::Kind> keyword_lookup = {
+        {"abandon", Token::Kind::kw_abandon},
         {"alignas", Token::Kind::kw_alignas},
         {"alignof", Token::Kind::kw_alignof},
         {"auto", Token::Kind::kw_auto},
