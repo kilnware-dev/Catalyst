@@ -1774,17 +1774,6 @@ namespace intermediate {
                             }
                             return;
                         }
-                        if (classes.contains(target_type.name) && target_type.pointer_depth == 0 &&
-                            !declaration.type.array_extents.empty()) {
-                            if (declaration.type.array_extents.size() != 1) {
-                                add_semantic_error(diagnostics, declaration.name_span,
-                                    "Copy-list initialization of multidimensional class arrays is not supported yet");
-                                return;
-                            }
-                            select_array_element_constructor(
-                                declaration, target_type, std::vector<Expr::ID>{element}, true);
-                            return;
-                        }
                         bool compatible = false;
                         if (ast.template is<BooleanExpr>(element)) {
                             if (target_type.name == "bool" && target_type.pointer_depth == 0) {
@@ -1853,16 +1842,6 @@ namespace intermediate {
                             return;
                         }
                         if (classes.contains(target_type.name) && target_type.pointer_depth == 0) {
-                            if (!declaration.type.array_extents.empty()) {
-                                if (declaration.type.array_extents.size() != 1) {
-                                    add_semantic_error(diagnostics, declaration.name_span,
-                                        "Copy-list initialization of multidimensional class arrays is not supported yet");
-                                    return;
-                                }
-                                select_array_element_constructor(
-                                    declaration, target_type, initializer.elements, true);
-                                return;
-                            }
                             select_constructor(declaration, initializer.elements, true);
                             return;
                         }
