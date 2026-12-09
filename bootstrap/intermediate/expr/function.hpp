@@ -74,6 +74,7 @@ namespace intermediate {
         std::optional<Name> owner_class;
         core::SourceSpan name_span{};
         TypeSyntax return_type{core::BuiltinType::void_type};
+        ExpressionDiscardability return_discardability = ExpressionDiscardability::requires_explicit_discard;
         std::vector<FunctionParameter> parameters;
         std::vector<MemberInitializer> member_initializers;
         std::vector<MemberInitializationPlan> member_initialization_plan;
@@ -353,6 +354,9 @@ namespace intermediate {
             function.operator_link_name = std::move(mangled_name);
 
             if (parser.match(Kind::punc_arrow)) {
+                function.return_discardability = parser.match(Kind::kw_discard)
+                                                     ? ExpressionDiscardability::may_be_discarded
+                                                     : ExpressionDiscardability::requires_explicit_discard;
                 auto return_type = detail::parse_type_name(parser);
                 if (!return_type) {
                     return std::unexpected(return_type.error());
@@ -469,6 +473,9 @@ namespace intermediate {
             }
 
             if (parser.match(frontend::Token::Kind::punc_arrow)) {
+                function.return_discardability = parser.match(frontend::Token::Kind::kw_discard)
+                                                     ? ExpressionDiscardability::may_be_discarded
+                                                     : ExpressionDiscardability::requires_explicit_discard;
                 auto return_type = detail::parse_type_name(parser);
                 if (!return_type) {
                     return std::unexpected(return_type.error());

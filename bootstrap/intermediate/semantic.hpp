@@ -35,8 +35,6 @@ namespace intermediate {
 
     namespace detail {
 
-        enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
-
         template <typename AST>
         inline bool is_expression(const AST& ast, Expr::ID expression) {
             return ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
@@ -47,18 +45,6 @@ namespace intermediate {
                    ast.template is<UnaryExpr>(expression) || ast.template is<AssignmentExpr>(expression) ||
                    ast.template is<SubscriptExpr>(expression) || ast.template is<MemberExpr>(expression) ||
                    ast.template is<MemberCallExpr>(expression) || ast.template is<ConditionalExpr>(expression);
-        }
-
-        template <typename AST>
-        inline ExpressionDiscardability expression_discardability(const AST& ast, Expr::ID expression) {
-            if (ast.template is<UnaryExpr>(expression)) {
-                const frontend::Token::Kind operation = ast.template get<UnaryExpr>(expression).operation;
-                if (operation == frontend::Token::Kind::punc_plusplus ||
-                    operation == frontend::Token::Kind::punc_minusminus) {
-                    return ExpressionDiscardability::may_be_discarded;
-                }
-            }
-            return ExpressionDiscardability::requires_explicit_discard;
         }
 
         using ClassDeclarations =
@@ -133,13 +119,14 @@ namespace intermediate {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
 
-        template <typename AST, typename TypeResolver>
+        template <typename AST, typename TypeResolver, typename DiscardabilityResolver>
         inline void validate_statement_expression_result(const AST& ast, Expr::ID expression, TypeResolver&& resolve_type,
+                                                         DiscardabilityResolver&& resolve_discardability,
                                                          core::Diagnostics& diagnostics) {
-            if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
+            const auto type = resolve_type(expression);
+            if (resolve_discardability(expression) == ExpressionDiscardability::may_be_discarded) {
                 return;
             }
-            const auto type = resolve_type(expression);
             if ((type && !type->is_void()) ||
                 (!type && !ast.template is<CallExpr>(expression) && !ast.template is<MemberCallExpr>(expression) &&
                  !ast.template is<OperatorCallExpr>(expression))) {
@@ -383,10 +370,11 @@ namespace intermediate {
                         if (!inserted) {
                             const FunctionDecl& previous = *existing->second.first;
                             if (!same_type(previous.return_type, function.return_type) ||
+                                previous.return_discardability != function.return_discardability ||
                                 previous.is_implicit != function.is_implicit || existing->second.second != method.access) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                                   "Redeclarations of a member function must agree in return type, access, "
-                                                   "and implicit status");
+                                                   "Redeclarations of a member function must agree in return type, "
+                                                   "discardability, access, and implicit status");
                             }
                         }
                     }
@@ -453,6 +441,7 @@ namespace intermediate {
                 if (!inserted) {
                     const FunctionDecl& previous = *found->second;
                     bool compatible = same_type(previous.return_type, function.return_type) &&
+                                      previous.return_discardability == function.return_discardability &&
                                       previous.parameters.size() == function.parameters.size() &&
                                       previous.is_variadic == function.is_variadic &&
                                       previous.c_linkage == function.c_linkage &&
@@ -488,6 +477,11 @@ namespace intermediate {
                 if (!supported_type(function.return_type, true, classes)) {
                     add_semantic_error(diagnostics, function.name_span,
                                        "Unsupported return type: " + describe_type(function.return_type));
+                }
+                if (function.return_discardability == ExpressionDiscardability::may_be_discarded &&
+                    function.return_type.is_void()) {
+                    add_semantic_error(diagnostics, function.name_span,
+                                       "A void function result cannot be marked discardable");
                 }
                 if (function.c_linkage && function.return_type.pointer_depth == 0 &&
                     classes.contains(function.return_type.symbol)) {
@@ -629,14 +623,71 @@ namespace intermediate {
                     }
                 }
 
+                const auto discardability_for_link = [&](const std::optional<std::string>& link_name) {
+                    if (!link_name) {
+                        return ExpressionDiscardability::requires_explicit_discard;
+                    }
+                    const auto selected = function_signatures.find(*link_name);
+                    return selected == function_signatures.end() ? ExpressionDiscardability::requires_explicit_discard
+                                                                 : selected->second->return_discardability;
+                };
+                const auto expression_discardability = [&](Expr::ID expression) {
+                    if (ast.template is<CallExpr>(expression)) {
+                        return discardability_for_link(ast.template get<CallExpr>(expression).selected_link_name);
+                    }
+                    if (ast.template is<MemberCallExpr>(expression)) {
+                        return discardability_for_link(ast.template get<MemberCallExpr>(expression).selected_link_name);
+                    }
+                    if (ast.template is<OperatorCallExpr>(expression)) {
+                        return discardability_for_link(ast.template get<OperatorCallExpr>(expression).selected_link_name);
+                    }
+                    if (ast.template is<BinaryExpr>(expression)) {
+                        const BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
+                        if (binary.selected_link_name) {
+                            return discardability_for_link(binary.selected_link_name);
+                        }
+                        if (binary.operation == frontend::Token::Kind::punc_comma) {
+                            const ir::TypedExpression* right = program.find_typed_expression(binary.right);
+                            return right ? right->discardability : ExpressionDiscardability::requires_explicit_discard;
+                        }
+                    }
+                    if (ast.template is<UnaryExpr>(expression)) {
+                        const UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
+                        // The statement-context increment exception also applies to overloaded ++ and -- expressions.
+                        if (unary.operation == frontend::Token::Kind::punc_plusplus ||
+                            unary.operation == frontend::Token::Kind::punc_minusminus) {
+                            return ExpressionDiscardability::may_be_discarded;
+                        }
+                        if (unary.selected_link_name) {
+                            return discardability_for_link(unary.selected_link_name);
+                        }
+                    }
+                    if (ast.template is<ConditionalExpr>(expression)) {
+                        const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
+                        const ir::TypedExpression* when_true = program.find_typed_expression(conditional.when_true);
+                        const ir::TypedExpression* when_false = program.find_typed_expression(conditional.when_false);
+                        if (when_true && when_false &&
+                            when_true->discardability == ExpressionDiscardability::may_be_discarded &&
+                            when_false->discardability == ExpressionDiscardability::may_be_discarded) {
+                            return ExpressionDiscardability::may_be_discarded;
+                        }
+                    }
+                    return ExpressionDiscardability::requires_explicit_discard;
+                };
+
                 std::function<std::optional<TypeSyntax>(Expr::ID)> expression_type;
                 std::function<std::optional<TypeSyntax>(Expr::ID)> compute_expression_type;
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     const auto type = compute_expression_type(expression);
                     if (type) {
-                        program.set_expression_type(expression, type_identity.intern(*type));
+                        program.set_expression_type(expression, type_identity.intern(*type),
+                                                    expression_discardability(expression));
                     }
                     return type;
+                };
+                const auto resolved_expression_discardability = [&](Expr::ID expression) {
+                    const ir::TypedExpression* typed = program.find_typed_expression(expression);
+                    return typed ? typed->discardability : expression_discardability(expression);
                 };
                 auto is_mutable_designator = [&](Expr::ID operand) {
                     return ast.template is<NameExpr>(operand) || ast.template is<MemberExpr>(operand) ||
@@ -1345,8 +1396,7 @@ namespace intermediate {
                                 core::Error error(core::ErrorCode::SemanticError, call.span,
                                                   "Mutation requires explicit permission");
                                 error.add_label(receiver_span, "mutable receiver required")
-                                    .add_help("Explicitly permit mutation with '@'.")
-                                    .add_suggestion("Insert the mutation marker.", receiver_span, "@");
+                                    .add_suggestion("Explicitly permit mutation with '@'.", receiver_span, "@");
                                 if (mutating_overload) {
                                     error.add_label(mutating_overload->name_span, "method requires 'mut this'",
                                                     core::SourceLabelStyle::explanation);
@@ -3089,7 +3139,8 @@ namespace intermediate {
                         return;
                     }
                     if (is_expression(ast, statement_id)) {
-                        validate_statement_expression_result(ast, statement_id, expression_type, diagnostics);
+                        validate_statement_expression_result(ast, statement_id, expression_type,
+                                                             resolved_expression_discardability, diagnostics);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
@@ -3416,7 +3467,8 @@ namespace intermediate {
                     }
 
                     if (is_expression(ast, statement_id)) {
-                        validate_statement_expression_result(ast, statement_id, expression_type, diagnostics);
+                        validate_statement_expression_result(ast, statement_id, expression_type,
+                                                             resolved_expression_discardability, diagnostics);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
@@ -3755,6 +3807,7 @@ namespace intermediate {
                 Expr::ID{AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
             function.link_name = declaration.link_name(interner);
             function.return_type = intern_type(declaration.return_type);
+            function.return_discardability = declaration.return_discardability;
             function.is_definition = declaration.is_definition;
             function.is_variadic = declaration.is_variadic;
             function.has_object_parameter = declaration.has_object_parameter;

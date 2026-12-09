@@ -96,6 +96,7 @@ namespace intermediate::ir {
         Expr::ID syntax_declaration;
         std::string link_name;
         TypeId return_type;
+        ExpressionDiscardability return_discardability = ExpressionDiscardability::requires_explicit_discard;
         std::vector<Parameter> parameters;
         bool is_definition = false;
         bool is_variadic = false;
@@ -106,6 +107,7 @@ namespace intermediate::ir {
     struct TypedExpression {
         Expr::ID syntax_expression;
         TypeId type;
+        ExpressionDiscardability discardability = ExpressionDiscardability::requires_explicit_discard;
     };
 
     // This IR slice carries validated layouts and signatures plus resolved
@@ -128,14 +130,21 @@ namespace intermediate::ir {
             return types.back().id;
         }
 
-        void set_expression_type(Expr::ID expression, TypeId type) {
+        void set_expression_type(Expr::ID expression, TypeId type, ExpressionDiscardability discardability) {
             const ExpressionKey key{expression.kind, expression.index};
             if (const auto existing = expression_indices.find(key); existing != expression_indices.end()) {
                 typed_expressions[existing->second].type = type;
+                typed_expressions[existing->second].discardability = discardability;
                 return;
             }
             expression_indices.emplace(key, typed_expressions.size());
-            typed_expressions.push_back(TypedExpression{expression, type});
+            typed_expressions.push_back(TypedExpression{expression, type, discardability});
+        }
+
+        const TypedExpression* find_typed_expression(Expr::ID expression) const {
+            const ExpressionKey key{expression.kind, expression.index};
+            const auto found = expression_indices.find(key);
+            return found == expression_indices.end() ? nullptr : &typed_expressions[found->second];
         }
 
         const Type* find_type(TypeId id) const {

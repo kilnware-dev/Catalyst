@@ -20,6 +20,8 @@
 
 namespace intermediate {
 
+    enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
+
     struct TypeSyntax {
         TypeSyntax() = default;
         explicit TypeSyntax(core::BuiltinType type) : name(core::builtin_type_name(type)), builtin(type) {}
@@ -111,8 +113,7 @@ namespace intermediate {
         T& get(Expr::ID id) {
             if (!is<T>(id)) {
                 throw std::invalid_argument(
-                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index())
-                );
+                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
@@ -122,8 +123,7 @@ namespace intermediate {
         const T& get(Expr::ID id) const {
             if (!is<T>(id)) {
                 throw std::invalid_argument(
-                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index())
-                );
+                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
