@@ -5,8 +5,7 @@
 #include <new>
 #include <stdexcept>
 
-ArenaAllocator::ArenaAllocator(usize blockSize)
-    : current_block(0), block_size(blockSize == 0 ? 1 : blockSize) {}
+ArenaAllocator::ArenaAllocator(usize blockSize) : current_block(0), block_size(blockSize == 0 ? 1 : blockSize) {}
 
 void* ArenaAllocator::allocate_from_block(Block& block, usize size, usize alignment) noexcept {
     if (block.used > block.capacity) {
@@ -15,8 +14,7 @@ void* ArenaAllocator::allocate_from_block(Block& block, usize size, usize alignm
 
     const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(block.data.get() + block.used);
     const usize padding = (alignment - (address & (alignment - 1))) & (alignment - 1);
-    if (padding > block.capacity - block.used ||
-        size > block.capacity - block.used - padding) {
+    if (padding > block.capacity - block.used || size > block.capacity - block.used - padding) {
         return nullptr;
     }
 

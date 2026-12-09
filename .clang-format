@@ -7,3 +7,5 @@ DerivePointerAlignment: false
 PointerAlignment: Left
 NamespaceIndentation: All
 ColumnLimit: 125
+InsertBraces: true
+BreakTemplateDeclarations: Yes

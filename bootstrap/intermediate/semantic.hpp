@@ -2,8 +2,6 @@
 
 #include "core/diagnostic.hpp"
 #include "core/integer_type.hpp"
-#include "intermediate/constant_expression.hpp"
-#include "intermediate/ir/program.hpp"
 #include "expr/assignment.hpp"
 #include "expr/binary.hpp"
 #include "expr/call.hpp"
@@ -18,6 +16,8 @@
 #include "expr/string.hpp"
 #include "expr/unary.hpp"
 #include "expr/variable.hpp"
+#include "intermediate/constant_expression.hpp"
+#include "intermediate/ir/program.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,26 +30,51 @@
 
 namespace intermediate {
 
+    using core::BuiltinType;
+
     namespace detail {
+
+        enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
+
+        template <typename AST>
+        inline ExpressionDiscardability expression_discardability(const AST& ast, Expr::ID expression) {
+            if (ast.template is<UnaryExpr>(expression)) {
+                const frontend::Token::Kind operation = ast.template get<UnaryExpr>(expression).operation;
+                if (operation == frontend::Token::Kind::punc_plusplus ||
+                    operation == frontend::Token::Kind::punc_minusminus) {
+                    return ExpressionDiscardability::may_be_discarded;
+                }
+            }
+            return ExpressionDiscardability::requires_explicit_discard;
+        }
+
+        using ClassDeclarations =
+            std::unordered_map<frontend::Token::Symbol, const ClassDecl*, frontend::Token::Symbol::Hash>;
 
         inline void add_semantic_error(core::Diagnostics& diagnostics, core::SourceSpan span, std::string message) {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
 
         inline std::string describe_type(const TypeSyntax& type) {
-            std::string result = type.is_const ? "const " : "";
+            std::string result = type.qualifiers.object_is_const() ? "const " : "";
             result += type.name;
             result.append(type.pointer_depth, '*');
             for (const usize extent : type.array_extents) {
                 result += "[" + std::to_string(extent) + "]";
             }
-            if (type.is_slice) result += "[]";
+            if (type.qualifiers.is_slice()) {
+                result += "[]";
+            }
             if (type.intrinsic_type) {
                 const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
-                if (!intrinsic) return "<unknown intrinsic type>";
+                if (!intrinsic) {
+                    return "<unknown intrinsic type>";
+                }
                 result = std::string(intrinsic->name) + "<";
                 for (usize index = 0; index < type.type_arguments.size(); ++index) {
-                    if (index != 0) result += ", ";
+                    if (index != 0) {
+                        result += ", ";
+                    }
                     result += describe_type(type.type_arguments[index]);
                 }
                 result += ">";
@@ -57,17 +82,18 @@ namespace intermediate {
             return result;
         }
 
-        inline bool supported_type(const TypeSyntax& type, bool allow_void,
-                                   const std::unordered_map<std::string, const ClassDecl*>& classes) {
+        inline bool supported_type(const TypeSyntax& type, bool allow_void, const ClassDeclarations& classes) {
             if (type.intrinsic_type) {
                 const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
-                if (!intrinsic || !valid_intrinsic_type_application(
-                        *intrinsic, type.type_arguments.size(),
-                        type.is_const && type.pointer_depth == 0, type.is_mutable_qualified,
-                        type.pointer_depth, !type.array_extents.empty(), type.is_slice)) return false;
+                if (!intrinsic || !valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers,
+                                                                    type.pointer_depth, type.array_extents)) {
+                    return false;
+                }
                 for (const TypeSyntax& argument : type.type_arguments) {
                     if ((!intrinsic->permits_intrinsic_arguments && argument.intrinsic_type) ||
-                        !supported_type(argument, false, classes)) return false;
+                        !supported_type(argument, false, classes)) {
+                        return false;
+                    }
                 }
                 return true;
             }
@@ -76,94 +102,101 @@ namespace intermediate {
                 element_type.array_extents.clear();
                 return supported_type(element_type, false, classes);
             }
-            if (type.is_slice) {
+            if (type.qualifiers.is_slice()) {
                 TypeSyntax element_type = type;
-                element_type.is_slice = false;
+                element_type.qualifiers.shape = TypeShape::scalar_or_array;
                 return supported_type(element_type, false, classes);
             }
             if (type.pointer_depth != 0) {
-                return type.name == "char" || type.name == "wchar" || type.name == "wwchar" ||
-                       type.name == "void" || core::find_integer_type(type.name).has_value() ||
-                       type.name == "f32" || type.name == "f64" || classes.contains(type.name);
+                return type.builtin == BuiltinType::char_type || type.builtin == BuiltinType::wchar_type ||
+                       type.builtin == BuiltinType::wwchar_type || type.builtin == BuiltinType::void_type ||
+                       core::find_integer_type(type.builtin).has_value() || type.builtin == BuiltinType::f32 ||
+                       type.builtin == BuiltinType::f64 || classes.contains(type.symbol);
             }
-            if (allow_void && type.name == "void") return true;
-            if (const auto found = classes.find(type.name); found != classes.end()) {
+            if (allow_void && type.builtin == BuiltinType::void_type) {
+                return true;
+            }
+            if (const auto found = classes.find(type.symbol); found != classes.end()) {
                 return found->second->is_definition;
             }
-            return type.name == "bool" || type.name == "char" || type.name == "wchar" ||
-                   type.name == "wwchar" || type.name == "f32" ||
-                   type.name == "f64" || core::find_integer_type(type.name).has_value();
+            return type.builtin == BuiltinType::bool_type || type.builtin == BuiltinType::char_type ||
+                   type.builtin == BuiltinType::wchar_type || type.builtin == BuiltinType::wwchar_type ||
+                   type.builtin == BuiltinType::f32 || type.builtin == BuiltinType::f64 ||
+                   core::find_integer_type(type.builtin).has_value();
         }
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
-            const bool same_type_arguments = left.type_arguments.size() == right.type_arguments.size() &&
+            const bool same_type_arguments =
+                left.type_arguments.size() == right.type_arguments.size() &&
                 std::equal(left.type_arguments.begin(), left.type_arguments.end(), right.type_arguments.begin(),
-                    [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
-                        return same_type(left_argument, right_argument);
-                    });
-            return left.name == right.name && left.pointer_depth == right.pointer_depth &&
-                   ((left.pointer_depth == 0 && !left.is_slice) ||
-                    left.is_const == right.is_const) &&
-                   left.array_extents == right.array_extents &&
-                   left.is_slice == right.is_slice &&
-                   left.intrinsic_type == right.intrinsic_type && same_type_arguments;
+                           [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
+                               return same_type(left_argument, right_argument);
+                           });
+            return left.same_base_type(right) && left.pointer_depth == right.pointer_depth &&
+                   ((left.pointer_depth == 0 && !left.qualifiers.is_slice()) ||
+                    left.qualifiers.object_is_const() == right.qualifiers.object_is_const()) &&
+                   left.array_extents == right.array_extents && left.qualifiers.is_slice() == right.qualifiers.is_slice() &&
+                   same_type_arguments;
         }
 
         inline bool is_const_object(const TypeSyntax& type) {
-            return type.is_binding_const ||
-                   (type.is_const && type.pointer_depth == 0 && !type.is_slice);
+            return type.binding_constness == BindingConstness::const_binding ||
+                   (type.qualifiers.object_is_const() && type.pointer_depth == 0 && !type.qualifiers.is_slice());
         }
 
         inline bool requires_mutable_access(const TypeSyntax& type) {
-            return type.is_mutable_qualified && !type.is_slice;
+            return type.qualifiers.has_mutable_access() && !type.qualifiers.is_slice();
         }
 
         inline bool is_integer_promotion(const TypeSyntax& source, const TypeSyntax& target) {
-            if (source.pointer_depth != 0 || target.pointer_depth != 0 ||
-                !source.array_extents.empty() || !target.array_extents.empty() ||
-                source.is_slice || target.is_slice) {
+            if (source.pointer_depth != 0 || target.pointer_depth != 0 || !source.array_extents.empty() ||
+                !target.array_extents.empty() || source.qualifiers.is_slice() || target.qualifiers.is_slice()) {
                 return false;
             }
 
-            if (source.name == "bool") {
-                const auto target_integer = core::find_integer_type(target.name);
-                return target_integer && (target_integer->is_signed
-                    ? target_integer->bit_width > 1
-                    : target_integer->bit_width >= 1);
+            if (source.builtin == BuiltinType::bool_type) {
+                const auto target_integer = core::find_integer_type(target.builtin);
+                return target_integer &&
+                       (target_integer->is_signed ? target_integer->bit_width > 1 : target_integer->bit_width >= 1);
             }
 
-            const auto source_integer = core::find_integer_type(source.name);
-            const auto target_integer = core::find_integer_type(target.name);
-            if (!source_integer || !target_integer) return false;
+            const auto source_integer = core::find_integer_type(source.builtin);
+            const auto target_integer = core::find_integer_type(target.builtin);
+            if (!source_integer || !target_integer) {
+                return false;
+            }
             return core::can_represent_all_values(*source_integer, *target_integer);
         }
 
-        inline std::optional<int> implicit_conversion_rank(const TypeSyntax& source,
-                                                           const TypeSyntax& target) {
-            if (same_type(source, target)) return 0;
-            if (is_integer_promotion(source, target)) return 1;
+        inline std::optional<int> implicit_conversion_rank(const TypeSyntax& source, const TypeSyntax& target) {
+            if (same_type(source, target)) {
+                return 0;
+            }
+            if (is_integer_promotion(source, target)) {
+                return 1;
+            }
 
-            if (source.pointer_depth == 1 && target.pointer_depth == 1 &&
-                source.name == target.name && !source.is_const && target.is_const) {
+            if (source.pointer_depth == 1 && target.pointer_depth == 1 && source.same_base_type(target) &&
+                !source.qualifiers.object_is_const() && target.qualifiers.object_is_const()) {
                 return 2;
             }
-            if (target.is_slice &&
-                source.array_extents.size() == target.array_extents.size() + 1 &&
-                std::equal(target.array_extents.begin(), target.array_extents.end(),
-                           source.array_extents.begin() + 1) &&
-                target.pointer_depth == source.pointer_depth && target.name == source.name &&
-                (!source.is_const || target.is_const)) {
+            if (target.qualifiers.is_slice() && source.array_extents.size() == target.array_extents.size() + 1 &&
+                std::equal(target.array_extents.begin(), target.array_extents.end(), source.array_extents.begin() + 1) &&
+                target.pointer_depth == source.pointer_depth && target.same_base_type(source) &&
+                (!source.qualifiers.object_is_const() || target.qualifiers.object_is_const())) {
                 return 2;
             }
-            if (source.is_slice && target.is_slice &&
-                source.array_extents == target.array_extents &&
-                source.pointer_depth == target.pointer_depth && source.name == target.name &&
-                (!source.is_const || target.is_const)) {
+            if (source.qualifiers.is_slice() && target.qualifiers.is_slice() &&
+                source.array_extents == target.array_extents && source.pointer_depth == target.pointer_depth &&
+                source.same_base_type(target) &&
+                (!source.qualifiers.object_is_const() || target.qualifiers.object_is_const())) {
                 return 2;
             }
-            const bool source_designates_object = source.pointer_depth > 1 || source.name != "void";
+            const bool source_designates_object = source.pointer_depth > 1 || source.builtin != BuiltinType::void_type;
             if (source.pointer_depth > 0 && target.pointer_depth == 1 && source_designates_object &&
-                target.name == "void" && (source.is_const == target.is_const || target.is_const)) {
+                target.builtin == BuiltinType::void_type &&
+                (source.qualifiers.object_is_const() == target.qualifiers.object_is_const() ||
+                 target.qualifiers.object_is_const())) {
                 return 2;
             }
             return std::nullopt;
@@ -174,52 +207,53 @@ namespace intermediate {
         }
 
         inline bool supported_explicit_cast(const TypeSyntax& source, const TypeSyntax& target) {
-            if (same_type(source, target)) return true;
+            if (same_type(source, target)) {
+                return true;
+            }
             if (source.pointer_depth > 0 && target.pointer_depth > 0) {
-                const bool source_is_void_pointer = source.pointer_depth == 1 && source.name == "void";
-                const bool target_is_void_pointer = target.pointer_depth == 1 && target.name == "void";
+                const bool source_is_void_pointer = source.pointer_depth == 1 && source.builtin == BuiltinType::void_type;
+                const bool target_is_void_pointer = target.pointer_depth == 1 && target.builtin == BuiltinType::void_type;
                 return source_is_void_pointer != target_is_void_pointer &&
-                       source.is_const == target.is_const;
+                       source.qualifiers.object_is_const() == target.qualifiers.object_is_const();
             }
             const bool source_is_pointer = source.pointer_depth > 0;
             const bool target_is_pointer = target.pointer_depth > 0;
-            return (source_is_pointer && target.pointer_depth == 0 && target.name == "usize") ||
-                   (target_is_pointer && source.pointer_depth == 0 && source.name == "usize");
+            return (source_is_pointer && target.pointer_depth == 0 && target.builtin == BuiltinType::usize) ||
+                   (target_is_pointer && source.pointer_depth == 0 && source.builtin == BuiltinType::usize);
         }
 
-        template<typename AST>
+        template <typename AST>
         core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
-            std::unordered_map<std::string, const ClassDecl*> classes;
-            std::unordered_set<std::string> defined_classes;
+            ClassDeclarations classes;
+            std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> defined_classes;
 
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 const std::string name(interner.find(declaration.name));
-                const auto existing = classes.find(name);
+                const auto existing = classes.find(declaration.symbol);
                 if (existing == classes.end() || (!existing->second->is_definition && declaration.is_definition)) {
-                    classes[name] = &declaration;
+                    classes[declaration.name] = &declaration;
                 }
-                if (declaration.is_definition && !defined_classes.insert(name).second) {
-                    add_semantic_error(diagnostics, declaration.name_span,
-                                       "Duplicate class definition: " + name);
+                if (declaration.is_definition && !defined_classes.insert(declaration.name).second) {
+                    add_semantic_error(diagnostics, declaration.name_span, "Duplicate class definition: " + name);
                 }
             }
 
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
-                if (!declaration.is_definition) continue;
+                if (!declaration.is_definition) {
+                    continue;
+                }
 
-                const std::string class_name(interner.find(declaration.name));
                 std::unordered_set<std::string> member_names;
                 std::unordered_map<std::string, std::pair<const FunctionDecl*, MemberAccess>> method_signatures;
                 for (const DataMemberDecl& member : declaration.data_members) {
                     const std::string member_name(interner.find(member.name));
                     const std::string type_name = member.type.name;
-                    const auto member_class = classes.find(type_name);
+                    const auto member_class = classes.find(member.type.symbol);
 
                     if (type_name == "void" && member.type.pointer_depth == 0) {
-                        add_semantic_error(diagnostics, member.span,
-                                           "A data member cannot have type void");
+                        add_semantic_error(diagnostics, member.span, "A data member cannot have type void");
                     } else if (member_class != classes.end() && member.type.pointer_depth == 0 &&
                                !member_class->second->is_definition) {
                         add_semantic_error(diagnostics, member.span,
@@ -229,9 +263,8 @@ namespace intermediate {
                                            "Unsupported data member type: " + describe_type(member.type));
                     }
 
-                    if (member.type.name == class_name && member.type.pointer_depth == 0) {
-                        add_semantic_error(diagnostics, member.span,
-                                           "A class cannot contain itself by value");
+                    if (member.type.symbol == declaration.name && member.type.pointer_depth == 0) {
+                        add_semantic_error(diagnostics, member.span, "A class cannot contain itself by value");
                     }
                     if (member.is_static) {
                         add_semantic_error(diagnostics, member.span,
@@ -242,8 +275,7 @@ namespace intermediate {
                                            "Data member initializers are not supported by this bootstrap compiler");
                     }
                     if (!member_names.insert(member_name).second) {
-                        add_semantic_error(diagnostics, member.span,
-                                           "Duplicate data member: " + member_name);
+                        add_semantic_error(diagnostics, member.span, "Duplicate data member: " + member_name);
                     }
                 }
 
@@ -256,61 +288,62 @@ namespace intermediate {
                         if (!inserted) {
                             const FunctionDecl& previous = *existing->second.first;
                             if (!same_type(previous.return_type, function.return_type) ||
-                                previous.is_implicit != function.is_implicit ||
-                                existing->second.second != method.access) {
+                                previous.is_implicit != function.is_implicit || existing->second.second != method.access) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Redeclarations of a member function must agree in return type, access, and implicit status");
+                                                   "Redeclarations of a member function must agree in return type, access, "
+                                                   "and implicit status");
                             }
                         }
                     }
-                    if (!function.is_constructor) continue;
+                    if (!function.is_constructor) {
+                        continue;
+                    }
 
                     std::unordered_set<std::string> initialized_members;
                     for (const MemberInitializer& initializer : function.member_initializers) {
                         const std::string member_name(interner.find(initializer.member));
-                        const auto member = std::find_if(declaration.data_members.begin(),
-                            declaration.data_members.end(), [&](const DataMemberDecl& candidate) {
-                                return interner.find(candidate.name) == member_name;
-                            });
+                        const auto member = std::find_if(
+                            declaration.data_members.begin(), declaration.data_members.end(),
+                            [&](const DataMemberDecl& candidate) { return interner.find(candidate.name) == member_name; });
                         if (member == declaration.data_members.end()) {
                             add_semantic_error(diagnostics, initializer.span,
-                                "Constructor initializer names no data member: " + member_name);
+                                               "Constructor initializer names no data member: " + member_name);
                         } else if (member->is_static) {
                             add_semantic_error(diagnostics, initializer.span,
-                                "A constructor initializer must name a non-static data member");
+                                               "A constructor initializer must name a non-static data member");
                         }
                         if (!initialized_members.insert(member_name).second) {
                             add_semantic_error(diagnostics, initializer.span,
-                                "A data member cannot be initialized more than once");
+                                               "A data member cannot be initialized more than once");
                         }
                     }
                 }
             }
 
-            std::unordered_map<std::string, unsigned char> layout_states;
+            std::unordered_map<frontend::Token::Symbol, unsigned char, frontend::Token::Symbol::Hash> layout_states;
             std::function<void(const ClassDecl&)> visit_layout = [&](const ClassDecl& declaration) {
-                const std::string class_name(interner.find(declaration.name));
-                layout_states[class_name] = 1;
+                layout_states[declaration.name] = 1;
                 for (const DataMemberDecl& member : declaration.data_members) {
-                    if (member.type.pointer_depth != 0) continue;
-                    const auto dependency = classes.find(member.type.name);
-                    if (dependency == classes.end() || !dependency->second->is_definition) continue;
+                    if (member.type.pointer_depth != 0) {
+                        continue;
+                    }
+                    const auto dependency = classes.find(member.type.symbol);
+                    if (dependency == classes.end() || !dependency->second->is_definition) {
+                        continue;
+                    }
 
-                    const std::string dependency_name = member.type.name;
-                    const unsigned char state = layout_states[dependency_name];
+                    const unsigned char state = layout_states[member.type.symbol];
                     if (state == 1) {
                         add_semantic_error(diagnostics, member.span,
-                                           "Cyclic by-value class member layout involving " + dependency_name);
+                                           "Cyclic by-value class member layout involving " + member.type.name);
                     } else if (state == 0) {
                         visit_layout(*dependency->second);
                     }
                 }
-                layout_states[class_name] = 2;
+                layout_states[declaration.name] = 2;
             };
             for (const auto& [name, declaration] : classes) {
-                static_cast<void>(name);
-                const std::string class_name(interner.find(declaration->name));
-                if (declaration->is_definition && layout_states[class_name] == 0) {
+                if (declaration->is_definition && layout_states[name] == 0) {
                     visit_layout(*declaration);
                 }
             }
@@ -331,10 +364,10 @@ namespace intermediate {
                                       previous.is_implicit == function.is_implicit;
                     if (compatible) {
                         for (usize index = 0; index < function.parameters.size(); ++index) {
-                            compatible = compatible && same_type(previous.parameters[index].type,
-                                                                 function.parameters[index].type) &&
-                                previous.parameters[index].type.is_mutable_qualified ==
-                                    function.parameters[index].type.is_mutable_qualified;
+                            compatible = compatible &&
+                                         same_type(previous.parameters[index].type, function.parameters[index].type) &&
+                                         previous.parameters[index].type.qualifiers.has_mutable_access() ==
+                                             function.parameters[index].type.qualifiers.has_mutable_access();
                         }
                     }
                     if (!compatible) {
@@ -343,20 +376,18 @@ namespace intermediate {
                     }
                 }
 
-                if (!function.owner_class && !function.operator_kind &&
-                    !function.is_constructor && !function.is_destructor) {
+                if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
+                    !function.is_destructor) {
                     const std::string source_name(interner.find(function.name));
                     auto& overloads = functions_by_name[source_name];
-                    if (std::none_of(overloads.begin(), overloads.end(), [&](const FunctionDecl* existing) {
-                            return existing->link_name(interner) == name;
-                        })) {
+                    if (std::none_of(overloads.begin(), overloads.end(),
+                                     [&](const FunctionDecl* existing) { return existing->link_name(interner) == name; })) {
                         overloads.push_back(&function);
                     }
                 }
 
                 if (function.is_definition && !defined_functions.insert(name).second) {
-                    add_semantic_error(diagnostics, function.name_span,
-                                       "Duplicate function definition: " + name);
+                    add_semantic_error(diagnostics, function.name_span, "Duplicate function definition: " + name);
                 }
 
                 if (!supported_type(function.return_type, true, classes)) {
@@ -364,7 +395,7 @@ namespace intermediate {
                                        "Unsupported return type: " + describe_type(function.return_type));
                 }
                 if (function.c_linkage && function.return_type.pointer_depth == 0 &&
-                    classes.contains(function.return_type.name)) {
+                    classes.contains(function.return_type.symbol)) {
                     add_semantic_error(diagnostics, function.name_span,
                                        "C linkage functions cannot return class values by value");
                 }
@@ -373,8 +404,7 @@ namespace intermediate {
                         add_semantic_error(diagnostics, parameter.span,
                                            "Unsupported parameter type: " + describe_type(parameter.type));
                     }
-                    if (function.c_linkage && parameter.type.pointer_depth == 0 &&
-                        classes.contains(parameter.type.name)) {
+                    if (function.c_linkage && parameter.type.pointer_depth == 0 && classes.contains(parameter.type.symbol)) {
                         add_semantic_error(diagnostics, parameter.span,
                                            "C linkage functions cannot accept class values by value");
                     }
@@ -385,26 +415,30 @@ namespace intermediate {
                                            "An operator overload requires one or two parameters");
                     } else {
                         const auto is_primitive = [](const TypeSyntax& type) {
-                            return type.pointer_depth == 0 && (type.name == "void" || type.name == "bool" ||
-                                type.name == "char" || type.name == "f32" || type.name == "f64" ||
-                                type.name == "wchar" || type.name == "wwchar" ||
-                                core::find_integer_type(type.name).has_value());
+                            return type.pointer_depth == 0 &&
+                                   (type.builtin == BuiltinType::void_type || type.builtin == BuiltinType::bool_type ||
+                                    type.builtin == BuiltinType::char_type || type.builtin == BuiltinType::f32 ||
+                                    type.builtin == BuiltinType::f64 || type.builtin == BuiltinType::wchar_type ||
+                                    type.builtin == BuiltinType::wwchar_type ||
+                                    core::find_integer_type(type.builtin).has_value());
                         };
                         if (std::all_of(function.parameters.begin(), function.parameters.end(),
-                                [&](const FunctionParameter& parameter) { return is_primitive(parameter.type); })) {
+                                        [&](const FunctionParameter& parameter) { return is_primitive(parameter.type); })) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "At least one operator operand must have a non-primitive type");
+                                               "At least one operator operand must have a non-primitive type");
                         }
                     }
                 }
             }
 
             for (const auto& [name, overloads] : functions_by_name) {
-                if (overloads.size() <= 1) continue;
-                const bool contains_c_linkage = std::any_of(overloads.begin(), overloads.end(),
-                    [](const FunctionDecl* function) { return function->c_linkage; });
-                const bool contains_variadic = std::any_of(overloads.begin(), overloads.end(),
-                    [](const FunctionDecl* function) { return function->is_variadic; });
+                if (overloads.size() <= 1) {
+                    continue;
+                }
+                const bool contains_c_linkage = std::any_of(
+                    overloads.begin(), overloads.end(), [](const FunctionDecl* function) { return function->c_linkage; });
+                const bool contains_variadic = std::any_of(
+                    overloads.begin(), overloads.end(), [](const FunctionDecl* function) { return function->is_variadic; });
                 if (name == "main") {
                     add_semantic_error(diagnostics, overloads.back()->name_span,
                                        "The entry-point function 'main' cannot be overloaded");
@@ -418,7 +452,9 @@ namespace intermediate {
             }
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                if (!function.is_definition) continue;
+                if (!function.is_definition) {
+                    continue;
+                }
 
                 const std::string function_name(function.link_name(interner));
                 std::unordered_map<std::string, TypeSyntax> locals;
@@ -433,10 +469,12 @@ namespace intermediate {
                     }
                 };
                 const auto is_relocated_member_designator = [&](Expr::ID expression) {
-                    if (!ast.template is<MemberExpr>(expression)) return false;
+                    if (!ast.template is<MemberExpr>(expression)) {
+                        return false;
+                    }
                     const Expr::ID object = ast.template get<MemberExpr>(expression).object;
-                    return ast.template is<NameExpr>(object) && relocated_locals.contains(
-                        std::string(interner.find(ast.template get<NameExpr>(object).name)));
+                    return ast.template is<NameExpr>(object) &&
+                           relocated_locals.contains(std::string(interner.find(ast.template get<NameExpr>(object).name)));
                 };
                 struct ArrayElementOrigin {
                     std::string array_name;
@@ -452,37 +490,47 @@ namespace intermediate {
                 std::unordered_set<std::string> escaped_array_names;
                 std::unordered_set<std::string> diagnosed_unmanaged_arrays;
                 const auto require_array_elements_destroyed = [&](const std::string& name,
-                                                                   const AbandonedArrayState& state) {
+                                                                  const AbandonedArrayState& state) {
                     if (state.destroyed_elements.size() == state.element_count ||
-                        !diagnosed_unmanaged_arrays.insert(name).second) return;
+                        !diagnosed_unmanaged_arrays.insert(name).second) {
+                        return;
+                    }
                     const usize remaining = state.element_count - state.destroyed_elements.size();
                     add_semantic_error(diagnostics, function.name_span,
-                        "Abandoned array '" + name + "' leaves " + std::to_string(remaining) +
-                        " class element(s) without destruction");
+                                       "Abandoned array '" + name + "' leaves " + std::to_string(remaining) +
+                                           " class element(s) without destruction");
                 };
                 const auto require_live_abandoned_arrays_destroyed = [&]() {
                     for (const auto& [name, state] : abandoned_array_states) {
-                        if (locals.contains(name)) require_array_elements_destroyed(name, state);
+                        if (locals.contains(name)) {
+                            require_array_elements_destroyed(name, state);
+                        }
                     }
                 };
-                const auto directly_addressed_array = [&](Expr::ID expression)
-                    -> std::optional<std::string> {
-                    if (!ast.template is<UnaryExpr>(expression)) return std::nullopt;
+                const auto directly_addressed_array = [&](Expr::ID expression) -> std::optional<std::string> {
+                    if (!ast.template is<UnaryExpr>(expression)) {
+                        return std::nullopt;
+                    }
                     const UnaryExpr& address = ast.template get<UnaryExpr>(expression);
                     if (address.operation != frontend::Token::Kind::punc_ampersand ||
-                        !ast.template is<SubscriptExpr>(address.operand)) return std::nullopt;
+                        !ast.template is<SubscriptExpr>(address.operand)) {
+                        return std::nullopt;
+                    }
                     const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(address.operand);
-                    if (!ast.template is<NameExpr>(subscript.object)) return std::nullopt;
+                    if (!ast.template is<NameExpr>(subscript.object)) {
+                        return std::nullopt;
+                    }
                     return std::string(interner.find(ast.template get<NameExpr>(subscript.object).name));
                 };
                 for (usize index = 0; index < function.parameters.size(); ++index) {
                     const FunctionParameter& parameter = function.parameters[index];
                     const std::string name(interner.find(parameter.name));
                     TypeSyntax local_type = parameter.type;
-                    if (function.is_destructor && index == 0) local_type.is_const = false;
+                    if (function.is_destructor && index == 0) {
+                        local_type.qualifiers.object_constness = ObjectConstness::mutable_object;
+                    }
                     if (!locals.emplace(name, std::move(local_type)).second) {
-                        add_semantic_error(diagnostics, parameter.span,
-                                           "Duplicate parameter name: " + name);
+                        add_semantic_error(diagnostics, parameter.span, "Duplicate parameter name: " + name);
                     }
                 }
 
@@ -499,24 +547,27 @@ namespace intermediate {
                 std::unordered_set<u64> diagnosed_operator_calls;
                 std::unordered_set<u64> diagnosed_operator_access;
                 const auto expression_key = [](Expr::ID expression) {
-                    return (static_cast<u64>(expression.kind.index()) << 32) |
-                        static_cast<u64>(expression.index.index());
+                    return (static_cast<u64>(expression.kind.index()) << 32) | static_cast<u64>(expression.index.index());
                 };
                 const auto operator_is_accessible = [&](const FunctionDecl& candidate, Expr::ID expression) {
-                    if (!candidate.owner_class) return true;
-                    const auto class_entry = classes.find(
-                        std::string(interner.find(*candidate.owner_class)));
-                    if (class_entry == classes.end()) return true;
+                    if (!candidate.owner_class) {
+                        return true;
+                    }
+                    const auto class_entry = classes.find(*candidate.owner_class);
+                    if (class_entry == classes.end()) {
+                        return true;
+                    }
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
-                        if (&ast.template get<FunctionDecl>(method.function) != &candidate) continue;
+                        if (&ast.template get<FunctionDecl>(method.function) != &candidate) {
+                            continue;
+                        }
                         const bool accessible = method.access == MemberAccess::public_access ||
-                            (function.owner_class && interner.find(*function.owner_class) ==
-                                interner.find(*candidate.owner_class));
+                                                (function.owner_class && *function.owner_class == *candidate.owner_class);
                         if (!accessible) {
                             const u64 key = expression_key(expression);
                             if (diagnosed_operator_access.insert(key).second) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "The selected operator is not accessible here");
+                                                   "The selected operator is not accessible here");
                             }
                         }
                         return accessible;
@@ -527,14 +578,20 @@ namespace intermediate {
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
                         const auto source_type = expression_type(cast.operand);
-                        if (!source_type) return std::nullopt;
-                        if (same_type(*source_type, cast.target_type)) return cast.target_type;
+                        if (!source_type) {
+                            return std::nullopt;
+                        }
+                        if (same_type(*source_type, cast.target_type)) {
+                            return cast.target_type;
+                        }
                         if (supported_explicit_cast(*source_type, cast.target_type)) {
                             return cast.target_type;
                         }
                         return std::nullopt;
                     }
-                    if (ast.template is<BooleanExpr>(expression)) return TypeSyntax{"bool"};
+                    if (ast.template is<BooleanExpr>(expression)) {
+                        return TypeSyntax{BuiltinType::bool_type};
+                    }
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
                         if (const auto origin = element_pointer_origins.find(name);
@@ -543,18 +600,17 @@ namespace intermediate {
                             if (abandoned_locals.contains(origin->second.array_name)) {
                                 if (diagnosed_element_pointer_escapes.insert(name).second) {
                                     add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
-                                        "A tracked pointer cannot be used after its array is abandoned");
+                                                       "A tracked pointer cannot be used after its array is abandoned");
                                 }
                                 return std::nullopt;
                             }
                             const auto pointer = locals.find(name);
-                            return pointer == locals.end()
-                                ? std::nullopt : std::optional<TypeSyntax>(pointer->second);
+                            return pointer == locals.end() ? std::nullopt : std::optional<TypeSyntax>(pointer->second);
                         }
                         if (abandoned_locals.contains(name)) {
                             if (diagnosed_abandoned_uses.insert(name).second) {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
-                                    "Use of abandoned object '" + name + "'");
+                                                   "Use of abandoned object '" + name + "'");
                             }
                             return std::nullopt;
                         }
@@ -563,15 +619,16 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         const auto found = locals.find(name);
-                        if (found != locals.end()) return found->second;
+                        if (found != locals.end()) {
+                            return found->second;
+                        }
                         return std::nullopt;
                     }
                     if (ast.template is<CallExpr>(expression)) {
                         CallExpr& call = ast.template get<CallExpr>(expression);
                         const std::string name(interner.find(call.callee));
                         const u64 expression_key =
-                            (static_cast<u64>(expression.kind.index()) << 32) |
-                            static_cast<u64>(expression.index.index());
+                            (static_cast<u64>(expression.kind.index()) << 32) | static_cast<u64>(expression.index.index());
                         const auto report_call_error = [&](const std::string& message) {
                             if (diagnosed_function_calls.insert(expression_key).second) {
                                 add_semantic_error(diagnostics, call.callee_span, message);
@@ -579,7 +636,9 @@ namespace intermediate {
                         };
                         if (call.selected_link_name) {
                             const auto selected = function_signatures.find(*call.selected_link_name);
-                            if (selected != function_signatures.end()) return selected->second->return_type;
+                            if (selected != function_signatures.end()) {
+                                return selected->second->return_type;
+                            }
                         }
 
                         const auto overload_set = functions_by_name.find(name);
@@ -593,21 +652,21 @@ namespace intermediate {
                                 escaped_array_names.insert(*array_name);
                             }
                         }
-                        const bool has_string_argument = std::any_of(call.arguments.begin(), call.arguments.end(),
-                            [&](Expr::ID argument) { return ast.template is<StringExpr>(argument); });
+                        const bool has_string_argument =
+                            std::any_of(call.arguments.begin(), call.arguments.end(),
+                                        [&](Expr::ID argument) { return ast.template is<StringExpr>(argument); });
                         if (overloads.size() > 1 && has_string_argument) {
                             report_call_error(
                                 "Overload resolution for string literals is unavailable because their type is unspecified");
                             return std::nullopt;
                         }
 
-                        if (overloads.size() == 1 &&
-                            (overloads.front()->c_linkage || overloads.front()->is_variadic)) {
+                        if (overloads.size() == 1 && (overloads.front()->c_linkage || overloads.front()->is_variadic)) {
                             const FunctionDecl& target = *overloads.front();
                             if (call.arguments.size() < target.parameters.size() ||
                                 (!target.is_variadic && call.arguments.size() != target.parameters.size())) {
-                                report_call_error("Function '" + name + "' expects " +
-                                    std::to_string(target.parameters.size()) +
+                                report_call_error(
+                                    "Function '" + name + "' expects " + std::to_string(target.parameters.size()) +
                                     (target.is_variadic ? " or more arguments, but got " : " arguments, but got ") +
                                     std::to_string(call.arguments.size()));
                                 return std::nullopt;
@@ -630,36 +689,37 @@ namespace intermediate {
                                 const bool requires_mutable = requires_mutable_access(parameter_type);
                                 if (requires_mutable != marked_mutable) {
                                     report_call_error(requires_mutable
-                                        ? "A mutable argument must be marked with '@'"
-                                        : "'@' may only mark an argument requiring mutable access");
+                                                          ? "A mutable argument must be marked with '@'"
+                                                          : "'@' may only mark an argument requiring mutable access");
                                     return std::nullopt;
                                 }
                                 const auto source_type = expression_type(argument);
                                 if (requires_mutable) {
                                     TypeSyntax designated_type = parameter_type;
-                                    designated_type.is_mutable_qualified = false;
+                                    designated_type.qualifiers.access = AccessQualification::read_only;
                                     if (!source_type || !same_type(*source_type, designated_type) ||
                                         is_const_object(*source_type) || !is_mutable_designator(argument)) {
-                                        report_call_error("A mutable argument must designate a mutable object of the parameter type");
+                                        report_call_error(
+                                            "A mutable argument must designate a mutable object of the parameter type");
                                         return std::nullopt;
                                     }
                                 } else if (ast.template is<StringExpr>(argument)) {
                                     if (parameter_type.pointer_depth != 1 ||
-                                        (parameter_type.name != "char" && parameter_type.name != "void")) {
+                                        (parameter_type.builtin != BuiltinType::char_type &&
+                                         parameter_type.builtin != BuiltinType::void_type)) {
                                         report_call_error("A string literal requires a character or void pointer parameter");
                                         return std::nullopt;
                                     }
                                 } else if (ast.template is<IntegerExpr>(argument)) {
-                                    const auto integer_type = core::find_integer_type(parameter_type.name);
+                                    const auto integer_type = core::find_integer_type(parameter_type.builtin);
                                     if (parameter_type.pointer_depth != 0 || !integer_type ||
-                                        !integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(argument).value)) {
+                                        !integer_type->can_represent(ast.template get<IntegerExpr>(argument).value)) {
                                         report_call_error("Integer literal does not fit the parameter type");
                                         return std::nullopt;
                                     }
                                 } else if (!source_type || !implicitly_convertible(*source_type, parameter_type)) {
                                     report_call_error("Argument " + std::to_string(index + 1) + " to '" + name +
-                                        "' does not match parameter type " + describe_type(parameter_type));
+                                                      "' does not match parameter type " + describe_type(parameter_type));
                                     return std::nullopt;
                                 }
                             }
@@ -678,7 +738,9 @@ namespace intermediate {
                         }
                         for (const FunctionDecl* function : overloads) {
                             if (function->c_linkage || function->is_variadic ||
-                                function->parameters.size() != call.arguments.size()) continue;
+                                function->parameters.size() != call.arguments.size()) {
+                                continue;
+                            }
                             bool viable = true;
                             std::vector<int> ranks;
                             ranks.reserve(call.arguments.size());
@@ -694,7 +756,7 @@ namespace intermediate {
                                 if (requires_mutable) {
                                     const auto source_type = expression_type(argument);
                                     TypeSyntax designated_type = parameter_type;
-                                    designated_type.is_mutable_qualified = false;
+                                    designated_type.qualifiers.access = AccessQualification::read_only;
                                     if (!source_type || !same_type(*source_type, designated_type) ||
                                         is_const_object(*source_type) || !is_mutable_designator(argument)) {
                                         viable = false;
@@ -702,27 +764,26 @@ namespace intermediate {
                                     }
                                     ranks.push_back(0);
                                 } else if (ast.template is<IntegerExpr>(argument)) {
-                                    const auto integer_type = core::find_integer_type(parameter_type.name);
-                                    if (parameter_type.pointer_depth != 0 || parameter_type.is_slice ||
+                                    const auto integer_type = core::find_integer_type(parameter_type.builtin);
+                                    if (parameter_type.pointer_depth != 0 || parameter_type.qualifiers.is_slice() ||
                                         !parameter_type.array_extents.empty() || !integer_type ||
-                                        !integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(argument).value)) {
+                                        !integer_type->can_represent(ast.template get<IntegerExpr>(argument).value)) {
                                         viable = false;
                                         break;
                                     }
                                     ranks.push_back(2);
                                 } else if (ast.template is<StringExpr>(argument)) {
                                     if (parameter_type.pointer_depth != 1 ||
-                                        (parameter_type.name != "char" && parameter_type.name != "void")) {
+                                        (parameter_type.builtin != BuiltinType::char_type &&
+                                         parameter_type.builtin != BuiltinType::void_type)) {
                                         viable = false;
                                         break;
                                     }
                                     ranks.push_back(2);
                                 } else {
                                     const auto source_type = expression_type(argument);
-                                    const auto rank = source_type
-                                        ? implicit_conversion_rank(*source_type, parameter_type)
-                                        : std::nullopt;
+                                    const auto rank =
+                                        source_type ? implicit_conversion_rank(*source_type, parameter_type) : std::nullopt;
                                     if (!rank) {
                                         viable = false;
                                         break;
@@ -730,14 +791,20 @@ namespace intermediate {
                                     ranks.push_back(*rank);
                                 }
                             }
-                            if (viable) candidates.push_back(Candidate{function, std::move(ranks)});
+                            if (viable) {
+                                candidates.push_back(Candidate{function, std::move(ranks)});
+                            }
                         }
 
                         const auto better = [](const Candidate& left, const Candidate& right) {
-                            if (left.ranks.size() != right.ranks.size()) return false;
+                            if (left.ranks.size() != right.ranks.size()) {
+                                return false;
+                            }
                             bool strictly_better = false;
                             for (usize index = 0; index < left.ranks.size(); ++index) {
-                                if (left.ranks[index] > right.ranks[index]) return false;
+                                if (left.ranks[index] > right.ranks[index]) {
+                                    return false;
+                                }
                                 strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
                             }
                             return strictly_better;
@@ -761,8 +828,8 @@ namespace intermediate {
                         }
                         if (!selected) {
                             report_call_error(candidates.empty()
-                                ? "No overload of '" + name + "' accepts these arguments"
-                                : "Call to overloaded function '" + name + "' is ambiguous");
+                                                  ? "No overload of '" + name + "' accepts these arguments"
+                                                  : "Call to overloaded function '" + name + "' is ambiguous");
                             return std::nullopt;
                         }
                         call.selected_link_name = selected->function->link_name(interner);
@@ -784,8 +851,10 @@ namespace intermediate {
                         std::vector<bool> mutable_access;
                         if (call.receiver) {
                             const auto receiver_type = expression_type(*call.receiver);
-                            if (!receiver_type || receiver_type->pointer_depth !=
-                                (call.receiver_through_pointer ? 1u : 0u)) return std::nullopt;
+                            if (!receiver_type ||
+                                receiver_type->pointer_depth != (call.receiver_through_pointer ? 1u : 0u)) {
+                                return std::nullopt;
+                            }
                             operands.push_back(*call.receiver);
                             mutable_access.push_back(call.receiver_requires_mutable_access);
                         }
@@ -799,15 +868,15 @@ namespace intermediate {
                         std::optional<TypeSyntax> receiver_object_type;
                         if (call.receiver) {
                             const auto receiver_type = expression_type(*call.receiver);
-                            if (!receiver_type || receiver_type->pointer_depth !=
-                                (call.receiver_through_pointer ? 1u : 0u)) {
+                            if (!receiver_type ||
+                                receiver_type->pointer_depth != (call.receiver_through_pointer ? 1u : 0u)) {
                                 report_operator_error("Operator receiver does not match the selected access form");
                                 return std::nullopt;
                             }
                             receiver_object_type = *receiver_type;
                             if (call.receiver_through_pointer) {
                                 --receiver_object_type->pointer_depth;
-                                receiver_object_type->is_binding_const = false;
+                                receiver_object_type->binding_constness = BindingConstness::mutable_binding;
                             }
                         }
                         struct ExplicitOperatorCandidate {
@@ -817,10 +886,14 @@ namespace intermediate {
                         std::vector<ExplicitOperatorCandidate> candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
                             if (!candidate.operator_kind || *candidate.operator_kind != call.operation ||
-                                candidate.parameters.size() != operands.size()) continue;
+                                candidate.parameters.size() != operands.size()) {
+                                continue;
+                            }
                             if (candidate.owner_class) {
                                 if (!call.receiver || !candidate.has_object_parameter || !receiver_object_type ||
-                                    receiver_object_type->name != interner.find(*candidate.owner_class)) continue;
+                                    receiver_object_type->symbol != *candidate.owner_class) {
+                                    continue;
+                                }
                             } else if (call.receiver || candidate.has_object_parameter) {
                                 continue;
                             }
@@ -830,8 +903,8 @@ namespace intermediate {
                             for (usize index = 0; index < operands.size(); ++index) {
                                 const TypeSyntax& target = candidate.parameters[index].type;
                                 const bool object_parameter = index == 0 && candidate.has_object_parameter;
-                                const bool requires_mutable = object_parameter
-                                    ? candidate.object_is_mutable : requires_mutable_access(target);
+                                const bool requires_mutable =
+                                    object_parameter ? candidate.object_is_mutable : requires_mutable_access(target);
                                 if (requires_mutable != mutable_access[index]) {
                                     viable = false;
                                     break;
@@ -861,38 +934,54 @@ namespace intermediate {
                                     }
                                     ranks.push_back(0);
                                 } else if (ast.template is<IntegerExpr>(operand)) {
-                                    const auto integer_type = core::find_integer_type(target.name);
-                                    viable = target.pointer_depth == 0 && !target.is_slice &&
-                                        target.array_extents.empty() && integer_type &&
-                                        integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(operand).value);
-                                    if (viable) ranks.push_back(2);
+                                    const auto integer_type = core::find_integer_type(target.builtin);
+                                    viable = target.pointer_depth == 0 && !target.qualifiers.is_slice() &&
+                                             target.array_extents.empty() && integer_type &&
+                                             integer_type->can_represent(ast.template get<IntegerExpr>(operand).value);
+                                    if (viable) {
+                                        ranks.push_back(2);
+                                    }
                                 } else if (ast.template is<BooleanExpr>(operand)) {
-                                    const auto rank = implicit_conversion_rank(TypeSyntax("bool"), target);
+                                    const auto rank = implicit_conversion_rank(TypeSyntax(BuiltinType::bool_type), target);
                                     viable = rank.has_value();
-                                    if (rank) ranks.push_back(*rank);
+                                    if (rank) {
+                                        ranks.push_back(*rank);
+                                    }
                                 } else if (ast.template is<StringExpr>(operand)) {
-                                    viable = target.pointer_depth == 1 &&
-                                        (target.name == "char" || target.name == "void");
-                                    if (viable) ranks.push_back(2);
+                                    viable = target.pointer_depth == 1 && (target.builtin == BuiltinType::char_type ||
+                                                                           target.builtin == BuiltinType::void_type);
+                                    if (viable) {
+                                        ranks.push_back(2);
+                                    }
                                 } else if (const auto source = expression_type(operand)) {
                                     const auto rank = implicit_conversion_rank(*source, target);
                                     // Array-to-slice lowering is deferred until the slice ABI is settled.
-                                    viable = rank.has_value() && !(target.is_slice && !source->is_slice);
-                                    if (rank) ranks.push_back(*rank);
+                                    viable = rank.has_value() &&
+                                             !(target.qualifiers.is_slice() && !source->qualifiers.is_slice());
+                                    if (rank) {
+                                        ranks.push_back(*rank);
+                                    }
                                 } else {
                                     viable = false;
                                 }
-                                if (!viable) break;
+                                if (!viable) {
+                                    break;
+                                }
                             }
-                            if (viable) candidates.push_back(ExplicitOperatorCandidate{&candidate, std::move(ranks)});
+                            if (viable) {
+                                candidates.push_back(ExplicitOperatorCandidate{&candidate, std::move(ranks)});
+                            }
                         }
                         const auto better = [](const ExplicitOperatorCandidate& left,
                                                const ExplicitOperatorCandidate& right) {
-                            if (left.ranks.size() != right.ranks.size()) return false;
+                            if (left.ranks.size() != right.ranks.size()) {
+                                return false;
+                            }
                             bool strictly_better = false;
                             for (usize index = 0; index < left.ranks.size(); ++index) {
-                                if (left.ranks[index] > right.ranks[index]) return false;
+                                if (left.ranks[index] > right.ranks[index]) {
+                                    return false;
+                                }
                                 strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
                             }
                             return strictly_better;
@@ -915,13 +1004,13 @@ namespace intermediate {
                             }
                         }
                         if (!selected) {
-                            report_operator_error(candidates.empty()
-                                ? "No operator overload accepts these arguments"
-                                : "The explicit operator call is ambiguous");
+                            report_operator_error(candidates.empty() ? "No operator overload accepts these arguments"
+                                                                     : "The explicit operator call is ambiguous");
                             return std::nullopt;
                         }
-                        if (selected->function->owner_class &&
-                            !operator_is_accessible(*selected->function, expression)) return std::nullopt;
+                        if (selected->function->owner_class && !operator_is_accessible(*selected->function, expression)) {
+                            return std::nullopt;
+                        }
                         call.selected_link_name = selected->function->link_name(interner);
                         return selected->function->return_type;
                     }
@@ -933,8 +1022,7 @@ namespace intermediate {
                             }
                         }
                         const u64 expression_key =
-                            (static_cast<u64>(expression.kind.index()) << 32) |
-                            static_cast<u64>(expression.index.index());
+                            (static_cast<u64>(expression.kind.index()) << 32) | static_cast<u64>(expression.index.index());
                         const auto report_call_error = [&](const std::string& message) {
                             if (diagnosed_member_calls.insert(expression_key).second) {
                                 add_semantic_error(diagnostics, call.span, message);
@@ -952,7 +1040,7 @@ namespace intermediate {
                                 return std::nullopt;
                             }
                             --object_type.pointer_depth;
-                            object_type.is_binding_const = false;
+                            object_type.binding_constness = BindingConstness::mutable_binding;
                         } else if (object_type.pointer_depth != 0) {
                             report_call_error("A pointer object requires the '->' operator");
                             return std::nullopt;
@@ -961,11 +1049,11 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         if (object_type.pointer_depth != 0 || !object_type.array_extents.empty() ||
-                            object_type.is_slice) {
+                            object_type.qualifiers.is_slice()) {
                             report_call_error("A member call receiver must designate a class object");
                             return std::nullopt;
                         }
-                        const auto class_decl = classes.find(object_type.name);
+                        const auto class_decl = classes.find(object_type.symbol);
                         if (class_decl == classes.end() || !class_decl->second->is_definition) {
                             report_call_error("A member call requires a complete class type");
                             return std::nullopt;
@@ -979,7 +1067,9 @@ namespace intermediate {
                         for (const MemberFunctionDecl& method : class_decl->second->member_functions) {
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
                             if (candidate.is_constructor || candidate.is_destructor ||
-                                interner.find(candidate.name) != interner.find(call.member)) continue;
+                                interner.find(candidate.name) != interner.find(call.member)) {
+                                continue;
+                            }
                             named_methods.push_back(&method);
                         }
                         if (named_methods.empty()) {
@@ -987,25 +1077,34 @@ namespace intermediate {
                             return std::nullopt;
                         }
 
-                        const bool receiver_is_mutable = is_mutable_designator(call.object) &&
-                            !is_const_object(object_type);
+                        const bool receiver_is_mutable = is_mutable_designator(call.object) && !is_const_object(object_type);
                         std::vector<Candidate> candidates;
                         std::unordered_set<std::string> seen_link_names;
                         for (const MemberFunctionDecl* method : named_methods) {
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method->function);
                             if (candidate.has_object_parameter &&
-                                candidate.object_is_mutable != call.requests_mutable_access) continue;
-                            if (!candidate.has_object_parameter && call.requests_mutable_access) continue;
-                            if (candidate.object_is_mutable && !receiver_is_mutable) continue;
+                                candidate.object_is_mutable != call.requests_mutable_access) {
+                                continue;
+                            }
+                            if (!candidate.has_object_parameter && call.requests_mutable_access) {
+                                continue;
+                            }
+                            if (candidate.object_is_mutable && !receiver_is_mutable) {
+                                continue;
+                            }
 
                             const usize first_argument = candidate.has_object_parameter ? 1 : 0;
                             if (candidate.parameters.size() < first_argument ||
                                 candidate.parameters.size() - first_argument != call.arguments.size() ||
-                                call.mutable_arguments.size() != call.arguments.size()) continue;
+                                call.mutable_arguments.size() != call.arguments.size()) {
+                                continue;
+                            }
 
                             std::vector<int> ranks;
                             ranks.reserve(call.arguments.size() + (candidate.has_object_parameter ? 1 : 0));
-                            if (candidate.has_object_parameter) ranks.push_back(0);
+                            if (candidate.has_object_parameter) {
+                                ranks.push_back(0);
+                            }
                             bool viable = true;
                             for (usize index = 0; index < call.arguments.size(); ++index) {
                                 const Expr::ID argument = call.arguments[index];
@@ -1026,20 +1125,18 @@ namespace intermediate {
                                     }
                                     ranks.push_back(0);
                                 } else if (ast.template is<IntegerExpr>(argument)) {
-                                    const auto integer_type = core::find_integer_type(target.name);
-                                    if (target.pointer_depth != 0 || target.is_slice ||
+                                    const auto integer_type = core::find_integer_type(target.builtin);
+                                    if (target.pointer_depth != 0 || target.qualifiers.is_slice() ||
                                         !target.array_extents.empty() || !integer_type ||
-                                        !integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(argument).value)) {
+                                        !integer_type->can_represent(ast.template get<IntegerExpr>(argument).value)) {
                                         viable = false;
                                         break;
                                     }
                                     ranks.push_back(2);
                                 } else if (ast.template is<BooleanExpr>(argument)) {
-                                    if (target.pointer_depth == 0 && target.name == "bool") {
+                                    if (target.pointer_depth == 0 && target.builtin == BuiltinType::bool_type) {
                                         ranks.push_back(0);
-                                    } else if (target.pointer_depth == 0 &&
-                                               core::find_integer_type(target.name)) {
+                                    } else if (target.pointer_depth == 0 && core::find_integer_type(target.builtin)) {
                                         ranks.push_back(1);
                                     } else {
                                         viable = false;
@@ -1060,18 +1157,26 @@ namespace intermediate {
                                     break;
                                 }
                             }
-                            if (!viable) continue;
+                            if (!viable) {
+                                continue;
+                            }
 
                             const std::string link_name = candidate.link_name(interner);
-                            if (!seen_link_names.insert(link_name).second) continue;
+                            if (!seen_link_names.insert(link_name).second) {
+                                continue;
+                            }
                             candidates.push_back(Candidate{&candidate, method, std::move(ranks)});
                         }
 
                         const auto better = [](const Candidate& left, const Candidate& right) {
-                            if (left.ranks.size() != right.ranks.size()) return false;
+                            if (left.ranks.size() != right.ranks.size()) {
+                                return false;
+                            }
                             bool strictly_better = false;
                             for (usize index = 0; index < left.ranks.size(); ++index) {
-                                if (left.ranks[index] > right.ranks[index]) return false;
+                                if (left.ranks[index] > right.ranks[index]) {
+                                    return false;
+                                }
                                 strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
                             }
                             return strictly_better;
@@ -1095,42 +1200,49 @@ namespace intermediate {
                         }
 
                         if (!selected) {
-                            report_call_error(candidates.empty()
-                                ? "No member overload accepts these arguments"
-                                : "Member overload resolution is ambiguous");
+                            report_call_error(candidates.empty() ? "No member overload accepts these arguments"
+                                                                 : "Member overload resolution is ambiguous");
                             return std::nullopt;
                         }
 
                         const bool accessible = selected->method->access == MemberAccess::public_access ||
-                            (function.owner_class && interner.find(*function.owner_class) == object_type.name);
-                        if (!accessible) report_call_error("The selected class method is not accessible here");
+                                                (function.owner_class && *function.owner_class == object_type.symbol);
+                        if (!accessible) {
+                            report_call_error("The selected class method is not accessible here");
+                        }
                         call.selected_link_name = selected->function->link_name(interner);
                         return selected->function->return_type;
                     }
                     if (ast.template is<SubscriptExpr>(expression)) {
                         const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(expression);
                         const auto object_type = expression_type(subscript.object);
-                        if (!object_type) return std::nullopt;
+                        if (!object_type) {
+                            return std::nullopt;
+                        }
                         if (ast.template is<IntegerExpr>(subscript.index)) {
                             // Integer literals have no independent type before conversion.
                         } else if (const auto index_type = expression_type(subscript.index);
                                    !index_type || index_type->pointer_depth != 0 ||
-                                   (!core::find_integer_type(index_type->name) && index_type->name != "bool" &&
-                                    index_type->name != "char")) {
+                                   (!core::find_integer_type(index_type->builtin) &&
+                                    index_type->builtin != BuiltinType::bool_type &&
+                                    index_type->builtin != BuiltinType::char_type)) {
                             return std::nullopt;
                         }
                         TypeSyntax result = *object_type;
                         if (result.intrinsic_type) {
-                            const IntrinsicTypeDescriptor* intrinsic =
-                                find_intrinsic_type(*result.intrinsic_type);
+                            const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*result.intrinsic_type);
                             if (!intrinsic || intrinsic->lowering != IntrinsicTypeLowering::sequence_descriptor ||
-                                result.type_arguments.size() != 1) return std::nullopt;
+                                result.type_arguments.size() != 1) {
+                                return std::nullopt;
+                            }
                             result = result.type_arguments.front();
-                            result.is_const = intrinsic->elements_are_const;
+                            result.qualifiers.object_constness = intrinsic->elements_are_const
+                                                                     ? ObjectConstness::const_object
+                                                                     : ObjectConstness::mutable_object;
                             return result;
                         }
-                        if (result.is_slice) {
-                            result.is_slice = false;
+                        if (result.qualifiers.is_slice()) {
+                            result.qualifiers.shape = TypeShape::scalar_or_array;
                             return result;
                         }
                         if (!result.array_extents.empty()) {
@@ -1139,7 +1251,7 @@ namespace intermediate {
                         }
                         if (result.pointer_depth > 0) {
                             --result.pointer_depth;
-                            result.is_binding_const = false;
+                            result.binding_constness = BindingConstness::mutable_binding;
                             return result;
                         }
                         return std::nullopt;
@@ -1148,7 +1260,9 @@ namespace intermediate {
                         const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
                         const auto true_type = expression_type(conditional.when_true);
                         const auto false_type = expression_type(conditional.when_false);
-                        if (true_type && false_type && same_type(*true_type, *false_type)) return true_type;
+                        if (true_type && false_type && same_type(*true_type, *false_type)) {
+                            return true_type;
+                        }
                         return std::nullopt;
                     }
                     if (ast.template is<BinaryExpr>(expression)) {
@@ -1157,7 +1271,7 @@ namespace intermediate {
                         const auto operand_rank = [&](Expr::ID operand, const TypeSyntax& parameter_type,
                                                       bool requires_mutable) -> std::optional<int> {
                             if (ast.template is<IntegerExpr>(operand)) {
-                                const auto integer_type = core::find_integer_type(parameter_type.name);
+                                const auto integer_type = core::find_integer_type(parameter_type.builtin);
                                 if (!requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
                                     integer_type->can_represent(ast.template get<IntegerExpr>(operand).value)) {
                                     return 2;
@@ -1165,12 +1279,14 @@ namespace intermediate {
                                 return std::nullopt;
                             }
                             if (ast.template is<BooleanExpr>(operand)) {
-                                if (requires_mutable) return std::nullopt;
-                                return implicit_conversion_rank(TypeSyntax("bool"), parameter_type);
+                                if (requires_mutable) {
+                                    return std::nullopt;
+                                }
+                                return implicit_conversion_rank(TypeSyntax(BuiltinType::bool_type), parameter_type);
                             }
                             const auto operand_type = expression_type(operand);
-                            if (!operand_type || (requires_mutable &&
-                                (!is_mutable_designator(operand) || is_const_object(*operand_type)))) {
+                            if (!operand_type ||
+                                (requires_mutable && (!is_mutable_designator(operand) || is_const_object(*operand_type)))) {
                                 return std::nullopt;
                             }
                             return implicit_conversion_rank(*operand_type, parameter_type);
@@ -1182,15 +1298,20 @@ namespace intermediate {
                         std::vector<OperatorCandidate> operator_candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
                             if (!candidate.operator_kind || *candidate.operator_kind != operation ||
-                                candidate.parameters.size() != 2) continue;
+                                candidate.parameters.size() != 2) {
+                                continue;
+                            }
                             const auto left_type = expression_type(binary.left);
                             if (candidate.owner_class && (!left_type || left_type->pointer_depth != 0 ||
-                                left_type->name != interner.find(*candidate.owner_class))) continue;
+                                                          left_type->symbol != *candidate.owner_class)) {
+                                continue;
+                            }
                             const bool left_mutable = candidate.has_object_parameter
-                                ? candidate.object_is_mutable : requires_mutable_access(candidate.parameters[0].type);
+                                                          ? candidate.object_is_mutable
+                                                          : requires_mutable_access(candidate.parameters[0].type);
                             const auto left_rank = operand_rank(binary.left, candidate.parameters[0].type, left_mutable);
                             const auto right_rank = operand_rank(binary.right, candidate.parameters[1].type,
-                                requires_mutable_access(candidate.parameters[1].type));
+                                                                 requires_mutable_access(candidate.parameters[1].type));
                             if (left_rank && right_rank) {
                                 operator_candidates.push_back(OperatorCandidate{&candidate, {*left_rank, *right_rank}});
                             }
@@ -1198,7 +1319,9 @@ namespace intermediate {
                         const auto better = [](const OperatorCandidate& left, const OperatorCandidate& right) {
                             bool strictly_better = false;
                             for (usize index = 0; index < left.ranks.size(); ++index) {
-                                if (left.ranks[index] > right.ranks[index]) return false;
+                                if (left.ranks[index] > right.ranks[index]) {
+                                    return false;
+                                }
                                 strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
                             }
                             return strictly_better;
@@ -1229,8 +1352,7 @@ namespace intermediate {
                             return selected_operator->function->return_type;
                         }
                         if (ambiguous_operator) {
-                            add_semantic_error(diagnostics, function.name_span,
-                                "The binary operator overload is ambiguous");
+                            add_semantic_error(diagnostics, function.name_span, "The binary operator overload is ambiguous");
                             return std::nullopt;
                         }
                         if (operation == frontend::Token::Kind::punc_comma && !ambiguous_operator) {
@@ -1238,36 +1360,38 @@ namespace intermediate {
                         }
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
-                        if (!left_type) return std::nullopt;
-                        if (right_type && !same_type(*left_type, *right_type)) return std::nullopt;
+                        if (!left_type) {
+                            return std::nullopt;
+                        }
+                        if (right_type && !same_type(*left_type, *right_type)) {
+                            return std::nullopt;
+                        }
                         if (!right_type) {
-                            if (!ast.template is<IntegerExpr>(binary.right)) return std::nullopt;
-                            const auto integer_type = core::find_integer_type(left_type->name);
+                            if (!ast.template is<IntegerExpr>(binary.right)) {
+                                return std::nullopt;
+                            }
+                            const auto integer_type = core::find_integer_type(left_type->builtin);
                             if (left_type->pointer_depth != 0 || !integer_type ||
-                                !integer_type->can_represent(
-                                    ast.template get<IntegerExpr>(binary.right).value)) {
+                                !integer_type->can_represent(ast.template get<IntegerExpr>(binary.right).value)) {
                                 return std::nullopt;
                             }
                         }
                         if (operation == frontend::Token::Kind::punc_minus &&
-                            ((left_type && left_type->pointer_depth > 0) ||
-                             (right_type && right_type->pointer_depth > 0))) {
-                            if (left_type && right_type && left_type->pointer_depth > 0 &&
-                                right_type->pointer_depth > 0 && same_type(*left_type, *right_type) &&
-                                left_type->name != "void") {
-                                return TypeSyntax{"ptrdiff"};
+                            ((left_type && left_type->pointer_depth > 0) || (right_type && right_type->pointer_depth > 0))) {
+                            if (left_type && right_type && left_type->pointer_depth > 0 && right_type->pointer_depth > 0 &&
+                                same_type(*left_type, *right_type) && left_type->builtin != BuiltinType::void_type) {
+                                return TypeSyntax{BuiltinType::ptrdiff};
                             }
-                            const u64 expression_key =
-                                (static_cast<u64>(expression.kind.index()) << 32) |
-                                static_cast<u64>(expression.index.index());
+                            const u64 expression_key = (static_cast<u64>(expression.kind.index()) << 32) |
+                                                       static_cast<u64>(expression.index.index());
                             if (diagnosed_pointer_differences.insert(expression_key).second) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Pointer subtraction requires matching pointers to an object type");
+                                                   "Pointer subtraction requires matching pointers to an object type");
                             }
                             return std::nullopt;
                         }
                         const auto is_class = [&](const std::optional<TypeSyntax>& type) {
-                            return type && type->pointer_depth == 0 && classes.contains(type->name);
+                            return type && type->pointer_depth == 0 && classes.contains(type->symbol);
                         };
                         if (ambiguous_operator || is_class(left_type) || is_class(right_type)) {
                             return std::nullopt;
@@ -1277,7 +1401,7 @@ namespace intermediate {
                             operation == Kind::punc_lchevron || operation == Kind::punc_rchevron ||
                             operation == Kind::punc_lchevron_equal || operation == Kind::punc_rchevron_equal ||
                             operation == Kind::punc_ampersandampersand || operation == Kind::punc_pipepipe) {
-                            return TypeSyntax{"bool"};
+                            return TypeSyntax{BuiltinType::bool_type};
                         }
                         return left_type;
                     }
@@ -1285,7 +1409,9 @@ namespace intermediate {
                         UnaryExpr& unary = ast.template get<UnaryExpr>(expression);
                         if (unary.operation == frontend::Token::Kind::punc_dollar) {
                             const auto operand_type = expression_type(unary.operand);
-                            if (operand_type && !operand_type->array_extents.empty()) return operand_type;
+                            if (operand_type && !operand_type->array_extents.empty()) {
+                                return operand_type;
+                            }
                             return std::nullopt;
                         }
                         if (unary.operation == frontend::Token::Kind::punc_ampersand) {
@@ -1305,25 +1431,30 @@ namespace intermediate {
                             }
                             const TypeSyntax& parameter_type = candidate.parameters.front().type;
                             const bool requires_mutable = candidate.has_object_parameter
-                                ? candidate.object_is_mutable : requires_mutable_access(parameter_type);
+                                                              ? candidate.object_is_mutable
+                                                              : requires_mutable_access(parameter_type);
                             std::optional<int> rank;
                             if (ast.template is<IntegerExpr>(unary.operand)) {
-                                const auto integer_type = core::find_integer_type(parameter_type.name);
+                                const auto integer_type = core::find_integer_type(parameter_type.builtin);
                                 if (!requires_mutable && parameter_type.pointer_depth == 0 && integer_type &&
                                     integer_type->can_represent(ast.template get<IntegerExpr>(unary.operand).value)) {
                                     rank = 2;
                                 }
                             } else if (ast.template is<BooleanExpr>(unary.operand)) {
-                                if (!requires_mutable) rank = implicit_conversion_rank(TypeSyntax("bool"), parameter_type);
+                                if (!requires_mutable) {
+                                    rank = implicit_conversion_rank(TypeSyntax(BuiltinType::bool_type), parameter_type);
+                                }
                             } else if (const auto operand_type = expression_type(unary.operand)) {
-                                if (!requires_mutable || (is_mutable_designator(unary.operand) &&
-                                                          !is_const_object(*operand_type))) {
+                                if (!requires_mutable ||
+                                    (is_mutable_designator(unary.operand) && !is_const_object(*operand_type))) {
                                     rank = implicit_conversion_rank(*operand_type, parameter_type);
                                 }
                             }
                             const auto operand_type = expression_type(unary.operand);
                             if (candidate.owner_class && (!operand_type || operand_type->pointer_depth != 0 ||
-                                operand_type->name != interner.find(*candidate.owner_class))) continue;
+                                                          operand_type->symbol != *candidate.owner_class)) {
+                                continue;
+                            }
                             if (rank) {
                                 operator_candidates.push_back(UnaryOperatorCandidate{&candidate, *rank});
                             }
@@ -1354,17 +1485,16 @@ namespace intermediate {
                             return selected_operator->function->return_type;
                         }
                         if (ambiguous_operator) {
-                            add_semantic_error(diagnostics, function.name_span,
-                                "The unary operator overload is ambiguous");
+                            add_semantic_error(diagnostics, function.name_span, "The unary operator overload is ambiguous");
                             return std::nullopt;
                         }
                         auto operand_type = expression_type(unary.operand);
-                        if (ambiguous_operator || (operand_type && operand_type->pointer_depth == 0 &&
-                                                   classes.contains(operand_type->name))) {
+                        if (ambiguous_operator ||
+                            (operand_type && operand_type->pointer_depth == 0 && classes.contains(operand_type->symbol))) {
                             return std::nullopt;
                         }
                         if (unary.operation == frontend::Token::Kind::punc_exclamation) {
-                            return TypeSyntax{"bool"};
+                            return TypeSyntax{BuiltinType::bool_type};
                         }
                         if (!operand_type) {
                             return std::nullopt;
@@ -1374,10 +1504,10 @@ namespace intermediate {
                                 return std::nullopt;
                             }
                             --operand_type->pointer_depth;
-                            operand_type->is_binding_const = false;
+                            operand_type->binding_constness = BindingConstness::mutable_binding;
                         } else if (unary.operation == frontend::Token::Kind::punc_ampersand) {
-                            operand_type->is_const = true;
-                            operand_type->is_binding_const = false;
+                            operand_type->qualifiers.object_constness = ObjectConstness::const_object;
+                            operand_type->binding_constness = BindingConstness::mutable_binding;
                             ++operand_type->pointer_depth;
                         }
                         return operand_type;
@@ -1385,108 +1515,141 @@ namespace intermediate {
                     if (ast.template is<AssignmentExpr>(expression)) {
                         return expression_type(ast.template get<AssignmentExpr>(expression).target);
                     }
-                    if (!ast.template is<MemberExpr>(expression)) return std::nullopt;
+                    if (!ast.template is<MemberExpr>(expression)) {
+                        return std::nullopt;
+                    }
 
                     const MemberExpr& access = ast.template get<MemberExpr>(expression);
                     auto object_type = expression_type(access.object);
-                    if (!object_type) return std::nullopt;
+                    if (!object_type) {
+                        return std::nullopt;
+                    }
                     if (access.through_pointer) {
-                        if (object_type->pointer_depth == 0) return std::nullopt;
+                        if (object_type->pointer_depth == 0) {
+                            return std::nullopt;
+                        }
                         --object_type->pointer_depth;
                     } else if (object_type->pointer_depth != 0) {
                         return std::nullopt;
                     }
-                    const auto class_decl = classes.find(object_type->name);
-                    if (class_decl == classes.end() || !class_decl->second->is_definition) return std::nullopt;
+                    const auto class_decl = classes.find(object_type->symbol);
+                    if (class_decl == classes.end() || !class_decl->second->is_definition) {
+                        return std::nullopt;
+                    }
 
                     for (const DataMemberDecl& member : class_decl->second->data_members) {
-                        if (interner.find(member.name) != interner.find(access.member)) continue;
+                        if (interner.find(member.name) != interner.find(access.member)) {
+                            continue;
+                        }
                         const bool accessible = member.access == MemberAccess::public_access ||
-                            (function.owner_class &&
-                             interner.find(*function.owner_class) == object_type->name);
-                        if (!accessible) return std::nullopt;
+                                                (function.owner_class && *function.owner_class == object_type->symbol);
+                        if (!accessible) {
+                            return std::nullopt;
+                        }
                         TypeSyntax result = member.type;
-                        result.is_const = result.is_const || object_type->is_const;
+                        result.qualifiers.object_constness =
+                            result.qualifiers.object_is_const() || object_type->qualifiers.object_is_const()
+                                ? ObjectConstness::const_object
+                                : ObjectConstness::mutable_object;
                         return result;
                     }
                     return std::nullopt;
                 };
                 auto is_condition = [&](Expr::ID expression) {
                     if (ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
-                        ast.template is<StringExpr>(expression)) return true;
+                        ast.template is<StringExpr>(expression)) {
+                        return true;
+                    }
                     const auto type = expression_type(expression);
-                    return type && (type->pointer_depth != 0 || type->name == "bool" ||
-                                    core::find_integer_type(type->name).has_value());
+                    return type && (type->pointer_depth != 0 || type->builtin == BuiltinType::bool_type ||
+                                    core::find_integer_type(type->builtin).has_value());
                 };
                 const auto is_boolean_condition = [&](Expr::ID expression) {
-                    if (ast.template is<BooleanExpr>(expression)) return true;
+                    if (ast.template is<BooleanExpr>(expression)) {
+                        return true;
+                    }
                     const auto type = expression_type(expression);
-                    return type && same_type(*type, TypeSyntax("bool"));
+                    return type && same_type(*type, TypeSyntax(BuiltinType::bool_type));
                 };
                 const auto member_call_has_diagnostic = [&](Expr::ID expression) {
-                    if (!ast.template is<MemberCallExpr>(expression)) return false;
+                    if (!ast.template is<MemberCallExpr>(expression)) {
+                        return false;
+                    }
                     return diagnosed_member_calls.contains(expression_key(expression));
                 };
                 const auto operator_call_has_diagnostic = [&](Expr::ID expression) {
-                    if (!ast.template is<OperatorCallExpr>(expression)) return false;
+                    if (!ast.template is<OperatorCallExpr>(expression)) {
+                        return false;
+                    }
                     const u64 key = expression_key(expression);
                     return diagnosed_operator_calls.contains(key) || diagnosed_operator_access.contains(key);
                 };
                 const auto can_initialize_from = [&](Expr::ID expression, const TypeSyntax& target) -> bool {
                     if (ast.template is<IntegerExpr>(expression)) {
-                        const auto integer_type = core::find_integer_type(target.name);
-                        return target.pointer_depth == 0 && target.array_extents.empty() &&
-                               !target.is_slice && integer_type &&
-                               integer_type->can_represent(ast.template get<IntegerExpr>(expression).value);
+                        const auto integer_type = core::find_integer_type(target.builtin);
+                        return target.pointer_depth == 0 && target.array_extents.empty() && !target.qualifiers.is_slice() &&
+                               integer_type && integer_type->can_represent(ast.template get<IntegerExpr>(expression).value);
                     }
                     if (ast.template is<BooleanExpr>(expression)) {
-                        return implicitly_convertible(TypeSyntax("bool"), target);
+                        return implicitly_convertible(TypeSyntax(BuiltinType::bool_type), target);
                     }
                     if (ast.template is<StringExpr>(expression)) {
                         return target.pointer_depth == 1 &&
-                               (target.name == "char" || target.name == "void");
+                               (target.builtin == BuiltinType::char_type || target.builtin == BuiltinType::void_type);
                     }
                     if (ast.template is<ConditionalExpr>(expression)) {
                         const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(expression);
-                        if (!is_condition(conditional.condition)) return false;
+                        if (!is_condition(conditional.condition)) {
+                            return false;
+                        }
                         const auto source = expression_type(expression);
                         return source && implicitly_convertible(*source, target);
                     }
                     const auto source = expression_type(expression);
                     return source && implicitly_convertible(*source, target);
                 };
-                const auto array_element_address = [&](Expr::ID expression)
-                    -> std::optional<ArrayElementOrigin> {
-                    if (!ast.template is<UnaryExpr>(expression)) return std::nullopt;
+                const auto array_element_address = [&](Expr::ID expression) -> std::optional<ArrayElementOrigin> {
+                    if (!ast.template is<UnaryExpr>(expression)) {
+                        return std::nullopt;
+                    }
                     const UnaryExpr& address = ast.template get<UnaryExpr>(expression);
                     if (address.operation != frontend::Token::Kind::punc_ampersand ||
-                        !ast.template is<SubscriptExpr>(address.operand)) return std::nullopt;
+                        !ast.template is<SubscriptExpr>(address.operand)) {
+                        return std::nullopt;
+                    }
                     const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(address.operand);
-                    if (!ast.template is<NameExpr>(subscript.object)) return std::nullopt;
+                    if (!ast.template is<NameExpr>(subscript.object)) {
+                        return std::nullopt;
+                    }
                     const auto index_value = evaluate_integer_constant(ast, subscript.index);
-                    if (!index_value || *index_value < 0) return std::nullopt;
-                    return ArrayElementOrigin{
-                        std::string(interner.find(ast.template get<NameExpr>(subscript.object).name)),
-                        static_cast<usize>(*index_value)};
+                    if (!index_value || *index_value < 0) {
+                        return std::nullopt;
+                    }
+                    return ArrayElementOrigin{std::string(interner.find(ast.template get<NameExpr>(subscript.object).name)),
+                                              static_cast<usize>(*index_value)};
                 };
-                const auto is_trackable_array_element_pointer = [&](Expr::ID expression,
-                                                                      const TypeSyntax& target) {
+                const auto is_trackable_array_element_pointer = [&](Expr::ID expression, const TypeSyntax& target) {
                     const auto origin = array_element_address(expression);
-                    if (!origin || target.pointer_depth != 1 || target.is_slice ||
-                        !target.array_extents.empty()) return false;
+                    if (!origin || target.pointer_depth != 1 || target.qualifiers.is_slice() ||
+                        !target.array_extents.empty()) {
+                        return false;
+                    }
                     const auto array = locals.find(origin->array_name);
                     return array != locals.end() && array->second.pointer_depth == 0 &&
-                        array->second.array_extents.size() == 1 &&
-                        array->second.array_extents.front() > origin->index &&
-                        array->second.name == target.name && classes.contains(array->second.name) &&
-                        (!is_const_object(array->second) || !requires_mutable_access(target)) &&
-                        !abandoned_locals.contains(origin->array_name);
+                           array->second.array_extents.size() == 1 && array->second.array_extents.front() > origin->index &&
+                           array->second.same_base_type(target) && classes.contains(array->second.symbol) &&
+                           (!is_const_object(array->second) || !requires_mutable_access(target)) &&
+                           !abandoned_locals.contains(origin->array_name);
                 };
                 const auto register_array_element_pointer = [&](const VariableDecl& declaration) {
                     if (!declaration.initializer || declaration.type.pointer_depth != 1 ||
-                        !declaration.type.array_extents.empty() || declaration.type.is_slice) return;
+                        !declaration.type.array_extents.empty() || declaration.type.qualifiers.is_slice()) {
+                        return;
+                    }
                     const auto addressed_array = directly_addressed_array(*declaration.initializer);
-                    if (!addressed_array) return;
+                    if (!addressed_array) {
+                        return;
+                    }
                     const auto origin = array_element_address(*declaration.initializer);
                     if (!origin) {
                         escaped_array_names.insert(*addressed_array);
@@ -1494,68 +1657,64 @@ namespace intermediate {
                     }
                     const auto array = locals.find(*addressed_array);
                     if (array == locals.end() || array->second.pointer_depth != 0 ||
-                        array->second.array_extents.size() != 1 ||
-                        array->second.array_extents.front() <= origin->index ||
-                        array->second.name != declaration.type.name ||
-                        array->second.pointer_depth != 0 || !classes.contains(array->second.name) ||
-                        (is_const_object(array->second) &&
-                         requires_mutable_access(declaration.type)) ||
+                        array->second.array_extents.size() != 1 || array->second.array_extents.front() <= origin->index ||
+                        !array->second.same_base_type(declaration.type) || array->second.pointer_depth != 0 ||
+                        !classes.contains(array->second.symbol) ||
+                        (is_const_object(array->second) && requires_mutable_access(declaration.type)) ||
                         abandoned_locals.contains(*addressed_array)) {
                         escaped_array_names.insert(*addressed_array);
                         return;
                     }
-                    element_pointer_origins.insert_or_assign(
-                        std::string(interner.find(declaration.name)), *origin);
+                    element_pointer_origins.insert_or_assign(std::string(interner.find(declaration.name)), *origin);
                 };
-                auto select_constructor = [&](VariableDecl& declaration,
-                                              const std::vector<Expr::ID>& arguments,
-                                              bool implicit_only,
-                                              bool for_array_elements = false,
+                auto select_constructor = [&](VariableDecl& declaration, const std::vector<Expr::ID>& arguments,
+                                              bool implicit_only, bool for_array_elements = false,
                                               const std::vector<bool>* mutable_arguments = nullptr) {
                     if (mutable_arguments && mutable_arguments->size() != arguments.size()) {
                         add_semantic_error(diagnostics, declaration.name_span,
-                            "Constructor initializer has inconsistent mutable-argument metadata");
+                                           "Constructor initializer has inconsistent mutable-argument metadata");
                         return;
                     }
-                    const auto class_entry = classes.find(declaration.type.name);
-                    if (class_entry == classes.end() || !class_entry->second->is_definition) return;
-                    const auto conversion_ranks = [&](Expr::ID argument,
-                                                      const TypeSyntax& target,
-                                                      bool& requires_unsupported_element_lowering)
-                        -> std::optional<std::vector<int>> {
+                    const auto class_entry = classes.find(declaration.type.symbol);
+                    if (class_entry == classes.end() || !class_entry->second->is_definition) {
+                        return;
+                    }
+                    const auto conversion_ranks =
+                        [&](Expr::ID argument, const TypeSyntax& target,
+                            bool& requires_unsupported_element_lowering) -> std::optional<std::vector<int>> {
                         if (ast.template is<InitializerListExpr>(argument)) {
-                            const IntrinsicTypeDescriptor* intrinsic = target.intrinsic_type
-                                ? find_intrinsic_type(*target.intrinsic_type) : nullptr;
-                            if (!intrinsic || !intrinsic->accepts_braced_argument ||
-                                target.type_arguments.size() != 1) {
+                            const IntrinsicTypeDescriptor* intrinsic =
+                                target.intrinsic_type ? find_intrinsic_type(*target.intrinsic_type) : nullptr;
+                            if (!intrinsic || !intrinsic->accepts_braced_argument || target.type_arguments.size() != 1) {
                                 return std::nullopt;
                             }
                             const TypeSyntax& element_type = target.type_arguments.front();
                             std::vector<int> element_ranks;
-                            for (const Expr::ID element :
-                                 ast.template get<InitializerListExpr>(argument).elements) {
+                            for (const Expr::ID element : ast.template get<InitializerListExpr>(argument).elements) {
                                 if (ast.template is<InitializerListExpr>(element)) {
                                     requires_unsupported_element_lowering = true;
                                     return std::nullopt;
                                 }
                                 if (ast.template is<IntegerExpr>(element)) {
-                                    const auto integer_type = core::find_integer_type(element_type.name);
+                                    const auto integer_type = core::find_integer_type(element_type.builtin);
                                     if (element_type.pointer_depth != 0 || !integer_type ||
-                                        !integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(element).value)) return std::nullopt;
+                                        !integer_type->can_represent(ast.template get<IntegerExpr>(element).value)) {
+                                        return std::nullopt;
+                                    }
                                     element_ranks.push_back(2);
                                 } else if (ast.template is<BooleanExpr>(element)) {
-                                    if (element_type.pointer_depth == 0 && element_type.name == "bool") {
+                                    if (element_type.pointer_depth == 0 && element_type.builtin == BuiltinType::bool_type) {
                                         element_ranks.push_back(0);
                                     } else if (element_type.pointer_depth == 0 &&
-                                               core::find_integer_type(element_type.name)) {
+                                               core::find_integer_type(element_type.builtin)) {
                                         element_ranks.push_back(1);
                                     } else {
                                         return std::nullopt;
                                     }
                                 } else if (ast.template is<StringExpr>(element)) {
                                     if (element_type.pointer_depth != 1 ||
-                                        (element_type.name != "char" && element_type.name != "void")) {
+                                        (element_type.builtin != BuiltinType::char_type &&
+                                         element_type.builtin != BuiltinType::void_type)) {
                                         return std::nullopt;
                                     }
                                     element_ranks.push_back(2);
@@ -1565,8 +1724,8 @@ namespace intermediate {
                                         return std::nullopt;
                                     }
                                     if (source->pointer_depth == 0 &&
-                                        (source->is_slice || !source->array_extents.empty() ||
-                                         source->intrinsic_type || classes.contains(source->name))) {
+                                        (source->qualifiers.is_slice() || !source->array_extents.empty() ||
+                                         source->intrinsic_type || classes.contains(source->symbol))) {
                                         requires_unsupported_element_lowering = true;
                                     }
                                     element_ranks.push_back(*rank);
@@ -1576,26 +1735,29 @@ namespace intermediate {
                             }
                             return element_ranks;
                         }
-                        if (target.intrinsic_type) return std::nullopt;
+                        if (target.intrinsic_type) {
+                            return std::nullopt;
+                        }
                         if (ast.template is<IntegerExpr>(argument)) {
-                            const auto integer_type = core::find_integer_type(target.name);
+                            const auto integer_type = core::find_integer_type(target.builtin);
                             if (target.pointer_depth != 0 || !integer_type ||
-                                !integer_type->can_represent(
-                                    ast.template get<IntegerExpr>(argument).value)) return std::nullopt;
+                                !integer_type->can_represent(ast.template get<IntegerExpr>(argument).value)) {
+                                return std::nullopt;
+                            }
                             return std::vector<int>{2};
                         }
                         if (ast.template is<BooleanExpr>(argument)) {
-                            if (target.pointer_depth == 0 && target.name == "bool") {
+                            if (target.pointer_depth == 0 && target.builtin == BuiltinType::bool_type) {
                                 return std::vector<int>{0};
                             }
-                            if (target.pointer_depth == 0 && core::find_integer_type(target.name)) {
+                            if (target.pointer_depth == 0 && core::find_integer_type(target.builtin)) {
                                 return std::vector<int>{1};
                             }
                             return std::nullopt;
                         }
                         if (ast.template is<StringExpr>(argument)) {
                             if (target.pointer_depth == 1 &&
-                                (target.name == "char" || target.name == "void")) {
+                                (target.builtin == BuiltinType::char_type || target.builtin == BuiltinType::void_type)) {
                                 return std::vector<int>{2};
                             }
                             return std::nullopt;
@@ -1616,10 +1778,16 @@ namespace intermediate {
                     std::unordered_set<std::string> seen_candidates;
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                        if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) continue;
+                        if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) {
+                            continue;
+                        }
                         const usize first = candidate.has_object_parameter ? 1 : 0;
-                        if (candidate.parameters.size() - first != arguments.size()) continue;
-                        if (!seen_candidates.insert(candidate.link_name(interner)).second) continue;
+                        if (candidate.parameters.size() - first != arguments.size()) {
+                            continue;
+                        }
+                        if (!seen_candidates.insert(candidate.link_name(interner)).second) {
+                            continue;
+                        }
                         bool viable = true;
                         bool candidate_requires_unsupported_element_lowering = false;
                         std::vector<std::vector<int>> ranks;
@@ -1628,8 +1796,7 @@ namespace intermediate {
                             const TypeSyntax& target = candidate.parameters[index + first].type;
                             if (mutable_arguments) {
                                 const bool requires_mutable = requires_mutable_access(target);
-                                if (index >= mutable_arguments->size() ||
-                                    (*mutable_arguments)[index] != requires_mutable) {
+                                if (index >= mutable_arguments->size() || (*mutable_arguments)[index] != requires_mutable) {
                                     viable = false;
                                     break;
                                 }
@@ -1644,8 +1811,8 @@ namespace intermediate {
                                     continue;
                                 }
                             }
-                            auto argument_ranks = conversion_ranks(
-                                arguments[index], target, candidate_requires_unsupported_element_lowering);
+                            auto argument_ranks =
+                                conversion_ranks(arguments[index], target, candidate_requires_unsupported_element_lowering);
                             if (!argument_ranks) {
                                 viable = false;
                                 break;
@@ -1663,21 +1830,26 @@ namespace intermediate {
                     }
                     if (candidates.empty()) {
                         add_semantic_error(diagnostics, declaration.name_span,
-                            implicit_only
-                                ? "No implicit constructor accepts these copy-initialization arguments"
-                                : "No constructor accepts these initialization arguments");
+                                           implicit_only
+                                               ? "No implicit constructor accepts these copy-initialization arguments"
+                                               : "No constructor accepts these initialization arguments");
                         return;
                     }
-                    const auto better = [](const ConstructorCandidate& left,
-                                           const ConstructorCandidate& right) {
-                        if (left.ranks.size() != right.ranks.size()) return false;
+                    const auto better = [](const ConstructorCandidate& left, const ConstructorCandidate& right) {
+                        if (left.ranks.size() != right.ranks.size()) {
+                            return false;
+                        }
                         bool strictly_better = false;
                         for (usize index = 0; index < left.ranks.size(); ++index) {
-                            if (left.ranks[index].size() != right.ranks[index].size()) return false;
+                            if (left.ranks[index].size() != right.ranks[index].size()) {
+                                return false;
+                            }
                             for (usize element = 0; element < left.ranks[index].size(); ++element) {
-                                if (left.ranks[index][element] > right.ranks[index][element]) return false;
-                                strictly_better = strictly_better ||
-                                    left.ranks[index][element] < right.ranks[index][element];
+                                if (left.ranks[index][element] > right.ranks[index][element]) {
+                                    return false;
+                                }
+                                strictly_better =
+                                    strictly_better || left.ranks[index][element] < right.ranks[index][element];
                             }
                         }
                         return strictly_better;
@@ -1701,25 +1873,28 @@ namespace intermediate {
                     }
                     if (!selected_candidate) {
                         add_semantic_error(diagnostics, declaration.name_span,
-                            "Constructor overload resolution is ambiguous");
+                                           "Constructor overload resolution is ambiguous");
                         return;
                     }
                     if (selected_candidate->requires_unsupported_element_lowering) {
-                        add_semantic_error(diagnostics, declaration.name_span,
+                        add_semantic_error(
+                            diagnostics, declaration.name_span,
                             "initializer_list elements that require aggregate or class construction are not supported yet");
                         return;
                     }
                     const FunctionDecl* selected = selected_candidate->function;
                     const MemberAccess access = [&]() {
                         for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
-                            if (&ast.template get<FunctionDecl>(method.function) == selected) return method.access;
+                            if (&ast.template get<FunctionDecl>(method.function) == selected) {
+                                return method.access;
+                            }
                         }
                         return MemberAccess::none;
                     }();
                     if (access != MemberAccess::public_access &&
-                        (!function.owner_class || interner.find(*function.owner_class) != declaration.type.name)) {
+                        (!function.owner_class || *function.owner_class != declaration.type.symbol)) {
                         add_semantic_error(diagnostics, declaration.name_span,
-                            "The selected constructor is not accessible here");
+                                           "The selected constructor is not accessible here");
                     }
                     if (for_array_elements) {
                         declaration.selected_array_element_constructor = selected->link_name(interner);
@@ -1727,50 +1902,55 @@ namespace intermediate {
                         declaration.selected_constructor = selected->link_name(interner);
                     }
                 };
-                auto select_array_element_constructor = [&](VariableDecl& declaration,
-                                                            const TypeSyntax& element_type,
-                                                            std::vector<Expr::ID> arguments,
-                                                            bool implicit_only) {
+                auto select_array_element_constructor = [&](VariableDecl& declaration, const TypeSyntax& element_type,
+                                                            std::vector<Expr::ID> arguments, bool implicit_only) {
                     VariableDecl element = VariableDecl();
                     element.type = element_type;
                     element.type.array_extents.clear();
                     element.name_span = declaration.name_span;
                     std::vector<bool> mutable_arguments(arguments.size(), false);
                     select_constructor(element, arguments, implicit_only, true, &mutable_arguments);
-                    if (!element.selected_array_element_constructor) return;
+                    if (!element.selected_array_element_constructor) {
+                        return;
+                    }
 
-                    const auto class_entry = classes.find(element.type.name);
-                    if (class_entry == classes.end()) return;
+                    const auto class_entry = classes.find(element.type.symbol);
+                    if (class_entry == classes.end()) {
+                        return;
+                    }
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                        if (candidate.link_name(interner) != *element.selected_array_element_constructor) continue;
+                        if (candidate.link_name(interner) != *element.selected_array_element_constructor) {
+                            continue;
+                        }
                         const usize first = candidate.has_object_parameter ? 1 : 0;
                         for (usize index = 0; index < arguments.size(); ++index) {
                             const auto source_type = expression_type(arguments[index]);
-                            if (source_type && source_type->pointer_depth == 0 &&
-                                classes.contains(source_type->name)) {
-                                add_semantic_error(diagnostics, declaration.name_span,
+                            if (source_type && source_type->pointer_depth == 0 && classes.contains(source_type->symbol)) {
+                                add_semantic_error(
+                                    diagnostics, declaration.name_span,
                                     "Class-valued constructor arguments for class array elements are not supported yet");
                                 return;
                             }
                         }
                         declaration.array_element_initialization_plan.push_back(
-                            ArrayElementInitializationPlan{
-                                *element.selected_array_element_constructor,
-                                std::move(arguments), std::move(mutable_arguments)});
+                            ArrayElementInitializationPlan{*element.selected_array_element_constructor, std::move(arguments),
+                                                           std::move(mutable_arguments)});
                         return;
                     }
                 };
                 auto select_default_array_element_constructor = [&](VariableDecl& declaration) {
                     declaration.selected_array_element_constructor.reset();
                     if (declaration.initializer || declaration.has_direct_initializer ||
-                        declaration.type.pointer_depth != 0 || declaration.type.is_slice ||
-                        declaration.type.array_extents.empty()) return;
+                        declaration.type.pointer_depth != 0 || declaration.type.qualifiers.is_slice() ||
+                        declaration.type.array_extents.empty()) {
+                        return;
+                    }
 
                     TypeSyntax element_type = declaration.type;
                     element_type.array_extents.clear();
-                    if (element_type.pointer_depth == 0 && !element_type.is_slice &&
-                        classes.contains(element_type.name)) {
+                    if (element_type.pointer_depth == 0 && !element_type.qualifiers.is_slice() &&
+                        classes.contains(element_type.symbol)) {
                         select_constructor(declaration, {}, false, true);
                     }
                 };
@@ -1782,52 +1962,46 @@ namespace intermediate {
                             const auto source_type = expression_type(element);
                             if (!source_type || !implicitly_convertible(*source_type, target_type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Initializer element does not match " + describe_type(target_type));
+                                                   "Initializer element does not match " + describe_type(target_type));
                             }
                             return;
                         }
                         bool compatible = false;
                         if (ast.template is<BooleanExpr>(element)) {
-                            if (target_type.name == "bool" && target_type.pointer_depth == 0) {
+                            if (target_type.builtin == BuiltinType::bool_type && target_type.pointer_depth == 0) {
                                 compatible = true;
-                            } else if (const auto integer_type = core::find_integer_type(target_type.name)) {
+                            } else if (const auto integer_type = core::find_integer_type(target_type.builtin)) {
                                 const bool value = ast.template get<BooleanExpr>(element).value;
-                                compatible = target_type.pointer_depth == 0 &&
-                                    integer_type->can_represent(value ? 1 : 0);
+                                compatible = target_type.pointer_depth == 0 && integer_type->can_represent(value ? 1 : 0);
                             }
                         } else if (const auto value = evaluate_integer_constant(ast, element)) {
                             if (target_type.pointer_depth == 0) {
-                                const auto integer_type = core::find_integer_type(target_type.name);
+                                const auto integer_type = core::find_integer_type(target_type.builtin);
                                 if (!integer_type) {
                                     add_semantic_error(diagnostics, declaration.name_span,
-                                        "Initializer element does not match " + describe_type(target_type));
+                                                       "Initializer element does not match " + describe_type(target_type));
                                     return;
                                 }
                                 if (integer_type->is_signed) {
                                     const unsigned width = integer_type->bit_width;
-                                    const i64 maximum = width >= 64
-                                        ? std::numeric_limits<i64>::max()
-                                        : (static_cast<i64>(1) << (width - 1)) - 1;
-                                    const i64 minimum = width >= 64
-                                        ? std::numeric_limits<i64>::min()
-                                        : -maximum - 1;
+                                    const i64 maximum = width >= 64 ? std::numeric_limits<i64>::max()
+                                                                    : (static_cast<i64>(1) << (width - 1)) - 1;
+                                    const i64 minimum = width >= 64 ? std::numeric_limits<i64>::min() : -maximum - 1;
                                     compatible = *value >= minimum && *value <= maximum;
                                 } else {
-                                    compatible = *value >= 0 &&
-                                        integer_type->can_represent(static_cast<u64>(*value));
+                                    compatible = *value >= 0 && integer_type->can_represent(static_cast<u64>(*value));
                                 }
                             }
                         } else if (ast.template is<NameExpr>(element)) {
                             const std::string source_name(interner.find(ast.template get<NameExpr>(element).name));
                             const auto source = locals.find(source_name);
-                            compatible = source != locals.end() &&
-                                implicitly_convertible(source->second, target_type);
+                            compatible = source != locals.end() && implicitly_convertible(source->second, target_type);
                         } else if (const auto source = expression_type(element)) {
                             compatible = implicitly_convertible(*source, target_type);
                         }
                         if (!compatible) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "Initializer element does not match " + describe_type(target_type));
+                                               "Initializer element does not match " + describe_type(target_type));
                         }
                     };
                     validate_list = [&](const TypeSyntax& target_type, Expr::ID initializer_id) {
@@ -1839,7 +2013,7 @@ namespace intermediate {
                         if (!target_type.array_extents.empty()) {
                             if (initializer.elements.size() > target_type.array_extents.front()) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Too many elements in fixed-array initializer");
+                                                   "Too many elements in fixed-array initializer");
                                 return;
                             }
                             TypeSyntax element_type = target_type;
@@ -1853,27 +2027,28 @@ namespace intermediate {
                             }
                             return;
                         }
-                        if (classes.contains(target_type.name) && target_type.pointer_depth == 0) {
+                        if (classes.contains(target_type.symbol) && target_type.pointer_depth == 0) {
                             select_constructor(declaration, initializer.elements, true);
                             return;
                         }
-                        if (initializer.elements.empty()) return;
+                        if (initializer.elements.empty()) {
+                            return;
+                        }
                         if (initializer.elements.size() != 1) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "A scalar initializer list accepts at most one element");
+                                               "A scalar initializer list accepts at most one element");
                             return;
                         }
                         validate_value(target_type, initializer.elements.front());
                     };
 
-                    if (declaration.type.pointer_depth == 0 &&
-                        !declaration.type.array_extents.empty() &&
-                        classes.contains(declaration.type.name)) {
+                    if (declaration.type.pointer_depth == 0 && !declaration.type.array_extents.empty() &&
+                        classes.contains(declaration.type.symbol)) {
                         usize element_count = 1;
                         for (const usize extent : declaration.type.array_extents) {
                             if (extent > std::numeric_limits<usize>::max() / element_count) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Class-array element count exceeds the implementation limit");
+                                                   "Class-array element count exceeds the implementation limit");
                                 return;
                             }
                             element_count *= extent;
@@ -1881,7 +2056,7 @@ namespace intermediate {
                         declaration.array_element_initialization_plan.clear();
                         if (element_count > declaration.array_element_initialization_plan.max_size()) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "Class-array element count exceeds the implementation limit");
+                                               "Class-array element count exceeds the implementation limit");
                             return;
                         }
                         declaration.array_element_initialization_plan.reserve(element_count);
@@ -1893,7 +2068,7 @@ namespace intermediate {
                                 if (initializer) {
                                     if (!ast.template is<InitializerListExpr>(*initializer)) {
                                         add_semantic_error(diagnostics, declaration.name_span,
-                                            "A nested array element requires a braced initializer");
+                                                           "A nested array element requires a braced initializer");
                                         return;
                                     }
                                     list = &ast.template get<InitializerListExpr>(*initializer);
@@ -1901,7 +2076,7 @@ namespace intermediate {
                                 const usize extent = array_type.array_extents.front();
                                 if (list && list->elements.size() > extent) {
                                     add_semantic_error(diagnostics, declaration.name_span,
-                                        "Too many elements in fixed-array initializer");
+                                                       "Too many elements in fixed-array initializer");
                                     return;
                                 }
                                 TypeSyntax element_type = array_type;
@@ -1923,8 +2098,7 @@ namespace intermediate {
                                 } else {
                                     arguments.push_back(*initializer);
                                 }
-                                select_array_element_constructor(
-                                    declaration, array_type, std::move(arguments), true);
+                                select_array_element_constructor(declaration, array_type, std::move(arguments), true);
                             } else {
                                 select_array_element_constructor(declaration, array_type, {}, false);
                             }
@@ -1934,7 +2108,7 @@ namespace intermediate {
                         if (declaration.array_element_initialization_plan.size() != element_count &&
                             diagnostics.errors.size() == errors_before_planning) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "Class-array initialization did not produce a complete element plan");
+                                               "Class-array initialization did not produce a complete element plan");
                         }
                         return;
                     }
@@ -1942,21 +2116,24 @@ namespace intermediate {
                     validate_list(declaration.type, *declaration.initializer);
                 };
                 auto validate_direct_initializer = [&](VariableDecl& declaration) {
-                    if (!declaration.has_direct_initializer) return;
-                    const bool class_object = declaration.type.pointer_depth == 0 &&
-                        classes.contains(declaration.type.name);
-                    if (declaration.direct_arguments.empty()) {
-                        if (class_object) select_constructor(declaration, declaration.direct_arguments, false);
+                    if (!declaration.has_direct_initializer) {
                         return;
                     }
-                    if (declaration.direct_arguments.size() > 1 ||
-                        !declaration.type.array_extents.empty()) {
+                    const bool class_object =
+                        declaration.type.pointer_depth == 0 && classes.contains(declaration.type.symbol);
+                    if (declaration.direct_arguments.empty()) {
+                        if (class_object) {
+                            select_constructor(declaration, declaration.direct_arguments, false);
+                        }
+                        return;
+                    }
+                    if (declaration.direct_arguments.size() > 1 || !declaration.type.array_extents.empty()) {
                         if (class_object && declaration.type.array_extents.empty()) {
                             select_constructor(declaration, declaration.direct_arguments, false);
                             return;
                         }
                         add_semantic_error(diagnostics, declaration.name_span,
-                            "Parenthesized initialization currently supports one scalar argument");
+                                           "Parenthesized initialization currently supports one scalar argument");
                         return;
                     }
                     if (class_object) {
@@ -1967,75 +2144,85 @@ namespace intermediate {
                     const Expr::ID argument = declaration.direct_arguments.front();
                     bool compatible = false;
                     if (ast.template is<IntegerExpr>(argument)) {
-                        const auto integer_type = core::find_integer_type(declaration.type.name);
+                        const auto integer_type = core::find_integer_type(declaration.type.builtin);
                         compatible = declaration.type.pointer_depth == 0 && integer_type &&
-                            integer_type->can_represent(ast.template get<IntegerExpr>(argument).value);
+                                     integer_type->can_represent(ast.template get<IntegerExpr>(argument).value);
                     } else if (ast.template is<BooleanExpr>(argument)) {
-                        compatible = implicitly_convertible(TypeSyntax("bool"), declaration.type);
+                        compatible = implicitly_convertible(TypeSyntax(BuiltinType::bool_type), declaration.type);
                     } else if (ast.template is<StringExpr>(argument)) {
-                        compatible = declaration.type.name == "char" && declaration.type.pointer_depth == 1;
+                        compatible =
+                            declaration.type.builtin == BuiltinType::char_type && declaration.type.pointer_depth == 1;
                     } else {
                         const auto source_type = expression_type(argument);
                         compatible = source_type && implicitly_convertible(*source_type, declaration.type);
                     }
                     if (!compatible) {
                         add_semantic_error(diagnostics, declaration.name_span,
-                            "Direct initializer does not match " + describe_type(declaration.type));
+                                           "Direct initializer does not match " + describe_type(declaration.type));
                     }
                 };
                 auto validate_implicit_class_conversion = [&](VariableDecl& declaration) {
-                    if (!declaration.initializer ||
-                        ast.template is<InitializerListExpr>(*declaration.initializer) ||
-                        declaration.type.pointer_depth != 0 ||
-                        !classes.contains(declaration.type.name)) return false;
+                    if (!declaration.initializer || ast.template is<InitializerListExpr>(*declaration.initializer) ||
+                        declaration.type.pointer_depth != 0 || !classes.contains(declaration.type.symbol)) {
+                        return false;
+                    }
                     const Expr::ID source_expression = *declaration.initializer;
                     const auto source_type = expression_type(source_expression);
                     if (!declaration.type.array_extents.empty()) {
                         if (source_type && same_type(*source_type, declaration.type)) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "Copy initialization of class arrays is unsupported until class copy semantics are specified");
+                                               "Copy initialization of class arrays is unsupported until class copy "
+                                               "semantics are specified");
                             return true;
                         }
                         return false;
                     }
-                    if (source_type && same_type(*source_type, declaration.type)) return false;
+                    if (source_type && same_type(*source_type, declaration.type)) {
+                        return false;
+                    }
                     select_constructor(declaration, std::vector<Expr::ID>{source_expression}, true);
                     return true;
                 };
                 auto validate_constructor_initializers = [&]() {
-                    if (!function.is_constructor || !function.owner_class) return;
-                    const std::string class_name(interner.find(*function.owner_class));
-                    const auto class_entry = classes.find(class_name);
-                    if (class_entry == classes.end()) return;
+                    if (!function.is_constructor || !function.owner_class) {
+                        return;
+                    }
+                    const auto class_entry = classes.find(*function.owner_class);
+                    if (class_entry == classes.end()) {
+                        return;
+                    }
                     const ClassDecl& declaration = *class_entry->second;
                     function.member_initialization_plan.clear();
 
                     for (const DataMemberDecl& member : declaration.data_members) {
-                        if (member.is_static) continue;
+                        if (member.is_static) {
+                            continue;
+                        }
 
                         const std::string member_name(interner.find(member.name));
-                        const auto initializer = std::find_if(function.member_initializers.begin(),
-                            function.member_initializers.end(), [&](const MemberInitializer& candidate) {
-                                return interner.find(candidate.member) == member_name;
-                            });
+                        const auto initializer =
+                            std::find_if(function.member_initializers.begin(), function.member_initializers.end(),
+                                         [&](const MemberInitializer& candidate) {
+                                             return interner.find(candidate.member) == member_name;
+                                         });
                         MemberInitializationPlan plan;
                         plan.member = member.name;
                         TypeSyntax element_type = member.type;
                         element_type.array_extents.clear();
-                        const bool class_element = element_type.pointer_depth == 0 &&
-                            classes.contains(element_type.name);
+                        const bool class_element = element_type.pointer_depth == 0 && classes.contains(element_type.symbol);
 
                         if (initializer != function.member_initializers.end()) {
                             plan.value = initializer->value;
                             if (!member.type.array_extents.empty()) {
                                 add_semantic_error(diagnostics, initializer->span,
-                                    "Array member initializers are not supported yet");
+                                                   "Array member initializers are not supported yet");
                                 function.member_initialization_plan.push_back(std::move(plan));
                                 continue;
                             }
                             if (class_element) {
                                 if (!ast.template is<CallExpr>(initializer->value)) {
-                                    add_semantic_error(diagnostics, initializer->span,
+                                    add_semantic_error(
+                                        diagnostics, initializer->span,
                                         "A class-valued member initializer must directly call its constructor");
                                     function.member_initialization_plan.push_back(std::move(plan));
                                     continue;
@@ -2043,7 +2230,7 @@ namespace intermediate {
                                 const CallExpr& construction = ast.template get<CallExpr>(initializer->value);
                                 if (interner.find(construction.callee) != element_type.name) {
                                     add_semantic_error(diagnostics, initializer->span,
-                                        "Member construction must name the declared member type");
+                                                       "Member construction must name the declared member type");
                                     function.member_initialization_plan.push_back(std::move(plan));
                                     continue;
                                 }
@@ -2062,59 +2249,60 @@ namespace intermediate {
 
                             bool compatible = false;
                             if (ast.template is<IntegerExpr>(initializer->value)) {
-                                const auto integer_type = core::find_integer_type(member.type.name);
-                                compatible = member.type.pointer_depth == 0 && integer_type &&
-                                    integer_type->can_represent(
-                                        ast.template get<IntegerExpr>(initializer->value).value);
+                                const auto integer_type = core::find_integer_type(member.type.builtin);
+                                compatible =
+                                    member.type.pointer_depth == 0 && integer_type &&
+                                    integer_type->can_represent(ast.template get<IntegerExpr>(initializer->value).value);
                             } else if (ast.template is<StringExpr>(initializer->value)) {
-                                compatible = member.type.pointer_depth == 1 &&
-                                    (member.type.name == "char" || member.type.name == "void");
+                                compatible =
+                                    member.type.pointer_depth == 1 && (member.type.builtin == BuiltinType::char_type ||
+                                                                       member.type.builtin == BuiltinType::void_type);
                             } else if (const auto source_type = expression_type(initializer->value)) {
                                 compatible = implicitly_convertible(*source_type, member.type);
                             } else if (ast.template is<BooleanExpr>(initializer->value)) {
-                                TypeSyntax source_type("bool");
+                                TypeSyntax source_type(BuiltinType::bool_type);
                                 compatible = implicitly_convertible(source_type, member.type);
                             }
                             if (!compatible) {
                                 add_semantic_error(diagnostics, initializer->span,
-                                    "Constructor initializer does not match member type " +
-                                    describe_type(member.type));
+                                                   "Constructor initializer does not match member type " +
+                                                       describe_type(member.type));
                             }
                             function.member_initialization_plan.push_back(std::move(plan));
                             continue;
                         }
 
                         if (class_element) {
-                            const auto member_class = classes.find(element_type.name);
+                            const auto member_class = classes.find(element_type.symbol);
                             if (member_class != classes.end()) {
                                 const FunctionDecl* selected_constructor = nullptr;
                                 const MemberFunctionDecl* selected_method = nullptr;
                                 bool ambiguous = false;
-                                for (const MemberFunctionDecl& candidate_method :
-                                     member_class->second->member_functions) {
+                                for (const MemberFunctionDecl& candidate_method : member_class->second->member_functions) {
                                     const FunctionDecl& candidate =
                                         ast.template get<FunctionDecl>(candidate_method.function);
-                                    if (!candidate.is_constructor || candidate.parameters.size() != 1) continue;
+                                    if (!candidate.is_constructor || candidate.parameters.size() != 1) {
+                                        continue;
+                                    }
                                     if (!selected_constructor) {
                                         selected_constructor = &candidate;
                                         selected_method = &candidate_method;
-                                    } else if (candidate.link_name(interner) !=
-                                               selected_constructor->link_name(interner)) {
+                                    } else if (candidate.link_name(interner) != selected_constructor->link_name(interner)) {
                                         ambiguous = true;
                                     }
                                 }
 
                                 if (!selected_constructor || ambiguous) {
                                     add_semantic_error(diagnostics, member.span,
-                                        !selected_constructor
-                                            ? "Class-valued member has no default constructor"
-                                            : "Class-valued member has ambiguous default construction");
+                                                       !selected_constructor
+                                                           ? "Class-valued member has no default constructor"
+                                                           : "Class-valued member has ambiguous default construction");
                                 } else {
                                     plan.selected_constructor = selected_constructor->link_name(interner);
                                     if (selected_method->access != MemberAccess::public_access &&
-                                        class_name != element_type.name) {
+                                        function.owner_class != element_type.symbol) {
                                         add_semantic_error(diagnostics, member.span,
-                                            "The selected member default constructor is not accessible here");
+                                                           "The selected member default constructor is not accessible here");
                                     }
                                 }
                             }
@@ -2126,10 +2314,14 @@ namespace intermediate {
                 validate_constructor_initializers();
                 std::function<bool(Expr::ID)> always_returns;
                 always_returns = [&](Expr::ID statement_id) {
-                    if (ast.template is<ReturnStmt>(statement_id)) return true;
+                    if (ast.template is<ReturnStmt>(statement_id)) {
+                        return true;
+                    }
                     if (ast.template is<BlockStmt>(statement_id)) {
                         for (const Expr::ID nested : ast.template get<BlockStmt>(statement_id).statements) {
-                            if (always_returns(nested)) return true;
+                            if (always_returns(nested)) {
+                                return true;
+                            }
                         }
                         return false;
                     }
@@ -2143,8 +2335,9 @@ namespace intermediate {
                         bool has_default = false;
                         for (const SwitchStmt::Clause& clause : switch_statement.clauses) {
                             has_default = has_default || !clause.value.has_value();
-                            if (clause.statements.empty() ||
-                                !ast.template is<ReturnStmt>(clause.statements.back())) return false;
+                            if (clause.statements.empty() || !ast.template is<ReturnStmt>(clause.statements.back())) {
+                                return false;
+                            }
                         }
                         return has_default;
                     }
@@ -2155,42 +2348,47 @@ namespace intermediate {
                 usize switch_depth = 0;
                 usize control_flow_depth = 0;
                 const auto is_class_array = [&](const TypeSyntax& type) {
-                    return type.pointer_depth == 0 && !type.array_extents.empty() &&
-                           classes.contains(type.name);
+                    return type.pointer_depth == 0 && !type.array_extents.empty() && classes.contains(type.symbol);
                 };
                 const auto analyze_array_return = [&](Expr::ID value) {
-                    if (!is_class_array(function.return_type)) return;
+                    if (!is_class_array(function.return_type)) {
+                        return;
+                    }
 
                     if (ast.template is<NameExpr>(value)) {
                         add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
-                            "Copy-returning class arrays are not supported yet; relocate the array with '$'");
+                                           "Copy-returning class arrays are not supported yet; relocate the array with '$'");
                         return;
                     }
-                    if (!ast.template is<UnaryExpr>(value)) return;
+                    if (!ast.template is<UnaryExpr>(value)) {
+                        return;
+                    }
 
                     const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
                     if (relocation.operation != frontend::Token::Kind::punc_dollar ||
-                        !ast.template is<NameExpr>(relocation.operand)) return;
+                        !ast.template is<NameExpr>(relocation.operand)) {
+                        return;
+                    }
 
                     const NameExpr& name_expression = ast.template get<NameExpr>(relocation.operand);
                     const std::string name(interner.find(name_expression.name));
                     const auto local = locals.find(name);
-                    if (local == locals.end() || local->second.pointer_depth != 0 ||
-                        local->second.array_extents.empty() || !same_type(local->second, function.return_type)) {
-                        add_semantic_error(diagnostics, name_expression.span,
+                    if (local == locals.end() || local->second.pointer_depth != 0 || local->second.array_extents.empty() ||
+                        !same_type(local->second, function.return_type)) {
+                        add_semantic_error(
+                            diagnostics, name_expression.span,
                             "Class-array relocation return requires a local array of the declared return type");
                         return;
                     }
                     if (abandoned_locals.contains(name) || relocated_locals.contains(name)) {
                         add_semantic_error(diagnostics, name_expression.span,
-                            "Cannot return an abandoned or relocated array");
+                                           "Cannot return an abandoned or relocated array");
                         return;
                     }
                 };
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<VariableDeclGroup>(statement_id)) {
-                        for (const Expr::ID declaration :
-                             ast.template get<VariableDeclGroup>(statement_id).declarations) {
+                        for (const Expr::ID declaration : ast.template get<VariableDeclGroup>(statement_id).declarations) {
                             analyze_nested(declaration);
                         }
                         return;
@@ -2200,8 +2398,7 @@ namespace intermediate {
                         bool terminated = false;
                         for (const Expr::ID nested : ast.template get<BlockStmt>(statement_id).statements) {
                             if (terminated) {
-                                add_semantic_error(diagnostics, function.name_span,
-                                                   "A statement cannot follow return");
+                                add_semantic_error(diagnostics, function.name_span, "A statement cannot follow return");
                                 break;
                             }
                             analyze_nested(nested);
@@ -2213,8 +2410,7 @@ namespace intermediate {
                             }
                         }
                         locals = saved_locals;
-                        for (auto iterator = abandoned_array_states.begin();
-                             iterator != abandoned_array_states.end();) {
+                        for (auto iterator = abandoned_array_states.begin(); iterator != abandoned_array_states.end();) {
                             if (!locals.contains(iterator->first)) {
                                 abandoned_locals.erase(iterator->first);
                                 iterator = abandoned_array_states.erase(iterator);
@@ -2223,50 +2419,69 @@ namespace intermediate {
                             }
                         }
                         for (auto iterator = abandoned_locals.begin(); iterator != abandoned_locals.end();) {
-                            if (!locals.contains(*iterator)) iterator = abandoned_locals.erase(iterator);
-                            else ++iterator;
+                            if (!locals.contains(*iterator)) {
+                                iterator = abandoned_locals.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
                         for (auto iterator = relocatable_locals.begin(); iterator != relocatable_locals.end();) {
-                            if (!locals.contains(*iterator)) iterator = relocatable_locals.erase(iterator);
-                            else ++iterator;
+                            if (!locals.contains(*iterator)) {
+                                iterator = relocatable_locals.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
                         for (auto iterator = relocated_locals.begin(); iterator != relocated_locals.end();) {
-                            if (!locals.contains(*iterator)) iterator = relocated_locals.erase(iterator);
-                            else ++iterator;
+                            if (!locals.contains(*iterator)) {
+                                iterator = relocated_locals.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
-                        for (auto iterator = diagnosed_relocated_uses.begin();
-                             iterator != diagnosed_relocated_uses.end();) {
-                            if (!locals.contains(*iterator)) iterator = diagnosed_relocated_uses.erase(iterator);
-                            else ++iterator;
+                        for (auto iterator = diagnosed_relocated_uses.begin(); iterator != diagnosed_relocated_uses.end();) {
+                            if (!locals.contains(*iterator)) {
+                                iterator = diagnosed_relocated_uses.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
-                        for (auto iterator = element_pointer_origins.begin();
-                             iterator != element_pointer_origins.end();) {
-                            if (!locals.contains(iterator->first) ||
-                                !locals.contains(iterator->second.array_name)) {
+                        for (auto iterator = element_pointer_origins.begin(); iterator != element_pointer_origins.end();) {
+                            if (!locals.contains(iterator->first) || !locals.contains(iterator->second.array_name)) {
                                 iterator = element_pointer_origins.erase(iterator);
                             } else {
                                 ++iterator;
                             }
                         }
-                        for (auto iterator = escaped_array_names.begin();
-                             iterator != escaped_array_names.end();) {
-                            if (!locals.contains(*iterator)) iterator = escaped_array_names.erase(iterator);
-                            else ++iterator;
+                        for (auto iterator = escaped_array_names.begin(); iterator != escaped_array_names.end();) {
+                            if (!locals.contains(*iterator)) {
+                                iterator = escaped_array_names.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
                         for (auto iterator = diagnosed_unmanaged_arrays.begin();
                              iterator != diagnosed_unmanaged_arrays.end();) {
-                            if (!locals.contains(*iterator)) iterator = diagnosed_unmanaged_arrays.erase(iterator);
-                            else ++iterator;
+                            if (!locals.contains(*iterator)) {
+                                iterator = diagnosed_unmanaged_arrays.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
-                        for (auto iterator = diagnosed_abandoned_uses.begin();
-                             iterator != diagnosed_abandoned_uses.end();) {
-                            if (!locals.contains(*iterator)) iterator = diagnosed_abandoned_uses.erase(iterator);
-                            else ++iterator;
+                        for (auto iterator = diagnosed_abandoned_uses.begin(); iterator != diagnosed_abandoned_uses.end();) {
+                            if (!locals.contains(*iterator)) {
+                                iterator = diagnosed_abandoned_uses.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
                         for (auto iterator = diagnosed_element_pointer_escapes.begin();
                              iterator != diagnosed_element_pointer_escapes.end();) {
-                            if (!locals.contains(*iterator)) iterator = diagnosed_element_pointer_escapes.erase(iterator);
-                            else ++iterator;
+                            if (!locals.contains(*iterator)) {
+                                iterator = diagnosed_element_pointer_escapes.erase(iterator);
+                            } else {
+                                ++iterator;
+                            }
                         }
                         return;
                     }
@@ -2321,7 +2536,9 @@ namespace intermediate {
                         const ForStmt& loop = ast.template get<ForStmt>(statement_id);
                         const auto saved_locals = locals;
                         ++control_flow_depth;
-                        if (loop.initializer) analyze_nested(*loop.initializer);
+                        if (loop.initializer) {
+                            analyze_nested(*loop.initializer);
+                        }
                         if (loop.condition && !is_boolean_condition(*loop.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A for condition must be implicitly convertible to bool");
@@ -2329,7 +2546,9 @@ namespace intermediate {
                         ++loop_depth;
                         analyze_nested(loop.body);
                         --loop_depth;
-                        if (loop.iteration) analyze_nested(*loop.iteration);
+                        if (loop.iteration) {
+                            analyze_nested(*loop.iteration);
+                        }
                         --control_flow_depth;
                         locals = saved_locals;
                         return;
@@ -2339,8 +2558,8 @@ namespace intermediate {
                         if ((jump.is_continue && loop_depth == 0) ||
                             (!jump.is_continue && loop_depth == 0 && switch_depth == 0)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                jump.is_continue ? "continue is only valid inside a loop" :
-                                                   "break is only valid inside a loop or switch");
+                                               jump.is_continue ? "continue is only valid inside a loop"
+                                                                : "break is only valid inside a loop or switch");
                         }
                         return;
                     }
@@ -2348,8 +2567,8 @@ namespace intermediate {
                         const SwitchStmt& selection = ast.template get<SwitchStmt>(statement_id);
                         const auto condition_type = expression_type(selection.condition);
                         if (!ast.template is<IntegerExpr>(selection.condition) &&
-                            (!condition_type || (condition_type->name != "bool" &&
-                             !core::find_integer_type(condition_type->name)))) {
+                            (!condition_type || (condition_type->builtin != BuiltinType::bool_type &&
+                                                 !core::find_integer_type(condition_type->builtin)))) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A switch condition must have an integer or enumeration type");
                         }
@@ -2367,18 +2586,21 @@ namespace intermediate {
                                 has_default = true;
                             } else {
                                 const auto value = evaluate_integer_constant(ast, *clause.value);
-                                const auto converted = value && condition_type
-                                    ? convert_case_constant(*value, *condition_type)
-                                    : (value ? std::optional<u64>(static_cast<u64>(*value)) : std::nullopt);
+                                const auto converted =
+                                    value && condition_type
+                                        ? convert_case_constant(*value, *condition_type)
+                                        : (value ? std::optional<u64>(static_cast<u64>(*value)) : std::nullopt);
                                 if (!converted) {
                                     add_semantic_error(diagnostics, function.name_span,
-                                        "A case label must be an integer constant expression representable in the switch type");
+                                                       "A case label must be an integer constant expression representable "
+                                                       "in the switch type");
                                 } else if (!case_values.insert(*converted).second) {
-                                    add_semantic_error(diagnostics, function.name_span,
-                                                       "Duplicate case value in switch");
+                                    add_semantic_error(diagnostics, function.name_span, "Duplicate case value in switch");
                                 }
                             }
-                            for (const Expr::ID nested : clause.statements) analyze_nested(nested);
+                            for (const Expr::ID nested : clause.statements) {
+                                analyze_nested(nested);
+                            }
                         }
                         --switch_depth;
                         --control_flow_depth;
@@ -2388,13 +2610,17 @@ namespace intermediate {
                     if (ast.template is<DiscardStmt>(statement_id)) {
                         DiscardStmt& discard = ast.template get<DiscardStmt>(statement_id);
                         const Expr::ID value = discard.value;
-                        if (ast.template is<UnaryExpr>(value) &&
-                            ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar) {
+                        const bool is_relocation =
+                            ast.template is<UnaryExpr>(value) &&
+                            ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar;
+                        if (!is_relocation) {
+                            expression_type(value);
+                        }
+                        if (is_relocation) {
                             const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
                             Expr::ID base = relocation.operand;
                             while (ast.template is<UnaryExpr>(base) &&
-                                   ast.template get<UnaryExpr>(base).operation ==
-                                       frontend::Token::Kind::punc_dollar) {
+                                   ast.template get<UnaryExpr>(base).operation == frontend::Token::Kind::punc_dollar) {
                                 base = ast.template get<UnaryExpr>(base).operand;
                             }
                             if (ast.template is<NameExpr>(base)) {
@@ -2403,58 +2629,62 @@ namespace intermediate {
                                 const auto local = locals.find(name);
                                 if (control_flow_depth != 0) {
                                     add_semantic_error(diagnostics, name_expression.span,
-                                        "Relocation of a local object inside conditional or repeated control flow is not supported yet");
+                                                       "Relocation of a local object inside conditional or repeated control "
+                                                       "flow is not supported yet");
                                     return;
                                 }
                                 if (local == locals.end() || !relocatable_locals.contains(name) ||
                                     local->second.pointer_depth != 0 || !local->second.array_extents.empty() ||
-                                    !classes.contains(local->second.name)) {
+                                    !classes.contains(local->second.symbol)) {
                                     add_semantic_error(diagnostics, name_expression.span,
-                                        "Discard relocation requires a live local class object");
+                                                       "Discard relocation requires a live local class object");
                                     return;
                                 }
                                 if (abandoned_locals.contains(name) || relocated_locals.contains(name)) {
                                     add_semantic_error(diagnostics, name_expression.span,
-                                        "Object '" + name + "' no longer has live cleanup responsibility");
+                                                       "Object '" + name + "' no longer has live cleanup responsibility");
                                     return;
                                 }
                                 relocated_locals.insert(name);
                                 discard.relocated_local = base;
                                 return;
                             }
-                            const bool is_pointer_dereference = ast.template is<UnaryExpr>(relocation.operand) &&
+                            const bool is_pointer_dereference =
+                                ast.template is<UnaryExpr>(relocation.operand) &&
                                 ast.template get<UnaryExpr>(relocation.operand).operation ==
                                     frontend::Token::Kind::punc_star &&
-                                ast.template is<NameExpr>(
-                                    ast.template get<UnaryExpr>(relocation.operand).operand);
+                                ast.template is<NameExpr>(ast.template get<UnaryExpr>(relocation.operand).operand);
                             if (!is_pointer_dereference) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "This compiler slice only supports discarding a relocated array element through a tracked pointer");
+                                                   "This compiler slice only supports discarding a relocated array element "
+                                                   "through a tracked pointer");
                                 return;
                             }
                             if (control_flow_depth != 0) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Element destruction through relocation inside conditional or repeated control flow is not supported yet");
+                                                   "Element destruction through relocation inside conditional or repeated "
+                                                   "control flow is not supported yet");
                                 return;
                             }
-                            const NameExpr& pointer_name = ast.template get<NameExpr>(
-                                ast.template get<UnaryExpr>(relocation.operand).operand);
+                            const NameExpr& pointer_name =
+                                ast.template get<NameExpr>(ast.template get<UnaryExpr>(relocation.operand).operand);
                             const std::string pointer(interner.find(pointer_name.name));
                             const auto origin = element_pointer_origins.find(pointer);
                             if (origin == element_pointer_origins.end()) {
                                 add_semantic_error(diagnostics, pointer_name.span,
-                                    "This pointer is not a tracked address of a class-array element");
+                                                   "This pointer is not a tracked address of a class-array element");
                                 return;
                             }
                             const auto array_state = abandoned_array_states.find(origin->second.array_name);
                             if (array_state == abandoned_array_states.end()) {
-                                add_semantic_error(diagnostics, pointer_name.span,
+                                add_semantic_error(
+                                    diagnostics, pointer_name.span,
                                     "The containing array must be abandoned before destroying one of its elements");
                                 return;
                             }
                             if (!array_state->second.destroyed_elements.insert(origin->second.index).second) {
                                 add_semantic_error(diagnostics, pointer_name.span,
-                                    "This array element has already been destroyed");
+                                                   "This array element has already been destroyed");
                                 return;
                             }
                         } else if (ast.template is<CallExpr>(value)) {
@@ -2462,7 +2692,7 @@ namespace intermediate {
                         } else if (ast.template is<OperatorCallExpr>(value)) {
                             if (!expression_type(value)) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "No unique operator overload matches this explicit call");
+                                                   "No unique operator overload matches this explicit call");
                             }
                         } else if (ast.template is<MemberCallExpr>(value)) {
                             expression_type(value);
@@ -2475,7 +2705,7 @@ namespace intermediate {
                             if (abandoned_locals.contains(name)) {
                                 if (diagnosed_abandoned_uses.insert(name).second) {
                                     add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
-                                        "Use of abandoned object '" + name + "'");
+                                                       "Use of abandoned object '" + name + "'");
                                 }
                             } else if (relocated_locals.contains(name)) {
                                 report_relocated_use(name, ast.template get<NameExpr>(value).span);
@@ -2489,42 +2719,42 @@ namespace intermediate {
                     if (ast.template is<AbandonStmt>(statement_id)) {
                         const AbandonStmt& abandon = ast.template get<AbandonStmt>(statement_id);
                         if (control_flow_depth != 0) {
-                            add_semantic_error(diagnostics, function.name_span,
+                            add_semantic_error(
+                                diagnostics, function.name_span,
                                 "Abandonment inside conditional or repeated control flow is not supported yet");
                             return;
                         }
                         if (!ast.template is<UnaryExpr>(abandon.value) ||
-                            ast.template get<UnaryExpr>(abandon.value).operation !=
-                                frontend::Token::Kind::punc_dollar ||
+                            ast.template get<UnaryExpr>(abandon.value).operation != frontend::Token::Kind::punc_dollar ||
                             !ast.template is<NameExpr>(ast.template get<UnaryExpr>(abandon.value).operand)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Abandonment currently requires '$' applied directly to a local object name");
+                                               "Abandonment currently requires '$' applied directly to a local object name");
                             return;
                         }
-                        const NameExpr& name_expression = ast.template get<NameExpr>(
-                            ast.template get<UnaryExpr>(abandon.value).operand);
+                        const NameExpr& name_expression =
+                            ast.template get<NameExpr>(ast.template get<UnaryExpr>(abandon.value).operand);
                         const std::string name(interner.find(name_expression.name));
                         const auto local = locals.find(name);
                         if (local == locals.end() || local->second.pointer_depth != 0) {
                             add_semantic_error(diagnostics, name_expression.span,
-                                "Abandonment requires a live local object, not a pointer");
+                                               "Abandonment requires a live local object, not a pointer");
                             return;
                         }
                         if (abandoned_locals.contains(name)) {
                             add_semantic_error(diagnostics, name_expression.span,
-                                "Object '" + name + "' has already been abandoned");
+                                               "Object '" + name + "' has already been abandoned");
                             return;
                         }
-                        const auto object_class = classes.find(local->second.name);
+                        const auto object_class = classes.find(local->second.symbol);
                         if (object_class != classes.end() && local->second.array_extents.empty()) {
                             const bool has_class_subobject = std::any_of(
-                                object_class->second->data_members.begin(),
-                                object_class->second->data_members.end(), [&](const DataMemberDecl& member) {
-                                    return member.type.pointer_depth == 0 &&
-                                           classes.contains(member.type.name);
+                                object_class->second->data_members.begin(), object_class->second->data_members.end(),
+                                [&](const DataMemberDecl& member) {
+                                    return member.type.pointer_depth == 0 && classes.contains(member.type.symbol);
                                 });
                             if (has_class_subobject) {
-                                add_semantic_error(diagnostics, name_expression.span,
+                                add_semantic_error(
+                                    diagnostics, name_expression.span,
                                     "Abandoning a class object with class-valued subobjects is not supported yet");
                                 return;
                             }
@@ -2532,16 +2762,16 @@ namespace intermediate {
                         if (!local->second.array_extents.empty() && object_class != classes.end()) {
                             if (local->second.array_extents.size() != 1) {
                                 add_semantic_error(diagnostics, name_expression.span,
-                                    "Abandoning class arrays currently requires one dimension");
+                                                   "Abandoning class arrays currently requires one dimension");
                                 return;
                             }
                             if (escaped_array_names.contains(name)) {
                                 add_semantic_error(diagnostics, name_expression.span,
-                                    "Cannot abandon an array whose element pointer has escaped tracking");
+                                                   "Cannot abandon an array whose element pointer has escaped tracking");
                                 return;
                             }
-                            abandoned_array_states.emplace(name, AbandonedArrayState{
-                                local->second.array_extents.front(), {}});
+                            abandoned_array_states.emplace(name,
+                                                           AbandonedArrayState{local->second.array_extents.front(), {}});
                         }
                         abandoned_locals.insert(name);
                         return;
@@ -2554,21 +2784,21 @@ namespace intermediate {
                         const std::string name(interner.find(declaration.name));
                         bool has_resolved_type = !declaration.is_inferred;
                         if (declaration.is_inferred && declaration.initializer) {
-                            const bool inferred_const = declaration.type.is_const;
+                            const bool inferred_const = declaration.type.qualifiers.object_is_const();
                             const Expr::ID initializer = *declaration.initializer;
                             if (ast.template is<IntegerExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A numeric literal cannot determine the type of an inferred variable");
+                                                   "A numeric literal cannot determine the type of an inferred variable");
                             } else if (ast.template is<StringExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A string literal cannot determine the type of an inferred variable");
+                                                   "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
                                 if (inferred_const) {
                                     if (declaration.type.pointer_depth > 0) {
-                                        declaration.type.is_binding_const = true;
+                                        declaration.type.binding_constness = BindingConstness::const_binding;
                                     } else {
-                                        declaration.type.is_const = true;
+                                        declaration.type.qualifiers.object_constness = ObjectConstness::const_object;
                                     }
                                 }
                                 has_resolved_type = true;
@@ -2578,10 +2808,11 @@ namespace intermediate {
                             }
                         }
                         if (locals.contains(name)) {
-                            add_semantic_error(diagnostics, declaration.name_span,
-                                               "Duplicate local variable: " + name);
+                            add_semantic_error(diagnostics, declaration.name_span, "Duplicate local variable: " + name);
                         }
-                        if (!has_resolved_type) return;
+                        if (!has_resolved_type) {
+                            return;
+                        }
                         if (!supported_type(declaration.type, false, classes)) {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
@@ -2589,7 +2820,7 @@ namespace intermediate {
                         validate_direct_initializer(declaration);
                         if (!declaration.initializer && !declaration.has_direct_initializer &&
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
-                            const auto class_entry = classes.find(declaration.type.name);
+                            const auto class_entry = classes.find(declaration.type.symbol);
                             if (class_entry != classes.end()) {
                                 select_constructor(declaration, {}, false);
                             }
@@ -2598,24 +2829,23 @@ namespace intermediate {
                         if (implicit_class_conversion) {
                             // Constructor selection validated this initializer.
                         } else if (declaration.initializer &&
-                            ast.template is<InitializerListExpr>(*declaration.initializer)) {
+                                   ast.template is<InitializerListExpr>(*declaration.initializer)) {
                             validate_array_initializer(declaration);
-                        } else if (declaration.initializer &&
-                                   ast.template is<IntegerExpr>(*declaration.initializer)) {
-                            const auto integer_type = core::find_integer_type(declaration.type.name);
+                        } else if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer)) {
+                            const auto integer_type = core::find_integer_type(declaration.type.builtin);
                             const u64 literal = ast.template get<IntegerExpr>(*declaration.initializer).value;
                             if (!integer_type || !integer_type->can_represent(literal)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<BooleanExpr>(*declaration.initializer)) {
-                            if (!implicitly_convertible(TypeSyntax("bool"), declaration.type)) {
+                        } else if (declaration.initializer && ast.template is<BooleanExpr>(*declaration.initializer)) {
+                            if (!implicitly_convertible(TypeSyntax(BuiltinType::bool_type), declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A boolean value cannot initialize " + describe_type(declaration.type));
+                                                   "A boolean value cannot initialize " + describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
-                                   declaration.type.name != "char" && declaration.type.pointer_depth != 1) {
+                                   declaration.type.builtin != BuiltinType::char_type &&
+                                   declaration.type.pointer_depth != 1) {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "A string literal requires a character pointer destination");
                         } else if (declaration.initializer && ast.template is<NameExpr>(*declaration.initializer)) {
@@ -2628,12 +2858,11 @@ namespace intermediate {
                             const auto source = locals.find(source_name);
                             if (abandoned_locals.contains(source_name)) {
                                 add_semantic_error(diagnostics, initializer.span,
-                                    "Use of abandoned object '" + source_name + "'");
+                                                   "Use of abandoned object '" + source_name + "'");
                             } else if (relocated_locals.contains(source_name)) {
                                 report_relocated_use(source_name, initializer.span);
                             } else if (source == locals.end()) {
-                                add_semantic_error(diagnostics, initializer.span,
-                                                   "Unknown local variable: " + source_name);
+                                add_semantic_error(diagnostics, initializer.span, "Unknown local variable: " + source_name);
                             } else if (!implicitly_convertible(source->second, declaration.type)) {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
@@ -2646,80 +2875,102 @@ namespace intermediate {
                                                    ast.template get<CallExpr>(*declaration.initializer).callee_span,
                                                    "Call result type does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<MemberCallExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<MemberCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if ((!source_type && !member_call_has_diagnostic(*declaration.initializer)) ||
                                 (source_type && !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Member call result does not match the variable type");
+                                                   "Member call result does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<OperatorCallExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<OperatorCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if ((!source_type && !operator_call_has_diagnostic(*declaration.initializer)) ||
                                 (source_type && !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Operator call result does not match the variable type");
+                                                   "Operator call result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<MemberExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
-                                add_semantic_error(diagnostics,
-                                    ast.template get<MemberExpr>(*declaration.initializer).span,
-                                    "Member type does not match the variable type or is inaccessible");
+                                add_semantic_error(diagnostics, ast.template get<MemberExpr>(*declaration.initializer).span,
+                                                   "Member type does not match the variable type or is inaccessible");
                             }
                         } else if (declaration.initializer && ast.template is<CastExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The cast result does not match the variable type");
+                                                   "The cast result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
-                            const bool is_trackable_pointer = is_trackable_array_element_pointer(
-                                *declaration.initializer, declaration.type);
-                            const auto source_type = is_trackable_pointer
-                                ? std::optional<TypeSyntax>() : expression_type(*declaration.initializer);
+                            const bool is_trackable_pointer =
+                                is_trackable_array_element_pointer(*declaration.initializer, declaration.type);
+                            const auto source_type = is_trackable_pointer ? std::optional<TypeSyntax>()
+                                                                          : expression_type(*declaration.initializer);
                             if (!is_trackable_pointer &&
                                 (!source_type || !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The unary expression does not match the variable type");
+                                                   "The unary expression does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The binary expression does not match the variable type");
+                                                   "The binary expression does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<ConditionalExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<ConditionalExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The conditional expression does not match the variable type");
+                                                   "The conditional expression does not match the variable type");
                             }
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
                         if (declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty() &&
-                            classes.contains(declaration.type.name)) {
+                            classes.contains(declaration.type.symbol)) {
                             relocatable_locals.insert(name);
                         }
                         register_array_element_pointer(declaration);
                         return;
                     }
-                    if (ast.template is<CallExpr>(statement_id)) {
-                        expression_type(statement_id);
-                        return;
+                    const auto require_discarded_result = [&](Expr::ID expression) {
+                        if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
+                            return;
+                        }
+                        const auto type = expression_type(expression);
+                        if ((type && !type->is_void()) || (!type && !ast.template is<CallExpr>(expression) &&
+                                                           !ast.template is<MemberCallExpr>(expression) &&
+                                                           !ast.template is<OperatorCallExpr>(expression))) {
+                            add_semantic_error(
+                                diagnostics, expression.span,
+                                "A statement expression must have type void; use 'discard' to consume its value");
+                        }
+                    };
+                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
+                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
+                        ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id) ||
+                        ast.template is<AssignmentExpr>(statement_id)) {
+                        require_discarded_result(statement_id);
                     }
-                    if (ast.template is<MemberCallExpr>(statement_id)) {
-                        expression_type(statement_id);
-                        return;
-                    }
-                    if (ast.template is<OperatorCallExpr>(statement_id)) {
-                        if (!expression_type(statement_id)) {
+                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
+                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
+                        ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
+                        if (ast.template is<OperatorCallExpr>(statement_id) &&
+                            !ast.template get<OperatorCallExpr>(statement_id).selected_link_name) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "No unique operator overload matches this explicit call");
+                                               "No unique operator overload matches this explicit call");
+                        }
+                        if (ast.template is<BinaryExpr>(statement_id)) {
+                            const auto type = expression_type(statement_id);
+                            if (!type) {
+                                const BinaryExpr& binary = ast.template get<BinaryExpr>(statement_id);
+                                const auto left = expression_type(binary.left);
+                                const auto right = expression_type(binary.right);
+                                if ((left && classes.contains(left->symbol)) || (right && classes.contains(right->symbol))) {
+                                    add_semantic_error(diagnostics, function.name_span,
+                                                       "No matching operator for this binary expression");
+                                }
+                            }
                         }
                         return;
                     }
@@ -2734,7 +2985,7 @@ namespace intermediate {
                             const std::string target_name(interner.find(target.name));
                             if (abandoned_locals.contains(target_name)) {
                                 add_semantic_error(diagnostics, target.span,
-                                    "Use of abandoned object '" + target_name + "'");
+                                                   "Use of abandoned object '" + target_name + "'");
                                 return;
                             }
                             if (relocated_locals.contains(target_name)) {
@@ -2747,21 +2998,23 @@ namespace intermediate {
                                 element_pointer_origins.erase(origin);
                             }
                             const auto found = locals.find(target_name);
-                            if (found != locals.end()) target_type = found->second;
+                            if (found != locals.end()) {
+                                target_type = found->second;
+                            }
                         } else {
                             target_type = expression_type(assignment.target);
                         }
                         if (!target_type) {
                             if (!is_relocated_member_designator(assignment.target)) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Unknown or inaccessible assignment target");
+                                                   "Unknown or inaccessible assignment target");
                             }
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
-                            !can_initialize_from(assignment.value, *target_type)) {
+                                   !can_initialize_from(assignment.value, *target_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Assignment value cannot be converted to " + describe_type(*target_type));
+                                               "Assignment value cannot be converted to " + describe_type(*target_type));
                         } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
                                    ((ast.template is<IntegerExpr>(assignment.value) &&
                                      !can_initialize_from(assignment.value, *target_type)) ||
@@ -2769,26 +3022,28 @@ namespace intermediate {
                                      (!expression_type(assignment.value) ||
                                       !same_type(*expression_type(assignment.value), *target_type))))) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Compound assignment requires an operand of the target type");
+                                               "Compound assignment requires an operand of the target type");
                         }
                         return;
                     }
                     if (ast.template is<ReturnStmt>(statement_id)) {
                         const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
                         require_live_abandoned_arrays_destroyed();
-                        if (statement.value) analyze_array_return(*statement.value);
+                        if (statement.value) {
+                            analyze_array_return(*statement.value);
+                        }
                         if (statement.value) {
                             if (const auto array_name = directly_addressed_array(*statement.value)) {
                                 escaped_array_names.insert(*array_name);
                             }
                         }
                         if (!statement.value) {
-                            if (function.return_type.name != "void") {
+                            if (function.return_type.builtin != BuiltinType::void_type) {
                                 add_semantic_error(diagnostics, function.name_span,
                                                    "A non-void function must return a value");
                             }
                         } else if (ast.template is<IntegerExpr>(*statement.value)) {
-                            const auto integer_type = core::find_integer_type(function.return_type.name);
+                            const auto integer_type = core::find_integer_type(function.return_type.builtin);
                             const u64 literal = ast.template get<IntegerExpr>(*statement.value).value;
                             if (!integer_type || !integer_type->can_represent(literal)) {
                                 add_semantic_error(diagnostics, function.name_span,
@@ -2807,14 +3062,15 @@ namespace intermediate {
                 bool saw_return = false;
                 for (const Expr::ID statement_id : function.body) {
                     if (saw_return) {
-                        add_semantic_error(diagnostics, function.name_span,
-                                           "A statement cannot follow return");
+                        add_semantic_error(diagnostics, function.name_span, "A statement cannot follow return");
                         break;
                     }
 
                     if (ast.template is<IfStmt>(statement_id)) {
                         analyze_nested(statement_id);
-                        if (always_returns(statement_id)) saw_return = true;
+                        if (always_returns(statement_id)) {
+                            saw_return = true;
+                        }
                         continue;
                     }
                     if (ast.template is<WhileStmt>(statement_id)) {
@@ -2826,13 +3082,14 @@ namespace intermediate {
                         ast.template is<JumpStmt>(statement_id) || ast.template is<DiscardStmt>(statement_id) ||
                         ast.template is<AbandonStmt>(statement_id)) {
                         analyze_nested(statement_id);
-                        if (always_returns(statement_id)) saw_return = true;
+                        if (always_returns(statement_id)) {
+                            saw_return = true;
+                        }
                         continue;
                     }
 
                     if (ast.template is<VariableDeclGroup>(statement_id)) {
-                        for (const Expr::ID declaration :
-                             ast.template get<VariableDeclGroup>(statement_id).declarations) {
+                        for (const Expr::ID declaration : ast.template get<VariableDeclGroup>(statement_id).declarations) {
                             analyze_nested(declaration);
                         }
                         continue;
@@ -2846,21 +3103,21 @@ namespace intermediate {
                         const std::string name(interner.find(declaration.name));
                         bool has_resolved_type = !declaration.is_inferred;
                         if (declaration.is_inferred && declaration.initializer) {
-                            const bool inferred_const = declaration.type.is_const;
+                            const bool inferred_const = declaration.type.qualifiers.object_is_const();
                             const Expr::ID initializer = *declaration.initializer;
                             if (ast.template is<IntegerExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A numeric literal cannot determine the type of an inferred variable");
+                                                   "A numeric literal cannot determine the type of an inferred variable");
                             } else if (ast.template is<StringExpr>(initializer)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A string literal cannot determine the type of an inferred variable");
+                                                   "A string literal cannot determine the type of an inferred variable");
                             } else if (const auto inferred_type = expression_type(initializer)) {
                                 declaration.type = *inferred_type;
                                 if (inferred_const) {
                                     if (declaration.type.pointer_depth > 0) {
-                                        declaration.type.is_binding_const = true;
+                                        declaration.type.binding_constness = BindingConstness::const_binding;
                                     } else {
-                                        declaration.type.is_const = true;
+                                        declaration.type.qualifiers.object_constness = ObjectConstness::const_object;
                                     }
                                 }
                                 has_resolved_type = true;
@@ -2870,10 +3127,11 @@ namespace intermediate {
                             }
                         }
                         if (locals.contains(name)) {
-                            add_semantic_error(diagnostics, declaration.name_span,
-                                               "Duplicate local variable: " + name);
+                            add_semantic_error(diagnostics, declaration.name_span, "Duplicate local variable: " + name);
                         }
-                        if (!has_resolved_type) continue;
+                        if (!has_resolved_type) {
+                            continue;
+                        }
                         if (!supported_type(declaration.type, false, classes)) {
                             add_semantic_error(diagnostics, declaration.name_span,
                                                "Unsupported local type: " + describe_type(declaration.type));
@@ -2881,7 +3139,7 @@ namespace intermediate {
                         validate_direct_initializer(declaration);
                         if (!declaration.initializer && !declaration.has_direct_initializer &&
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
-                            const auto class_entry = classes.find(declaration.type.name);
+                            const auto class_entry = classes.find(declaration.type.symbol);
                             if (class_entry != classes.end()) {
                                 select_constructor(declaration, {}, false);
                             }
@@ -2890,23 +3148,21 @@ namespace intermediate {
                         if (implicit_class_conversion) {
                             // Constructor selection validated this initializer.
                         } else if (declaration.initializer &&
-                            ast.template is<InitializerListExpr>(*declaration.initializer)) {
+                                   ast.template is<InitializerListExpr>(*declaration.initializer)) {
                             validate_array_initializer(declaration);
-                        } else if (declaration.initializer &&
-                                   ast.template is<IntegerExpr>(*declaration.initializer) &&
-                            declaration.type.pointer_depth == 0) {
-                            const auto integer_type = core::find_integer_type(declaration.type.name);
+                        } else if (declaration.initializer && ast.template is<IntegerExpr>(*declaration.initializer) &&
+                                   declaration.type.pointer_depth == 0) {
+                            const auto integer_type = core::find_integer_type(declaration.type.builtin);
                             const auto& literal = ast.template get<IntegerExpr>(*declaration.initializer);
                             if (integer_type && !integer_type->can_represent(literal.value)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                                    "Integer literal does not fit in " + describe_type(declaration.type));
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<BooleanExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<BooleanExpr>(*declaration.initializer)) {
                             if (!declaration.is_inferred &&
-                                !implicitly_convertible(TypeSyntax("bool"), declaration.type)) {
+                                !implicitly_convertible(TypeSyntax(BuiltinType::bool_type), declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "A boolean value cannot initialize " + describe_type(declaration.type));
+                                                   "A boolean value cannot initialize " + describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<StringExpr>(*declaration.initializer) &&
                                    declaration.type.pointer_depth == 0) {
@@ -2922,7 +3178,7 @@ namespace intermediate {
                             const auto source = locals.find(initializer_name);
                             if (abandoned_locals.contains(initializer_name)) {
                                 add_semantic_error(diagnostics, initializer.span,
-                                    "Use of abandoned object '" + initializer_name + "'");
+                                                   "Use of abandoned object '" + initializer_name + "'");
                             } else if (relocated_locals.contains(initializer_name)) {
                                 report_relocated_use(initializer_name, initializer.span);
                             } else if (source == locals.end()) {
@@ -2938,105 +3194,113 @@ namespace intermediate {
                             if (result_type && !declaration.is_inferred &&
                                 !implicitly_convertible(*result_type, declaration.type)) {
                                 add_semantic_error(diagnostics,
-                                    ast.template get<CallExpr>(*declaration.initializer).callee_span,
+                                                   ast.template get<CallExpr>(*declaration.initializer).callee_span,
                                                    "Call result type does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<MemberCallExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<MemberCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if ((!source_type && !member_call_has_diagnostic(*declaration.initializer)) ||
                                 (source_type && !declaration.is_inferred &&
                                  !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Member call result does not match the variable type");
+                                                   "Member call result does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<OperatorCallExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<OperatorCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if ((!source_type && !operator_call_has_diagnostic(*declaration.initializer)) ||
                                 (source_type && !declaration.is_inferred &&
-                                !implicitly_convertible(*source_type, declaration.type))) {
+                                 !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Operator call result does not match the variable type");
+                                                   "Operator call result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<CastExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*source_type, declaration.type))) {
+                            if (!source_type ||
+                                (!declaration.is_inferred && !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The cast result does not match the variable type");
+                                                   "The cast result does not match the variable type");
                             }
-                        } else if (declaration.initializer &&
-                                   (ast.template is<MemberExpr>(*declaration.initializer) ||
-                                    ast.template is<SubscriptExpr>(*declaration.initializer))) {
+                        } else if (declaration.initializer && (ast.template is<MemberExpr>(*declaration.initializer) ||
+                                                               ast.template is<SubscriptExpr>(*declaration.initializer))) {
                             const auto source_type = expression_type(*declaration.initializer);
                             if (!source_type) {
-                                add_semantic_error(diagnostics,
-                                    declaration.name_span,
-                                    "Invalid member or subscript expression in initializer");
-                            } else if (!declaration.is_inferred &&
-                                       !implicitly_convertible(*source_type, declaration.type)) {
-                                add_semantic_error(diagnostics,
-                                    declaration.name_span,
-                                    "Initializer expression type does not match the variable type");
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Invalid member or subscript expression in initializer");
+                            } else if (!declaration.is_inferred && !implicitly_convertible(*source_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Initializer expression type does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer)) {
-                            const bool is_trackable_pointer = is_trackable_array_element_pointer(
-                                *declaration.initializer, declaration.type);
-                            const auto source_type = is_trackable_pointer
-                                ? std::optional<TypeSyntax>() : expression_type(*declaration.initializer);
+                            const bool is_trackable_pointer =
+                                is_trackable_array_element_pointer(*declaration.initializer, declaration.type);
+                            const auto source_type = is_trackable_pointer ? std::optional<TypeSyntax>()
+                                                                          : expression_type(*declaration.initializer);
                             if (!is_trackable_pointer &&
-                                (!source_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*source_type, declaration.type)))) {
+                                (!source_type ||
+                                 (!declaration.is_inferred && !implicitly_convertible(*source_type, declaration.type)))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "Unary initializer type does not match the variable type");
+                                                   "Unary initializer type does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
-                            if (!result_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*result_type, declaration.type))) {
+                            if (!result_type ||
+                                (!declaration.is_inferred && !implicitly_convertible(*result_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The binary expression has no matching result for " + describe_type(declaration.type));
+                                                   "The binary expression has no matching result for " +
+                                                       describe_type(declaration.type));
                             }
-                        } else if (declaration.initializer &&
-                                   ast.template is<ConditionalExpr>(*declaration.initializer)) {
+                        } else if (declaration.initializer && ast.template is<ConditionalExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
-                            if (!result_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*result_type, declaration.type))) {
+                            if (!result_type ||
+                                (!declaration.is_inferred && !implicitly_convertible(*result_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The conditional expression has no matching result for " +
-                                        describe_type(declaration.type));
+                                                   "The conditional expression has no matching result for " +
+                                                       describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<UnaryExpr>(*declaration.initializer) &&
-                                   declaration.type.pointer_depth == 0 && classes.contains(declaration.type.name)) {
+                                   declaration.type.pointer_depth == 0 && classes.contains(declaration.type.symbol)) {
                             const auto result_type = expression_type(*declaration.initializer);
                             if (!result_type || !same_type(*result_type, declaration.type)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                    "The unary expression has no matching result for " + describe_type(declaration.type));
+                                                   "The unary expression has no matching result for " +
+                                                       describe_type(declaration.type));
                             }
                         }
                         select_default_array_element_constructor(declaration);
                         locals.emplace(name, declaration.type);
                         if (declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty() &&
-                            classes.contains(declaration.type.name)) {
+                            classes.contains(declaration.type.symbol)) {
                             relocatable_locals.insert(name);
                         }
                         register_array_element_pointer(declaration);
                         continue;
                     }
 
-                    if (ast.template is<CallExpr>(statement_id)) {
-                        expression_type(statement_id);
-                        continue;
+                    const auto require_discarded_result = [&](Expr::ID expression) {
+                        if (expression_discardability(ast, expression) == ExpressionDiscardability::may_be_discarded) {
+                            return;
+                        }
+                        const auto type = expression_type(expression);
+                        if ((type && !type->is_void()) || (!type && !ast.template is<CallExpr>(expression) &&
+                                                           !ast.template is<MemberCallExpr>(expression) &&
+                                                           !ast.template is<OperatorCallExpr>(expression))) {
+                            add_semantic_error(
+                                diagnostics, expression.span,
+                                "A statement expression must have type void; use 'discard' to consume its value");
+                        }
+                    };
+                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
+                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
+                        ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id) ||
+                        ast.template is<AssignmentExpr>(statement_id)) {
+                        require_discarded_result(statement_id);
                     }
-                    if (ast.template is<MemberCallExpr>(statement_id)) {
-                        expression_type(statement_id);
-                        continue;
-                    }
-                    if (ast.template is<OperatorCallExpr>(statement_id)) {
-                        if (!expression_type(statement_id)) {
+                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
+                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
+                        if (ast.template is<OperatorCallExpr>(statement_id) &&
+                            !ast.template get<OperatorCallExpr>(statement_id).selected_link_name) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "No unique operator overload matches this explicit call");
+                                               "No unique operator overload matches this explicit call");
                         }
                         continue;
                     }
@@ -3046,8 +3310,8 @@ namespace intermediate {
                         const auto left_type = expression_type(binary.left);
                         const auto right_type = expression_type(binary.right);
                         const bool has_class_operand =
-                            (left_type && left_type->pointer_depth == 0 && classes.contains(left_type->name)) ||
-                            (right_type && right_type->pointer_depth == 0 && classes.contains(right_type->name));
+                            (left_type && left_type->pointer_depth == 0 && classes.contains(left_type->symbol)) ||
+                            (right_type && right_type->pointer_depth == 0 && classes.contains(right_type->symbol));
                         if (has_class_operand && !expression_type(statement_id)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "No matching operator for this binary expression");
@@ -3063,14 +3327,16 @@ namespace intermediate {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Cannot modify an object designated as const");
                         }
-                        if (operand_type && operand_type->pointer_depth == 0 &&
-                            classes.contains(operand_type->name) && !expression_type(statement_id)) {
+                        if (operand_type && operand_type->pointer_depth == 0 && classes.contains(operand_type->symbol) &&
+                            !expression_type(statement_id)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "No matching overload for this unary operator");
                         }
                         continue;
                     }
-                    if (ast.template is<ConditionalExpr>(statement_id)) continue;
+                    if (ast.template is<ConditionalExpr>(statement_id)) {
+                        continue;
+                    }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
                         const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
                         if (const auto array_name = directly_addressed_array(assignment.value)) {
@@ -3084,8 +3350,7 @@ namespace intermediate {
                             const std::string name(interner.find(symbol));
                             target_span = target_name.span;
                             if (abandoned_locals.contains(name)) {
-                                add_semantic_error(diagnostics, target_span,
-                                    "Use of abandoned object '" + name + "'");
+                                add_semantic_error(diagnostics, target_span, "Use of abandoned object '" + name + "'");
                                 continue;
                             }
                             if (relocated_locals.contains(name)) {
@@ -3098,7 +3363,9 @@ namespace intermediate {
                                 element_pointer_origins.erase(origin);
                             }
                             const auto target = locals.find(name);
-                            if (target != locals.end()) target_type = target->second;
+                            if (target != locals.end()) {
+                                target_type = target->second;
+                            }
                         } else {
                             target_type = expression_type(assignment.target);
                             if (ast.template is<MemberExpr>(assignment.target)) {
@@ -3107,16 +3374,14 @@ namespace intermediate {
                         }
                         if (!target_type) {
                             if (!is_relocated_member_designator(assignment.target)) {
-                                add_semantic_error(diagnostics, target_span,
-                                    "Unknown or inaccessible assignment target");
+                                add_semantic_error(diagnostics, target_span, "Unknown or inaccessible assignment target");
                             }
                         } else if (is_const_object(*target_type)) {
-                            add_semantic_error(diagnostics, target_span,
-                                               "Cannot assign to a const value");
+                            add_semantic_error(diagnostics, target_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
                                    !can_initialize_from(assignment.value, *target_type)) {
                             add_semantic_error(diagnostics, target_span,
-                                "Assignment value cannot be converted to " + describe_type(*target_type));
+                                               "Assignment value cannot be converted to " + describe_type(*target_type));
                         } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
                                    ((ast.template is<IntegerExpr>(assignment.value) &&
                                      !can_initialize_from(assignment.value, *target_type)) ||
@@ -3124,11 +3389,13 @@ namespace intermediate {
                                      (!expression_type(assignment.value) ||
                                       !same_type(*expression_type(assignment.value), *target_type))))) {
                             add_semantic_error(diagnostics, target_span,
-                                "Compound assignment requires an operand of the target type");
+                                               "Compound assignment requires an operand of the target type");
                         }
                         continue;
                     }
-                    if (ast.template is<BlockStmt>(statement_id)) continue;
+                    if (ast.template is<BlockStmt>(statement_id)) {
+                        continue;
+                    }
                     if (!ast.template is<ReturnStmt>(statement_id)) {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Unsupported statement in function: " + function_name);
@@ -3138,9 +3405,8 @@ namespace intermediate {
                     const ReturnStmt& statement = ast.template get<ReturnStmt>(statement_id);
                     require_live_abandoned_arrays_destroyed();
                     if (!statement.value) {
-                        if (function.return_type.name != "void") {
-                            add_semantic_error(diagnostics, function.name_span,
-                                               "A non-void function must return a value");
+                        if (function.return_type.builtin != BuiltinType::void_type) {
+                            add_semantic_error(diagnostics, function.name_span, "A non-void function must return a value");
                         }
                         saw_return = true;
                         continue;
@@ -3151,13 +3417,13 @@ namespace intermediate {
                         escaped_array_names.insert(*array_name);
                     }
                     if (ast.template is<BooleanExpr>(return_value)) {
-                        if (!implicitly_convertible(TypeSyntax("bool"), function.return_type)) {
+                        if (!implicitly_convertible(TypeSyntax(BuiltinType::bool_type), function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A boolean literal cannot be returned as " +
                                                    describe_type(function.return_type));
                         }
                     } else if (ast.template is<IntegerExpr>(return_value)) {
-                        const auto integer_type = core::find_integer_type(function.return_type.name);
+                        const auto integer_type = core::find_integer_type(function.return_type.builtin);
                         const auto& literal = ast.template get<IntegerExpr>(return_value);
                         if (function.return_type.pointer_depth != 0 || !integer_type ||
                             !integer_type->can_represent(literal.value)) {
@@ -3172,45 +3438,41 @@ namespace intermediate {
                             escaped_array_names.insert(array_name);
                             if (abandoned_locals.contains(array_name)) {
                                 add_semantic_error(diagnostics, value.span,
-                                    "A tracked pointer cannot be returned after its array is abandoned");
+                                                   "A tracked pointer cannot be returned after its array is abandoned");
                             }
                         }
                         const auto local = locals.find(name);
                         if (abandoned_locals.contains(name)) {
-                            add_semantic_error(diagnostics, value.span,
-                                "Use of abandoned object '" + name + "'");
+                            add_semantic_error(diagnostics, value.span, "Use of abandoned object '" + name + "'");
                         } else if (relocated_locals.contains(name)) {
                             report_relocated_use(name, value.span);
                         } else if (local == locals.end()) {
-                            add_semantic_error(diagnostics, value.span,
-                                               "Unknown local variable: " + name);
+                            add_semantic_error(diagnostics, value.span, "Unknown local variable: " + name);
                         } else if (!implicitly_convertible(local->second, function.return_type)) {
                             add_semantic_error(diagnostics, value.span,
-                                               "Cannot return " + describe_type(local->second) + " from a function returning " +
-                                                   describe_type(function.return_type));
+                                               "Cannot return " + describe_type(local->second) +
+                                                   " from a function returning " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<MemberExpr>(return_value)) {
                         const auto value_type = expression_type(return_value);
                         if (!value_type) {
-                            add_semantic_error(diagnostics,
-                                               ast.template get<MemberExpr>(return_value).span,
+                            add_semantic_error(diagnostics, ast.template get<MemberExpr>(return_value).span,
                                                "Unknown or inaccessible class member in return expression");
                         } else if (!implicitly_convertible(*value_type, function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                               "Cannot return " + describe_type(*value_type) + " from a function returning " +
-                                                   describe_type(function.return_type));
+                                               "Cannot return " + describe_type(*value_type) +
+                                                   " from a function returning " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<SubscriptExpr>(return_value)) {
                         const auto value_type = expression_type(return_value);
                         if (!value_type || !implicitly_convertible(*value_type, function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Subscript result does not match the function return type");
+                                               "Subscript result does not match the function return type");
                         }
                     } else if (ast.template is<CallExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
                         if (result_type && !implicitly_convertible(*result_type, function.return_type)) {
-                            add_semantic_error(diagnostics,
-                                               ast.template get<CallExpr>(return_value).callee_span,
+                            add_semantic_error(diagnostics, ast.template get<CallExpr>(return_value).callee_span,
                                                "Call result type does not match the function return type");
                         }
                     } else if (ast.template is<MemberCallExpr>(return_value)) {
@@ -3218,62 +3480,65 @@ namespace intermediate {
                         if ((!result_type && !member_call_has_diagnostic(return_value)) ||
                             (result_type && !implicitly_convertible(*result_type, function.return_type))) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Member call result does not match the function return type");
+                                               "Member call result does not match the function return type");
                         }
                     } else if (ast.template is<OperatorCallExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
                         if ((!result_type && !operator_call_has_diagnostic(return_value)) ||
                             (result_type && !implicitly_convertible(*result_type, function.return_type))) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Operator call result does not match the function return type");
+                                               "Operator call result does not match the function return type");
                         }
                     } else if (ast.template is<CastExpr>(return_value)) {
                         const auto value_type = expression_type(return_value);
                         if (!value_type || !implicitly_convertible(*value_type, function.return_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Cast result does not match the function return type");
+                                               "Cast result does not match the function return type");
                         }
                     } else if (ast.template is<BinaryExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
                         if (result_type) {
                             if (!implicitly_convertible(*result_type, function.return_type)) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Binary expression result does not match " + describe_type(function.return_type));
+                                                   "Binary expression result does not match " +
+                                                       describe_type(function.return_type));
                             }
                         } else if (function.return_type.pointer_depth != 0 ||
-                                   (!core::find_integer_type(function.return_type.name) &&
-                                    function.return_type.name != "bool")) {
+                                   (!core::find_integer_type(function.return_type.builtin) &&
+                                    function.return_type.builtin != BuiltinType::bool_type)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "A numeric expression cannot return " + describe_type(function.return_type));
+                                               "A numeric expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<UnaryExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
                         if (result_type) {
                             if (!same_type(*result_type, function.return_type)) {
                                 add_semantic_error(diagnostics, function.name_span,
-                                    "Unary expression result does not match " + describe_type(function.return_type));
+                                                   "Unary expression result does not match " +
+                                                       describe_type(function.return_type));
                             }
-                        } else if (const auto operand_type = expression_type(
-                                       ast.template get<UnaryExpr>(return_value).operand);
+                        } else if (const auto operand_type =
+                                       expression_type(ast.template get<UnaryExpr>(return_value).operand);
                                    operand_type && operand_type->pointer_depth == 0 &&
-                                   classes.contains(operand_type->name)) {
+                                   classes.contains(operand_type->symbol)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "No matching overload for this unary operator");
                         } else if (function.return_type.pointer_depth != 0 ||
-                                   (!core::find_integer_type(function.return_type.name) &&
-                                    function.return_type.name != "bool")) {
+                                   (!core::find_integer_type(function.return_type.builtin) &&
+                                    function.return_type.builtin != BuiltinType::bool_type)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A unary expression cannot return " + describe_type(function.return_type));
                         }
                     } else if (ast.template is<ConditionalExpr>(return_value)) {
                         const ConditionalExpr& conditional = ast.template get<ConditionalExpr>(return_value);
                         const bool numeric_return = function.return_type.pointer_depth == 0 &&
-                            (core::find_integer_type(function.return_type.name).has_value() ||
-                             function.return_type.name == "bool");
+                                                    (core::find_integer_type(function.return_type.builtin).has_value() ||
+                                                     function.return_type.builtin == BuiltinType::bool_type);
                         const auto result_type = expression_type(return_value);
                         if (!numeric_return || !is_condition(conditional.condition) || !result_type ||
                             !implicitly_convertible(*result_type, function.return_type)) {
-                            add_semantic_error(diagnostics, function.name_span,
+                            add_semantic_error(
+                                diagnostics, function.name_span,
                                 "The conditional expression does not have a specified result type convertible to " +
                                     describe_type(function.return_type));
                         }
@@ -3289,16 +3554,14 @@ namespace intermediate {
                             }
                         }
                     } else {
-                        add_semantic_error(diagnostics, function.name_span,
-                                           "Unsupported return expression");
+                        add_semantic_error(diagnostics, function.name_span, "Unsupported return expression");
                     }
                     saw_return = true;
                 }
 
                 require_live_abandoned_arrays_destroyed();
-                if (!saw_return && function.return_type.name != "void") {
-                    add_semantic_error(diagnostics, function.name_span,
-                                       "Every non-void function must return a value");
+                if (!saw_return && function.return_type.builtin != BuiltinType::void_type) {
+                    add_semantic_error(diagnostics, function.name_span, "Every non-void function must return a value");
                 }
             }
 
@@ -3312,32 +3575,33 @@ namespace intermediate {
         ir::Program program;
     };
 
-    template<typename AST>
+    template <typename AST>
     AnalysisResult analyze(AST& ast, const frontend::TokenBuffer& tokens) {
         AnalysisResult result;
         result.diagnostics = detail::analyze_semantics(ast, tokens);
 
         const auto& interner = tokens.string_interner();
-        std::unordered_map<std::string, ir::ClassId> class_ids;
+        std::unordered_map<frontend::Token::Symbol, ir::ClassId, frontend::Token::Symbol::Hash> class_ids;
         const auto& class_declarations = ast.template pool<ClassDecl>();
         for (usize index = 0; index < class_declarations.size(); ++index) {
             const ClassDecl& declaration = class_declarations[index];
             const std::string name(interner.find(declaration.name));
-            auto found = class_ids.find(name);
+            auto found = class_ids.find(declaration.name);
             if (found == class_ids.end()) {
                 const ir::ClassId id{static_cast<u32>(result.program.classes.size() + 1)};
-                result.program.classes.push_back(ir::Class{
-                    id,
-                    name,
-                    Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
-                    declaration.is_definition,
-                    {}});
-                class_ids.emplace(name, id);
+                result.program.classes.push_back(
+                    ir::Class{id,
+                              declaration.name,
+                              name,
+                              Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
+                              declaration.is_definition,
+                              {}});
+                class_ids.emplace(declaration.name, id);
             } else if (declaration.is_definition) {
                 ir::Class& class_type = result.program.classes[found->second.index()];
                 if (!class_type.is_complete) {
-                    class_type.syntax_declaration = Expr::ID{
-                        AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+                    class_type.syntax_declaration =
+                        Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
                     class_type.is_complete = true;
                 }
             }
@@ -3353,31 +3617,31 @@ namespace intermediate {
                 for (const TypeSyntax& argument : syntax.type_arguments) {
                     type.type_arguments.push_back(intern_type(argument));
                 }
-            } else if (const auto class_type = class_ids.find(syntax.name); class_type != class_ids.end()) {
+            } else if (const auto class_type = class_ids.find(syntax.symbol); class_type != class_ids.end()) {
                 type.kind = ir::TypeKind::class_type;
                 type.class_type = class_type->second;
             } else {
-                type.kind = syntax.name == "void" || syntax.name == "bool" || syntax.name == "char" ||
-                    syntax.name == "wchar" || syntax.name == "wwchar" || syntax.name == "f32" ||
-                    syntax.name == "f64" || core::find_integer_type(syntax.name).has_value()
-                    ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
-                type.name = syntax.name;
+                type.kind = syntax.builtin != BuiltinType::none ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
+                type.builtin = syntax.builtin;
+                type.unresolved_name = syntax.symbol;
             }
             type.pointer_depth = syntax.pointer_depth;
-            type.is_const = syntax.is_const;
-            type.is_mutable_qualified = syntax.is_mutable_qualified;
+            type.qualifiers.object_constness = syntax.qualifiers.object_constness;
+            type.qualifiers.access = syntax.qualifiers.access;
             type.array_extents = syntax.array_extents;
-            type.is_slice = syntax.is_slice;
+            type.qualifiers.shape = syntax.qualifiers.shape;
             return result.program.intern_type(std::move(type));
         };
 
         for (ir::Class& class_type : result.program.classes) {
-            if (!class_type.is_complete) continue;
+            if (!class_type.is_complete) {
+                continue;
+            }
             const ClassDecl& declaration = ast.template get<ClassDecl>(class_type.syntax_declaration);
             class_type.fields.reserve(declaration.data_members.size());
             for (const DataMemberDecl& member : declaration.data_members) {
-                class_type.fields.push_back(ir::ClassField{
-                    std::string(interner.find(member.name)), intern_type(member.type), member.is_static});
+                class_type.fields.push_back(
+                    ir::ClassField{std::string(interner.find(member.name)), intern_type(member.type), member.is_static});
             }
         }
 
@@ -3387,8 +3651,8 @@ namespace intermediate {
             const FunctionDecl& declaration = functions[index];
             ir::Function function;
             function.id = ir::FunctionDeclId{static_cast<u32>(index + 1)};
-            function.syntax_declaration = Expr::ID{
-                AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+            function.syntax_declaration =
+                Expr::ID{AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
             function.link_name = declaration.link_name(interner);
             function.return_type = intern_type(declaration.return_type);
             function.is_definition = declaration.is_definition;
@@ -3401,8 +3665,7 @@ namespace intermediate {
                 const bool object_parameter = declaration.has_object_parameter && parameter_index == 0;
                 function.parameters.push_back(ir::Parameter{
                     intern_type(parameter.type),
-                    object_parameter ? declaration.object_is_mutable :
-                        detail::requires_mutable_access(parameter.type),
+                    object_parameter ? declaration.object_is_mutable : detail::requires_mutable_access(parameter.type),
                     object_parameter});
             }
             result.program.functions.push_back(std::move(function));

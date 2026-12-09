@@ -29,13 +29,20 @@ namespace core {
         const char* name() const noexcept override { return "catalyst"; }
         std::string message(int value) const override {
             switch (static_cast<ErrorCode>(value)) {
-                case ErrorCode::UnexpectedToken: return "Unexpected token";
-                case ErrorCode::UnexpectedEOF: return "Unexpected end of input";
-                case ErrorCode::ExpectedToken: return "Expected token";
-                case ErrorCode::InvalidIntegerLiteral: return "Invalid integer literal";
-                case ErrorCode::UnregisteredExpression: return "Unregistered expression";
-                case ErrorCode::SemanticError: return "Semantic error";
-                case ErrorCode::UnsupportedFeature: return "Unsupported feature";
+            case ErrorCode::UnexpectedToken:
+                return "Unexpected token";
+            case ErrorCode::UnexpectedEOF:
+                return "Unexpected end of input";
+            case ErrorCode::ExpectedToken:
+                return "Expected token";
+            case ErrorCode::InvalidIntegerLiteral:
+                return "Invalid integer literal";
+            case ErrorCode::UnregisteredExpression:
+                return "Unregistered expression";
+            case ErrorCode::SemanticError:
+                return "Semantic error";
+            case ErrorCode::UnsupportedFeature:
+                return "Unsupported feature";
             }
             return "Unknown compiler error";
         }
@@ -46,9 +53,7 @@ namespace core {
         return category;
     }
 
-    inline std::error_code make_error_code(ErrorCode code) noexcept {
-        return {static_cast<int>(code), error_category()};
-    }
+    inline std::error_code make_error_code(ErrorCode code) noexcept { return {static_cast<int>(code), error_category()}; }
 
     struct SourceSpan {
         usize offset{};
@@ -59,18 +64,24 @@ namespace core {
       public:
         Error(ErrorCode code, SourceSpan span, std::string message = {})
             : code_(make_error_code(code)), span_(span), message_(std::move(message)) {
-            if (!code_) throw std::invalid_argument("Error requires a nonzero error code");
+            if (!code_) {
+                throw std::invalid_argument("Error requires a nonzero error code");
+            }
         }
         const std::error_code& code() const noexcept { return code_; }
         SourceSpan span() const noexcept { return span_; }
         const std::string& message() const noexcept { return message_; }
+
       private:
         std::error_code code_;
         SourceSpan span_;
         std::string message_;
     };
 
-    struct Warning { SourceSpan span; std::string message; };
+    struct Warning {
+        SourceSpan span;
+        std::string message;
+    };
     struct Diagnostics {
         std::vector<Error> errors;
         std::vector<Warning> warnings;
@@ -84,10 +95,14 @@ namespace core {
             usize line = 1, column = 1;
             const usize offset = span.offset < source.size() ? span.offset : source.size();
             for (usize i = 0; i < offset; ++i) {
-                if (source[i] == '\n') { ++line; column = 1; } else { ++column; }
+                if (source[i] == '\n') {
+                    ++line;
+                    column = 1;
+                } else {
+                    ++column;
+                }
             }
-            out << label << ": " << (message.empty() ? "diagnostic" : message)
-                << " at " << line << ':' << column << '\n';
+            out << label << ": " << (message.empty() ? "diagnostic" : message) << " at " << line << ':' << column << '\n';
             const usize line_start = offset == 0 ? std::string_view::npos : source.rfind('\n', offset - 1);
             const usize begin = line_start == std::string_view::npos ? 0 : line_start + 1;
             const usize line_end = source.find('\n', offset);
@@ -96,14 +111,20 @@ namespace core {
             out << source.substr(begin, end - begin) << '\n'
                 << std::string(column - 1, ' ') << '^' << std::string(width > 1 ? width - 1 : 0, '~') << '\n';
         };
-        for (const auto& error : diagnostics.errors) render("error", error.span(), error.message().empty() ? error.code().message() : error.message());
-        for (const auto& warning : diagnostics.warnings) render("warning", warning.span, warning.message);
+        for (const auto& error : diagnostics.errors) {
+            render("error", error.span(), error.message().empty() ? error.code().message() : error.message());
+        }
+        for (const auto& warning : diagnostics.warnings) {
+            render("warning", warning.span, warning.message);
+        }
     }
 
-    template<typename T> using Result = std::expected<T, Error>;
+    template <typename T>
+    using Result = std::expected<T, Error>;
 
 } // namespace core
 
 namespace std {
-    template<> struct is_error_code_enum<core::ErrorCode> : true_type {};
-}
+    template <>
+    struct is_error_code_enum<core::ErrorCode> : true_type {};
+} // namespace std

@@ -10,10 +10,12 @@ namespace intermediate {
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::identifier>();
 
-        template<typename AST>
+        template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             auto name = parser.expect(frontend::Token::Kind::identifier);
-            if (!name) return std::unexpected(name.error());
+            if (!name) {
+                return std::unexpected(name.error());
+            }
             return ast.template emplace<NameExpr>(NameExpr{name->text, parser.span(*name)});
         }
     };

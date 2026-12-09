@@ -1,6 +1,7 @@
 #include "types.hpp"
 
 #include "core/integer_type.hpp"
+#include "intermediate/ir/program.hpp"
 
 #include <llvm/IR/DerivedTypes.h>
 #include <llvm/IR/LLVMContext.h>
@@ -8,92 +9,151 @@
 
 namespace backend {
 
-    llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context,
-                           const std::unordered_map<std::string, llvm::StructType*>& class_types) {
-        if (type.intrinsic_type) {
-            const intermediate::IntrinsicTypeDescriptor* intrinsic =
-                intermediate::find_intrinsic_type(*type.intrinsic_type);
-            if (!intrinsic || !intermediate::valid_intrinsic_type_application(
-                    *intrinsic, type.type_arguments.size(),
-                    type.is_const && type.pointer_depth == 0, type.is_mutable_qualified,
-                    type.pointer_depth, !type.array_extents.empty(), type.is_slice)) return nullptr;
-            if (intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
-                type.type_arguments.empty()) return nullptr;
-            const auto usize_type = core::find_integer_type("usize");
-            if (!usize_type) return nullptr;
-            const intermediate::TypeSyntax& element = type.type_arguments.front();
-            std::string list_name = "__cinnabar.intrinsic." + std::string(intrinsic->name) + "." +
-                element.name + ".p" +
-                std::to_string(element.pointer_depth) + (element.is_const ? ".c" : ".m") +
-                (element.is_mutable_qualified ? ".mut" : ".const");
-            for (const usize extent : element.array_extents) {
-                list_name += ".a" + std::to_string(extent);
+    namespace {
+
+        using core::BuiltinType;
+
+        llvm::Type* lower_builtin_type(BuiltinType type, llvm::LLVMContext& context) {
+            switch (type) {
+            case BuiltinType::void_type:
+                return llvm::Type::getVoidTy(context);
+            case BuiltinType::bool_type:
+                return llvm::Type::getInt1Ty(context);
+            case BuiltinType::char_type:
+                return llvm::Type::getInt8Ty(context);
+            case BuiltinType::wchar_type:
+                return llvm::Type::getInt16Ty(context);
+            case BuiltinType::wwchar_type:
+                return llvm::Type::getInt32Ty(context);
+            case BuiltinType::f32:
+                return llvm::Type::getFloatTy(context);
+            case BuiltinType::f64:
+                return llvm::Type::getDoubleTy(context);
+            default:
+                if (const auto integer = core::find_integer_type(type)) {
+                    return llvm::IntegerType::get(context, integer->bit_width);
+                }
+                return nullptr;
             }
-            auto* list_type = llvm::StructType::getTypeByName(context, list_name);
-            if (!list_type) {
-                list_type = llvm::StructType::create(context, list_name);
-                list_type->setBody({
-                    llvm::PointerType::get(context, 0),
-                    llvm::IntegerType::get(context, usize_type->bit_width)});
-            }
-            return list_type;
         }
 
-        llvm::Type* base = nullptr;
-        if (type.name == "void") {
-            base = llvm::Type::getVoidTy(context);
-        } else if (type.name == "char") {
-            base = llvm::Type::getInt8Ty(context);
-        } else if (type.name == "wchar") {
-            base = llvm::Type::getInt16Ty(context);
-        } else if (type.name == "wwchar") {
-            base = llvm::Type::getInt32Ty(context);
-        } else if (type.name == "bool") {
-            base = llvm::Type::getInt1Ty(context);
-        } else if (type.name == "f32") {
-            base = llvm::Type::getFloatTy(context);
-        } else if (type.name == "f64") {
-            base = llvm::Type::getDoubleTy(context);
-        } else if (const auto integer = core::find_integer_type(type.name)) {
-            base = llvm::IntegerType::get(context, integer->bit_width);
-        } else if (const auto class_type = class_types.find(type.name); class_type != class_types.end()) {
-            base = class_type->second;
-        } else {
+        template <typename Type>
+        llvm::StructType* lower_sequence_type(std::string name, std::string_view element_name, const Type& element,
+                                              llvm::LLVMContext& context) {
+            name += element_name;
+            name += ".p" + std::to_string(element.pointer_depth);
+            name += element.qualifiers.object_is_const() ? ".c" : ".m";
+            name += element.qualifiers.has_mutable_access() ? ".mut" : ".const";
+            for (const usize extent : element.array_extents) {
+                name += ".a" + std::to_string(extent);
+            }
+            auto* sequence = llvm::StructType::getTypeByName(context, name);
+            if (!sequence) {
+                sequence = llvm::StructType::create(context, name);
+                const auto usize_type = core::find_integer_type(BuiltinType::usize);
+                sequence->setBody(
+                    {llvm::PointerType::get(context, 0), llvm::IntegerType::get(context, usize_type->bit_width)});
+            }
+            return sequence;
+        }
+
+        template <typename Type>
+        const intermediate::IntrinsicTypeDescriptor* sequence_intrinsic(const Type& type) {
+            const auto* intrinsic = type.intrinsic_type ? intermediate::find_intrinsic_type(*type.intrinsic_type) : nullptr;
+            if (!intrinsic ||
+                !intermediate::valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers,
+                                                                type.pointer_depth, type.array_extents) ||
+                intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                type.type_arguments.empty()) {
+                return nullptr;
+            }
+            return intrinsic;
+        }
+
+        template <typename Type>
+        llvm::Type* lower_declarator(llvm::Type* base, std::string_view name, const Type& type, llvm::LLVMContext& context) {
+            if (!base) {
+                return nullptr;
+            }
+
+            if (type.pointer_depth != 0) {
+                base = llvm::PointerType::get(context, 0);
+            }
+            for (auto extent = type.array_extents.rbegin(); extent != type.array_extents.rend(); ++extent) {
+                base = llvm::ArrayType::get(base, *extent);
+            }
+            if (type.qualifiers.is_slice()) {
+                return lower_sequence_type("__cinnabar.slice.", name, type, context);
+            }
+            return base;
+        }
+
+        const intermediate::ir::Class* find_class(const intermediate::ir::Type& type,
+                                                  const intermediate::ir::Program& program) {
+            return type.class_type ? program.find_class(*type.class_type) : nullptr;
+        }
+
+    } // namespace
+
+    llvm::Type* lower_type(const intermediate::ir::Type& type, const intermediate::ir::Program& program,
+                           llvm::LLVMContext& context, std::span<llvm::StructType* const> class_layouts) {
+        using intermediate::ir::TypeKind;
+        switch (type.kind) {
+        case TypeKind::builtin:
+            return lower_declarator(lower_builtin_type(type.builtin, context), core::builtin_type_name(type.builtin), type,
+                                    context);
+        case TypeKind::class_type: {
+            const auto* declaration = find_class(type, program);
+            if (!declaration || declaration->id.index() >= class_layouts.size()) {
+                return nullptr;
+            }
+            return lower_declarator(class_layouts[declaration->id.index()], declaration->name, type, context);
+        }
+        case TypeKind::intrinsic: {
+            const auto* intrinsic = sequence_intrinsic(type);
+            if (!intrinsic) {
+                return nullptr;
+            }
+            const auto* element = program.find_type(type.type_arguments.front());
+            if (!element) {
+                return nullptr;
+            }
+
+            std::string_view name;
+            if (element->kind == TypeKind::builtin) {
+                name = core::builtin_type_name(element->builtin);
+            } else if (const auto* declaration = find_class(*element, program)) {
+                name = declaration->name;
+            } else {
+                return nullptr;
+            }
+            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", name, *element,
+                                       context);
+        }
+        case TypeKind::unresolved:
             return nullptr;
         }
+        return nullptr;
+    }
 
-        if (type.pointer_depth > 0 && base->isVoidTy()) {
-            base = llvm::Type::getInt8Ty(context);
-        }
-
-        for (usize depth = 0; depth < type.pointer_depth; ++depth) {
-            base = llvm::PointerType::get(context, 0);
-        }
-
-        for (auto extent = type.array_extents.rbegin(); extent != type.array_extents.rend(); ++extent) {
-            base = llvm::ArrayType::get(base, *extent);
-        }
-
-        if (type.is_slice) {
-            const auto usize_type = core::find_integer_type("usize");
-            if (!usize_type) return nullptr;
-            std::string slice_name = "__cinnabar.slice." + type.name + ".p" +
-                std::to_string(type.pointer_depth) + (type.is_const ? ".c" : ".m") +
-                (type.is_mutable_qualified ? ".mut" : ".const");
-            for (const usize extent : type.array_extents) {
-                slice_name += ".a" + std::to_string(extent);
+    llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context, const ClassTypes& class_types) {
+        if (type.intrinsic_type) {
+            const auto* intrinsic = sequence_intrinsic(type);
+            if (!intrinsic) {
+                return nullptr;
             }
-            auto* slice_type = llvm::StructType::getTypeByName(context, slice_name);
-            if (!slice_type) {
-                slice_type = llvm::StructType::create(context, slice_name);
-                slice_type->setBody({
-                    llvm::PointerType::get(context, 0),
-                    llvm::IntegerType::get(context, usize_type->bit_width)});
-            }
-            base = slice_type;
+            const auto& element = type.type_arguments.front();
+            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", element.name, element,
+                                       context);
         }
 
-        return base;
+        llvm::Type* base = lower_builtin_type(type.builtin, context);
+        if (!base) {
+            if (const auto declaration = class_types.find(type.symbol); declaration != class_types.end()) {
+                base = declaration->second;
+            }
+        }
+        return lower_declarator(base, type.name, type, context);
     }
 
 } // namespace backend

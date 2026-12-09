@@ -1,13 +1,13 @@
 #pragma once
 
-#include "types.hpp"
-#include "identifier.hpp"
 #include "arena_allocator.hpp"
+#include "identifier.hpp"
+#include "types.hpp"
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
-#include <string_view>
 
 class StringInterner {
   public:

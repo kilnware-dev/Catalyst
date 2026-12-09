@@ -39,7 +39,7 @@ namespace intermediate {
     };
 
     namespace detail {
-        template<typename AST>
+        template <typename AST>
         core::Result<Expr::ID> parse_member_access(Parser& parser, AST& ast, Expr::ID object,
                                                    bool requests_mutable_access = false) {
             while (true) {
@@ -50,23 +50,31 @@ namespace intermediate {
                     through_pointer = true;
                 } else if (parser.match(frontend::Token::Kind::punc_lbracket)) {
                     auto index = parse_expression(parser, ast);
-                    if (!index) return std::unexpected(index.error());
+                    if (!index) {
+                        return std::unexpected(index.error());
+                    }
                     auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
-                    if (!close) return std::unexpected(close.error());
+                    if (!close) {
+                        return std::unexpected(close.error());
+                    }
                     object = ast.template emplace<SubscriptExpr>(SubscriptExpr{object, *index});
                     continue;
                 } else {
                     break;
                 }
                 auto member = parser.expect(frontend::Token::Kind::identifier);
-                if (!member) return std::unexpected(member.error());
+                if (!member) {
+                    return std::unexpected(member.error());
+                }
                 const core::SourceSpan member_span = parser.span(*member);
                 if (parser.text(*member) == "operator") {
                     auto operation = parser.consume();
-                    if (!operation) return std::unexpected(operation.error());
+                    if (!operation) {
+                        return std::unexpected(operation.error());
+                    }
                     if (!is_operator_spelling(operation->kind)) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.span(*operation), "Expected an operator spelling after 'operator'"));
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.span(*operation),
+                                                           "Expected an operator spelling after 'operator'"));
                     }
                     OperatorCallExpr call;
                     call.operation = operation->kind;
@@ -74,7 +82,9 @@ namespace intermediate {
                     call.receiver_through_pointer = through_pointer;
                     call.receiver_requires_mutable_access = requests_mutable_access;
                     auto arguments = parse_operator_arguments(parser, ast, call);
-                    if (!arguments) return std::unexpected(arguments.error());
+                    if (!arguments) {
+                        return std::unexpected(arguments.error());
+                    }
                     object = ast.template emplace<OperatorCallExpr>(std::move(call));
                     requests_mutable_access = false;
                     continue;
@@ -89,26 +99,32 @@ namespace intermediate {
                     while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
                         const bool mutable_argument = parser.match(frontend::Token::Kind::punc_at);
                         auto argument = parse_assignment_expression(parser, ast);
-                        if (!argument) return std::unexpected(argument.error());
+                        if (!argument) {
+                            return std::unexpected(argument.error());
+                        }
                         call.arguments.push_back(*argument);
                         call.mutable_arguments.push_back(mutable_argument);
-                        if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                        if (!parser.match(frontend::Token::Kind::punc_comma)) {
+                            break;
+                        }
                     }
                     auto close = parser.expect(frontend::Token::Kind::punc_rparen);
-                    if (!close) return std::unexpected(close.error());
+                    if (!close) {
+                        return std::unexpected(close.error());
+                    }
                     object = ast.template emplace<MemberCallExpr>(std::move(call));
                     requests_mutable_access = false;
                 } else {
-                    object = ast.template emplace<MemberExpr>(
-                        MemberExpr{object, member->text, through_pointer, member_span});
+                    object =
+                        ast.template emplace<MemberExpr>(MemberExpr{object, member->text, through_pointer, member_span});
                 }
             }
             if (requests_mutable_access) {
-                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    parser.current_span(), "'@' before a receiver requires a member call"));
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                   "'@' before a receiver requires a member call"));
             }
             return object;
         }
-    }
+    } // namespace detail
 
 } // namespace intermediate

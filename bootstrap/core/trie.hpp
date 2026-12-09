@@ -15,12 +15,14 @@ namespace frontend {
         inline constexpr u16 kInvalidTrieIndex = std::numeric_limits<u16>::max();
         inline constexpr usize kTrieAlphabetSize = 256;
 
-        template <typename Value> struct TrieEntry {
+        template <typename Value>
+        struct TrieEntry {
             std::string_view key;
             Value value;
         };
 
-        template <typename Value> struct TrieMatch {
+        template <typename Value>
+        struct TrieMatch {
             usize length = 0;
             Value value{};
             bool matched = false;
@@ -28,7 +30,8 @@ namespace frontend {
 
     } // namespace detail
 
-    template <typename Value, usize Capacity = 128> class Trie {
+    template <typename Value, usize Capacity = 128>
+    class Trie {
         static_assert(Capacity > 1 && Capacity < std::numeric_limits<u16>::max());
 
       public:
@@ -129,6 +132,7 @@ namespace frontend {
         usize edge_count_ = 0;
     };
 
-    template <typename Value> Trie(std::initializer_list<detail::TrieEntry<Value>>) -> Trie<Value>;
+    template <typename Value>
+    Trie(std::initializer_list<detail::TrieEntry<Value>>) -> Trie<Value>;
 
 } // namespace frontend

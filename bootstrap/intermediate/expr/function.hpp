@@ -3,38 +3,43 @@
 #include "intermediate/constant_expression.hpp"
 #include "intermediate/parser.hpp"
 
-#include <string>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace intermediate {
 
     namespace detail {
-        template<typename AST>
+        template <typename AST>
         core::Result<void> parse_type_suffixes(Parser& parser, AST& ast, TypeSyntax& type) {
             while (parser.match(frontend::Token::Kind::punc_lbracket)) {
                 if (parser.match(frontend::Token::Kind::punc_rbracket)) {
-                    if (type.is_slice) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.current_span(), "A type may have only one outer slice dimension"));
+                    if (type.qualifiers.is_slice()) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                           "A type may have only one outer slice dimension"));
                     }
-                    type.is_slice = true;
-                    if (!type.is_mutable_qualified) type.is_const = true;
+                    type.qualifiers.shape = TypeShape::slice;
+                    if (!type.qualifiers.has_mutable_access()) {
+                        type.qualifiers.object_constness = ObjectConstness::const_object;
+                    }
                     if (parser.check(frontend::Token::Kind::punc_lbracket)) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.current_span(), "Array dimensions cannot follow a slice dimension"));
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                           "Array dimensions cannot follow a slice dimension"));
                     }
                     return {};
                 }
                 auto bound = parse_assignment_expression(parser, ast);
-                if (!bound) return std::unexpected(bound.error());
+                if (!bound) {
+                    return std::unexpected(bound.error());
+                }
                 auto close = parser.expect(frontend::Token::Kind::punc_rbracket);
-                if (!close) return std::unexpected(close.error());
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
                 const auto count = evaluate_integer_constant(ast, *bound);
-                if (!count || *count <= 0 ||
-                    static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
-                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken,
-                        parser.current_span(), "An array bound must be a positive integer constant expression"));
+                if (!count || *count <= 0 || static_cast<u64>(*count) > std::numeric_limits<usize>::max()) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "An array bound must be a positive integer constant expression"));
                 }
                 type.array_extents.push_back(static_cast<usize>(*count));
             }
@@ -68,7 +73,7 @@ namespace intermediate {
         Name name{};
         std::optional<Name> owner_class;
         core::SourceSpan name_span{};
-        TypeSyntax return_type{"void"};
+        TypeSyntax return_type{core::BuiltinType::void_type};
         std::vector<FunctionParameter> parameters;
         std::vector<MemberInitializer> member_initializers;
         std::vector<MemberInitializationPlan> member_initialization_plan;
@@ -87,10 +92,18 @@ namespace intermediate {
         static void append_mangled_type(std::string& result, const TypeSyntax& type) {
             result += "_t" + std::to_string(type.name.size()) + "_" + type.name;
             result += "_p" + std::to_string(type.pointer_depth);
-            if ((type.pointer_depth != 0 || type.is_slice) && type.is_const) result += "_c";
-            if (type.is_mutable_qualified) result += "_m";
-            if (type.is_binding_const) result += "_bc";
-            if (type.is_slice) result += "_s";
+            if ((type.pointer_depth != 0 || type.qualifiers.is_slice()) && type.qualifiers.object_is_const()) {
+                result += "_c";
+            }
+            if (type.qualifiers.has_mutable_access()) {
+                result += "_m";
+            }
+            if (type.binding_constness == BindingConstness::const_binding) {
+                result += "_bc";
+            }
+            if (type.qualifiers.is_slice()) {
+                result += "_s";
+            }
             result += "_a" + std::to_string(type.array_extents.size());
             for (const usize extent : type.array_extents) {
                 result += "_" + std::to_string(extent);
@@ -98,8 +111,7 @@ namespace intermediate {
             if (type.intrinsic_type) {
                 const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
                 if (intrinsic) {
-                    result += "_intrinsic_" + std::to_string(intrinsic->name.size()) + "_" +
-                        std::string(intrinsic->name);
+                    result += "_intrinsic_" + std::to_string(intrinsic->name.size()) + "_" + std::string(intrinsic->name);
                 }
                 result += "_ta" + std::to_string(type.type_arguments.size());
                 for (const TypeSyntax& argument : type.type_arguments) {
@@ -109,7 +121,9 @@ namespace intermediate {
         }
 
         std::string link_name(const StringInterner& interner) const {
-            if (operator_kind) return operator_link_name;
+            if (operator_kind) {
+                return operator_link_name;
+            }
             const std::string function_name(interner.find(name));
             if (is_destructor && owner_class) {
                 const std::string class_name(interner.find(*owner_class));
@@ -124,18 +138,28 @@ namespace intermediate {
                     for (const usize extent : parameter.type.array_extents) {
                         result += "_a" + std::to_string(extent);
                     }
-                    if (parameter.type.is_slice) result += "_s";
-                    if (parameter.type.intrinsic_type) append_mangled_type(result, parameter.type);
-                    if (parameter.type.is_const) result += "_c";
-                    if (parameter.type.is_mutable_qualified) result += "_m";
+                    if (parameter.type.qualifiers.is_slice()) {
+                        result += "_s";
+                    }
+                    if (parameter.type.intrinsic_type) {
+                        append_mangled_type(result, parameter.type);
+                    }
+                    if (parameter.type.qualifiers.object_is_const()) {
+                        result += "_c";
+                    }
+                    if (parameter.type.qualifiers.has_mutable_access()) {
+                        result += "_m";
+                    }
                 }
                 return result;
             }
             if (!owner_class) {
-                if (c_linkage || function_name == "main") return function_name;
+                if (c_linkage || function_name == "main") {
+                    return function_name;
+                }
 
-                std::string result = "__cinnabar_fn_" + std::to_string(function_name.size()) + "_" +
-                    function_name + "_arity_" + std::to_string(parameters.size());
+                std::string result = "__cinnabar_fn_" + std::to_string(function_name.size()) + "_" + function_name +
+                                     "_arity_" + std::to_string(parameters.size());
                 result += is_variadic ? "_variadic" : "_fixed";
                 for (const FunctionParameter& parameter : parameters) {
                     append_mangled_type(result, parameter.type);
@@ -145,7 +169,7 @@ namespace intermediate {
 
             const std::string class_name(interner.find(*owner_class));
             std::string result = "__cinnabar_member_" + std::to_string(class_name.size()) + "_" + class_name + "_" +
-                std::to_string(function_name.size()) + "_" + function_name;
+                                 std::to_string(function_name.size()) + "_" + function_name;
             if (has_object_parameter) {
                 result += object_is_mutable ? "_mutthis" : "_this";
             } else {
@@ -160,40 +184,51 @@ namespace intermediate {
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
 
-        template<typename AST>
+        template <typename AST>
         static core::Result<Expr::ID> parse_destructor(detail::Parser& parser, AST& ast, Name owner_class) {
             using Kind = frontend::Token::Kind;
             FunctionDecl function;
             function.owner_class = owner_class;
             function.is_destructor = true;
             auto keyword = parser.expect(Kind::kw_fn);
-            if (!keyword) return std::unexpected(keyword.error());
+            if (!keyword) {
+                return std::unexpected(keyword.error());
+            }
             auto tilde = parser.expect(Kind::punc_tilde);
-            if (!tilde) return std::unexpected(tilde.error());
+            if (!tilde) {
+                return std::unexpected(tilde.error());
+            }
             auto name = parser.expect(Kind::identifier);
-            if (!name) return std::unexpected(name.error());
+            if (!name) {
+                return std::unexpected(name.error());
+            }
             if (parser.token_buffer().string_interner().find(name->text) !=
                 parser.token_buffer().string_interner().find(owner_class)) {
                 return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*name),
-                    "A destructor name must match its class name"));
+                                                   "A destructor name must match its class name"));
             }
             function.name = name->text;
             function.name_span = parser.span(*name);
             auto open_paren = parser.expect(Kind::punc_lparen);
-            if (!open_paren) return std::unexpected(open_paren.error());
+            if (!open_paren) {
+                return std::unexpected(open_paren.error());
+            }
             auto object_parameter = parser.expect(Kind::kw_this);
-            if (!object_parameter) return std::unexpected(object_parameter.error());
+            if (!object_parameter) {
+                return std::unexpected(object_parameter.error());
+            }
             auto close_paren = parser.expect(Kind::punc_rparen);
-            if (!close_paren) return std::unexpected(close_paren.error());
+            if (!close_paren) {
+                return std::unexpected(close_paren.error());
+            }
             function.has_object_parameter = true;
-            TypeSyntax object_type;
-            object_type.name = std::string(parser.token_buffer().string_interner().find(owner_class));
-            object_type.is_const = true;
-            function.parameters.push_back(FunctionParameter{
-                std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
+            TypeSyntax object_type(parser.token_buffer().string_interner().find(owner_class), owner_class);
+            object_type.qualifiers.object_constness = ObjectConstness::const_object;
+            function.parameters.push_back(
+                FunctionParameter{std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
             if (parser.match(Kind::punc_arrow)) {
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
-                    "A destructor cannot declare a return type"));
+                                                   "A destructor cannot declare a return type"));
             }
             if (parser.match(Kind::punc_semicolon)) {
                 function.is_definition = false;
@@ -201,14 +236,16 @@ namespace intermediate {
                 function.is_definition = true;
                 std::monostate ignored;
                 auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
-                if (!body) return std::unexpected(body.error());
+                if (!body) {
+                    return std::unexpected(body.error());
+                }
             }
             return ast.template emplace<FunctionDecl>(std::move(function));
         }
 
-        template<typename AST>
+        template <typename AST>
         static core::Result<Expr::ID> parse_operator(detail::Parser& parser, AST& ast,
-                                                    std::optional<Name> owner_class = std::nullopt) {
+                                                     std::optional<Name> owner_class = std::nullopt) {
             auto keyword = parser.expect(frontend::Token::Kind::kw_op);
             if (!keyword) {
                 return std::unexpected(keyword.error());
@@ -219,18 +256,15 @@ namespace intermediate {
             }
             using Kind = frontend::Token::Kind;
             const Kind kind = operation->kind;
-            const bool supported = kind == Kind::punc_plus || kind == Kind::punc_minus ||
-                kind == Kind::punc_comma ||
-                kind == Kind::punc_star || kind == Kind::punc_slash || kind == Kind::punc_percent ||
-                kind == Kind::punc_ampersand || kind == Kind::punc_pipe || kind == Kind::punc_caret ||
-                kind == Kind::punc_exclamation || kind == Kind::punc_tilde ||
-                kind == Kind::punc_plusplus || kind == Kind::punc_minusminus ||
+            const bool supported =
+                kind == Kind::punc_plus || kind == Kind::punc_minus || kind == Kind::punc_comma || kind == Kind::punc_star ||
+                kind == Kind::punc_slash || kind == Kind::punc_percent || kind == Kind::punc_ampersand ||
+                kind == Kind::punc_pipe || kind == Kind::punc_caret || kind == Kind::punc_exclamation ||
+                kind == Kind::punc_tilde || kind == Kind::punc_plusplus || kind == Kind::punc_minusminus ||
                 kind == Kind::punc_lchevron_lchevron || kind == Kind::punc_rchevron_rchevron ||
-                kind == Kind::punc_ampersandampersand || kind == Kind::punc_pipepipe ||
-                kind == Kind::punc_spaceship ||
-                kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal ||
-                kind == Kind::punc_lchevron || kind == Kind::punc_rchevron ||
-                kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;
+                kind == Kind::punc_ampersandampersand || kind == Kind::punc_pipepipe || kind == Kind::punc_spaceship ||
+                kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal || kind == Kind::punc_lchevron ||
+                kind == Kind::punc_rchevron || kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;
             if (!supported) {
                 return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*operation),
                                                    "This operator spelling is not supported yet"));
@@ -240,8 +274,7 @@ namespace intermediate {
             function.operator_kind = kind;
             function.owner_class = owner_class;
             function.name_span = parser.span(*operation);
-            std::string mangled_name = "__cinnabar_op_" +
-                std::to_string(static_cast<unsigned>(kind));
+            std::string mangled_name = "__cinnabar_op_" + std::to_string(static_cast<unsigned>(kind));
             if (owner_class) {
                 mangled_name += "_class_" + std::string(parser.token_buffer().string_interner().find(*owner_class));
             }
@@ -250,25 +283,31 @@ namespace intermediate {
                 return std::unexpected(open_paren.error());
             }
             while (!parser.eof() && !parser.check(Kind::punc_rparen)) {
-                const bool mutable_this = parser.peek_kind() == Kind::kw_mut &&
-                    parser.peek_kind(1) == Kind::kw_this;
+                const bool mutable_this = parser.peek_kind() == Kind::kw_mut && parser.peek_kind(1) == Kind::kw_this;
                 if (parser.peek_kind() == Kind::kw_this || mutable_this) {
                     if (!owner_class || !function.parameters.empty()) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.current_span(), "An operator object parameter must be first and belong to a class"));
+                        return std::unexpected(
+                            core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                        "An operator object parameter must be first and belong to a class"));
                     }
-                    if (mutable_this) parser.match(Kind::kw_mut);
+                    if (mutable_this) {
+                        parser.match(Kind::kw_mut);
+                    }
                     auto object_parameter = parser.expect(Kind::kw_this);
-                    if (!object_parameter) return std::unexpected(object_parameter.error());
-                    TypeSyntax object_type;
-                    object_type.name = std::string(parser.token_buffer().string_interner().find(*owner_class));
-                    object_type.is_const = !mutable_this;
+                    if (!object_parameter) {
+                        return std::unexpected(object_parameter.error());
+                    }
+                    TypeSyntax object_type(parser.token_buffer().string_interner().find(*owner_class), *owner_class);
+                    object_type.qualifiers.object_constness =
+                        mutable_this ? ObjectConstness::mutable_object : ObjectConstness::const_object;
                     function.has_object_parameter = true;
                     function.object_is_mutable = mutable_this;
-                    function.parameters.push_back(FunctionParameter{
-                        std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
+                    function.parameters.push_back(
+                        FunctionParameter{std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
                     mangled_name += mutable_this ? "_mutthis" : "_this";
-                    if (!parser.match(Kind::punc_comma)) break;
+                    if (!parser.match(Kind::punc_comma)) {
+                        break;
+                    }
                     continue;
                 }
                 auto parameter_type = detail::parse_type_name(parser);
@@ -276,32 +315,39 @@ namespace intermediate {
                     return std::unexpected(parameter_type.error());
                 }
                 auto array_adjustment = detail::parse_type_suffixes(parser, ast, *parameter_type);
-                if (!array_adjustment) return std::unexpected(array_adjustment.error());
+                if (!array_adjustment) {
+                    return std::unexpected(array_adjustment.error());
+                }
                 auto parameter_name = parser.expect(Kind::identifier);
                 if (!parameter_name) {
                     return std::unexpected(parameter_name.error());
                 }
-                mangled_name += "_" + parameter_type->name +
-                    std::string(parameter_type->pointer_depth, 'p');
-                if (parameter_type->is_const) {
+                mangled_name += "_" + parameter_type->name + std::string(parameter_type->pointer_depth, 'p');
+                if (parameter_type->qualifiers.object_is_const()) {
                     mangled_name += "_c";
                 }
-                if (parameter_type->is_mutable_qualified) mangled_name += "_m";
+                if (parameter_type->qualifiers.has_mutable_access()) {
+                    mangled_name += "_m";
+                }
                 for (const usize extent : parameter_type->array_extents) {
                     mangled_name += "_a" + std::to_string(extent);
                 }
-                if (parameter_type->is_slice) mangled_name += "_s";
-                function.parameters.push_back(FunctionParameter{
-                    std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
-                if (!parser.match(Kind::punc_comma)) break;
+                if (parameter_type->qualifiers.is_slice()) {
+                    mangled_name += "_s";
+                }
+                function.parameters.push_back(
+                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
+                if (!parser.match(Kind::punc_comma)) {
+                    break;
+                }
             }
             auto close_paren = parser.expect(Kind::punc_rparen);
             if (!close_paren) {
                 return std::unexpected(close_paren.error());
             }
             if (owner_class && !function.has_object_parameter) {
-                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    function.name_span, "A member operator must declare its explicit object parameter"));
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, function.name_span,
+                                                   "A member operator must declare its explicit object parameter"));
             }
             function.name = operation->text;
             function.operator_link_name = std::move(mangled_name);
@@ -312,7 +358,9 @@ namespace intermediate {
                     return std::unexpected(return_type.error());
                 }
                 auto suffixes = detail::parse_type_suffixes(parser, ast, *return_type);
-                if (!suffixes) return std::unexpected(suffixes.error());
+                if (!suffixes) {
+                    return std::unexpected(suffixes.error());
+                }
                 function.return_type = std::move(*return_type);
             }
             if (parser.match(Kind::punc_semicolon)) {
@@ -328,16 +376,17 @@ namespace intermediate {
             return ast.template emplace<FunctionDecl>(std::move(function));
         }
 
-        template<typename AST>
-        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast,
-                                           std::optional<Name> owner_class = std::nullopt,
-                                           bool is_implicit = false) {
+        template <typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast, std::optional<Name> owner_class = std::nullopt,
+                                            bool is_implicit = false) {
             FunctionDecl function;
             function.owner_class = owner_class;
             function.is_implicit = is_implicit;
             if (parser.match(frontend::Token::Kind::kw_extern)) {
                 auto linkage = parser.expect(frontend::Token::Kind::string_literal);
-                if (!linkage) return std::unexpected(linkage.error());
+                if (!linkage) {
+                    return std::unexpected(linkage.error());
+                }
                 if (parser.text(*linkage) != "\"C\"") {
                     return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*linkage),
                                                        "Only C function linkage is supported"));
@@ -346,97 +395,132 @@ namespace intermediate {
             }
 
             auto keyword = parser.expect(frontend::Token::Kind::kw_fn);
-            if (!keyword) return std::unexpected(keyword.error());
+            if (!keyword) {
+                return std::unexpected(keyword.error());
+            }
 
             auto name = parser.expect(frontend::Token::Kind::identifier);
-            if (!name) return std::unexpected(name.error());
+            if (!name) {
+                return std::unexpected(name.error());
+            }
             function.name = name->text;
             function.name_span = parser.span(*name);
 
             auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
-            if (!open_paren) return std::unexpected(open_paren.error());
+            if (!open_paren) {
+                return std::unexpected(open_paren.error());
+            }
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
                 if (parser.match(frontend::Token::Kind::punc_ellipsis)) {
                     function.is_variadic = true;
                     break;
                 }
-                const bool mutable_this =
-                    parser.peek_kind() == frontend::Token::Kind::kw_mut &&
-                    parser.peek_kind(1) == frontend::Token::Kind::kw_this;
+                const bool mutable_this = parser.peek_kind() == frontend::Token::Kind::kw_mut &&
+                                          parser.peek_kind(1) == frontend::Token::Kind::kw_this;
                 if (parser.peek_kind() == frontend::Token::Kind::kw_this || mutable_this) {
                     if (!owner_class) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.current_span(), "An explicit object parameter is only valid on a class member"));
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                           "An explicit object parameter is only valid on a class member"));
                     }
                     if (!function.parameters.empty()) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                            parser.current_span(), "The explicit object parameter must be first"));
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                           "The explicit object parameter must be first"));
                     }
-                    if (mutable_this) parser.match(frontend::Token::Kind::kw_mut);
+                    if (mutable_this) {
+                        parser.match(frontend::Token::Kind::kw_mut);
+                    }
                     auto object_parameter = parser.expect(frontend::Token::Kind::kw_this);
-                    if (!object_parameter) return std::unexpected(object_parameter.error());
-                    TypeSyntax object_type;
-                    object_type.name = std::string(parser.token_buffer().string_interner().find(*owner_class));
-                    object_type.is_const = !mutable_this;
+                    if (!object_parameter) {
+                        return std::unexpected(object_parameter.error());
+                    }
+                    TypeSyntax object_type(parser.token_buffer().string_interner().find(*owner_class), *owner_class);
+                    object_type.qualifiers.object_constness =
+                        mutable_this ? ObjectConstness::mutable_object : ObjectConstness::const_object;
                     function.has_object_parameter = true;
                     function.object_is_mutable = mutable_this;
-                    function.parameters.push_back(FunctionParameter{
-                        std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
-                    if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                    function.parameters.push_back(
+                        FunctionParameter{std::move(object_type), object_parameter->text, parser.span(*object_parameter)});
+                    if (!parser.match(frontend::Token::Kind::punc_comma)) {
+                        break;
+                    }
                     continue;
                 }
                 auto parameter_type = detail::parse_type_name(parser);
-                if (!parameter_type) return std::unexpected(parameter_type.error());
+                if (!parameter_type) {
+                    return std::unexpected(parameter_type.error());
+                }
                 auto array_adjustment = detail::parse_type_suffixes(parser, ast, *parameter_type);
-                if (!array_adjustment) return std::unexpected(array_adjustment.error());
+                if (!array_adjustment) {
+                    return std::unexpected(array_adjustment.error());
+                }
                 auto parameter_name = parser.expect(frontend::Token::Kind::identifier);
-                if (!parameter_name) return std::unexpected(parameter_name.error());
-                function.parameters.push_back(FunctionParameter{
-                    std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
-                if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                if (!parameter_name) {
+                    return std::unexpected(parameter_name.error());
+                }
+                function.parameters.push_back(
+                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
+                if (!parser.match(frontend::Token::Kind::punc_comma)) {
+                    break;
+                }
             }
             auto close_paren = parser.expect(frontend::Token::Kind::punc_rparen);
-            if (!close_paren) return std::unexpected(close_paren.error());
+            if (!close_paren) {
+                return std::unexpected(close_paren.error());
+            }
 
             if (parser.match(frontend::Token::Kind::punc_arrow)) {
                 auto return_type = detail::parse_type_name(parser);
-                if (!return_type) return std::unexpected(return_type.error());
+                if (!return_type) {
+                    return std::unexpected(return_type.error());
+                }
                 auto suffixes = detail::parse_type_suffixes(parser, ast, *return_type);
-                if (!suffixes) return std::unexpected(suffixes.error());
+                if (!suffixes) {
+                    return std::unexpected(suffixes.error());
+                }
                 function.return_type = std::move(*return_type);
             }
 
             if (owner_class && parser.token_buffer().string_interner().find(function.name) ==
-                               parser.token_buffer().string_interner().find(*owner_class)) {
+                                   parser.token_buffer().string_interner().find(*owner_class)) {
                 function.is_constructor = true;
                 if (!function.has_object_parameter || !function.object_is_mutable) {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
-                        "A constructor must declare 'mut this' as its first parameter"));
+                                                       "A constructor must declare 'mut this' as its first parameter"));
                 }
-                if (function.return_type.name != "void" || function.return_type.pointer_depth != 0 ||
-                    !function.return_type.array_extents.empty() || function.return_type.is_slice) {
+                if (function.return_type.builtin != core::BuiltinType::void_type ||
+                    function.return_type.pointer_depth != 0 || !function.return_type.array_extents.empty() ||
+                    function.return_type.qualifiers.is_slice()) {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
-                        "A constructor cannot declare a return type"));
+                                                       "A constructor cannot declare a return type"));
                 }
             } else if (is_implicit) {
                 return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
-                    "The 'implicit' modifier is only valid on a constructor"));
+                                                   "The 'implicit' modifier is only valid on a constructor"));
             }
 
             if (function.is_constructor && parser.match(frontend::Token::Kind::punc_colon)) {
                 do {
                     auto object = parser.expect(frontend::Token::Kind::kw_this);
-                    if (!object) return std::unexpected(object.error());
+                    if (!object) {
+                        return std::unexpected(object.error());
+                    }
                     auto dot = parser.expect(frontend::Token::Kind::punc_dot);
-                    if (!dot) return std::unexpected(dot.error());
+                    if (!dot) {
+                        return std::unexpected(dot.error());
+                    }
                     auto member = parser.expect(frontend::Token::Kind::identifier);
-                    if (!member) return std::unexpected(member.error());
+                    if (!member) {
+                        return std::unexpected(member.error());
+                    }
                     auto equal = parser.expect(frontend::Token::Kind::punc_equal);
-                    if (!equal) return std::unexpected(equal.error());
+                    if (!equal) {
+                        return std::unexpected(equal.error());
+                    }
                     auto value = detail::parse_assignment_expression(parser, ast);
-                    if (!value) return std::unexpected(value.error());
-                    function.member_initializers.push_back(MemberInitializer{
-                        member->text, *value, parser.span(*member)});
+                    if (!value) {
+                        return std::unexpected(value.error());
+                    }
+                    function.member_initializers.push_back(MemberInitializer{member->text, *value, parser.span(*member)});
                 } while (parser.match(frontend::Token::Kind::punc_comma));
             }
 
@@ -446,7 +530,9 @@ namespace intermediate {
                 function.is_definition = true;
                 std::monostate ignored;
                 auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
-                if (!body) return std::unexpected(body.error());
+                if (!body) {
+                    return std::unexpected(body.error());
+                }
             }
             return ast.template emplace<FunctionDecl>(std::move(function));
         }
@@ -455,7 +541,7 @@ namespace intermediate {
     struct OperatorDecl {
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_op>();
 
-        template<typename AST>
+        template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             return FunctionDecl::parse_operator(parser, ast);
         }

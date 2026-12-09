@@ -231,8 +231,7 @@ namespace frontend {
                 advance();
                 consumed = true;
                 if (!is_at_end() && peek() == '\'') {
-                    if (position + 1 < source.size() &&
-                        is_digit_for_base(static_cast<uchar>(source[position + 1]), base)) {
+                    if (position + 1 < source.size() && is_digit_for_base(static_cast<uchar>(source[position + 1]), base)) {
                         advance();
                         advance();
                     } else {
@@ -261,8 +260,7 @@ namespace frontend {
 
         bool is_floating = false;
 
-        if (peek() == '.' && position + 1 < source.size() &&
-            is_ascii_digit(static_cast<uchar>(source[position + 1]))) {
+        if (peek() == '.' && position + 1 < source.size() && is_ascii_digit(static_cast<uchar>(source[position + 1]))) {
             is_floating = true;
             advance();
             consume_digits(10);
@@ -351,8 +349,8 @@ namespace frontend {
             bool invalid = false;
             while (!is_at_end() && peek() != '(') {
                 const uchar character = static_cast<uchar>(peek());
-                if (character <= 0x20 || character == 0x7f || character == '(' || character == ')' ||
-                    character == '\\' || position - delimiter_start == 16) {
+                if (character <= 0x20 || character == 0x7f || character == '(' || character == ')' || character == '\\' ||
+                    position - delimiter_start == 16) {
                     invalid = true;
                 }
                 advance();
@@ -496,23 +494,21 @@ namespace frontend {
         }
 
         const char escaped = advance();
-        if (escaped == '\'' || escaped == '"' || escaped == '?' || escaped == '\\' || escaped == 'a' ||
-            escaped == 'b' || escaped == 'f' || escaped == 'n' || escaped == 'r' || escaped == 't' ||
-            escaped == 'v') {
+        if (escaped == '\'' || escaped == '"' || escaped == '?' || escaped == '\\' || escaped == 'a' || escaped == 'b' ||
+            escaped == 'f' || escaped == 'n' || escaped == 'r' || escaped == 't' || escaped == 'v') {
             return true;
         }
 
         if (escaped >= '0' && escaped <= '7') {
-            for (usize digit_count = 1; digit_count < 3 && !is_at_end() && peek() >= '0' && peek() <= '7';
-                 ++digit_count) {
+            for (usize digit_count = 1; digit_count < 3 && !is_at_end() && peek() >= '0' && peek() <= '7'; ++digit_count) {
                 advance();
             }
             return true;
         }
 
         if (escaped == 'x') {
-            if (is_at_end() || (!is_ascii_digit(static_cast<uchar>(peek())) &&
-                                !(peek() >= 'a' && peek() <= 'f') && !(peek() >= 'A' && peek() <= 'F'))) {
+            if (is_at_end() || (!is_ascii_digit(static_cast<uchar>(peek())) && !(peek() >= 'a' && peek() <= 'f') &&
+                                !(peek() >= 'A' && peek() <= 'F'))) {
                 return false;
             }
             while (!is_at_end()) {
@@ -565,16 +561,15 @@ namespace frontend {
 
     bool Lexer::starts_string_literal() const {
         const std::string_view rest = source.substr(position);
-        return rest.starts_with("\"") || rest.starts_with("u8\"") || rest.starts_with("u\"") ||
-               rest.starts_with("U\"") || rest.starts_with("L\"") || rest.starts_with("R\"") ||
-               rest.starts_with("u8R\"") || rest.starts_with("uR\"") || rest.starts_with("UR\"") ||
-               rest.starts_with("LR\"");
+        return rest.starts_with("\"") || rest.starts_with("u8\"") || rest.starts_with("u\"") || rest.starts_with("U\"") ||
+               rest.starts_with("L\"") || rest.starts_with("R\"") || rest.starts_with("u8R\"") || rest.starts_with("uR\"") ||
+               rest.starts_with("UR\"") || rest.starts_with("LR\"");
     }
 
     bool Lexer::starts_character_literal() const {
         const std::string_view rest = source.substr(position);
-        return rest.starts_with("'") || rest.starts_with("u8'") || rest.starts_with("u'") ||
-               rest.starts_with("U'") || rest.starts_with("L'");
+        return rest.starts_with("'") || rest.starts_with("u8'") || rest.starts_with("u'") || rest.starts_with("U'") ||
+               rest.starts_with("L'");
     }
 
     Token Lexer::next_token() {
@@ -617,9 +612,8 @@ namespace frontend {
             token = lex_string_literal();
         } else if (starts_character_literal()) {
             token = lex_character_literal();
-        } else if (can_start_number(current) ||
-                   (current == '.' && position + 1 < source.size() &&
-                    is_ascii_digit(static_cast<uchar>(source[position + 1])))) {
+        } else if (can_start_number(current) || (current == '.' && position + 1 < source.size() &&
+                                                 is_ascii_digit(static_cast<uchar>(source[position + 1])))) {
             token = lex_number_literal();
         } else if (can_start_identifier(current)) {
             token = lex_identifier_or_keyword();

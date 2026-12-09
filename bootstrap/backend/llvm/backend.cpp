@@ -1,6 +1,6 @@
 #include "backend.hpp"
-#include "lowering.hpp"
 #include "intermediate/cinnabar_ast.hpp"
+#include "lowering.hpp"
 
 #include <llvm/ADT/SmallVector.h>
 #if defined(_MSC_VER)
@@ -11,8 +11,8 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/Bitcode/BitcodeReader.h>
 #include <llvm/Bitcode/BitcodeWriter.h>
 
-#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/LLVMContext.h>
+#include <llvm/IR/LegacyPassManager.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/MC/TargetRegistry.h>
@@ -45,7 +45,7 @@ namespace backend {
         }
 
         class TemporaryObjectCleanup {
-        public:
+          public:
             explicit TemporaryObjectCleanup(std::filesystem::path path) : path_(std::move(path)) {}
 
             ~TemporaryObjectCleanup() {
@@ -53,11 +53,11 @@ namespace backend {
                 std::filesystem::remove(path_, remove_error);
             }
 
-        private:
+          private:
             std::filesystem::path path_;
         };
 
-        template<typename Module>
+        template <typename Module>
         void set_module_target_triple(Module& module, const llvm::Triple& target_triple) {
             if constexpr (requires { module.setTargetTriple(target_triple); }) {
                 module.setTargetTriple(target_triple);
@@ -68,9 +68,8 @@ namespace backend {
 
     } // namespace
 
-    template<typename AST>
-    core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program,
-                               const frontend::TokenBuffer& tokens,
+    template <typename AST>
+    core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program, const frontend::TokenBuffer& tokens,
                                const std::filesystem::path& output) {
         llvm::LLVMContext context = llvm::LLVMContext();
         llvm::Module module = llvm::Module("Cinnabar", context);
@@ -100,9 +99,9 @@ namespace backend {
 
         llvm::TargetOptions target_options = llvm::TargetOptions();
 
-        std::unique_ptr<llvm::TargetMachine> target_machine = std::unique_ptr<llvm::TargetMachine>(
-            target->createTargetMachine(module.getTargetTriple(), llvm::sys::getHostCPUName(), "",
-                                        target_options, llvm::Reloc::PIC_));
+        std::unique_ptr<llvm::TargetMachine> target_machine =
+            std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
+                module.getTargetTriple(), llvm::sys::getHostCPUName(), "", target_options, llvm::Reloc::PIC_));
         if (target_machine == nullptr) {
             return std::unexpected(unsupported("Could not create an LLVM target machine"));
         }
@@ -117,8 +116,8 @@ namespace backend {
         llvm::MemoryBufferRef bitcode_buffer = llvm::MemoryBufferRef(bitcode_data, "Cinnabar bitcode");
         auto bitcode_module_or_error = llvm::parseBitcodeFile(bitcode_buffer, context);
         if (!bitcode_module_or_error) {
-            return std::unexpected(unsupported("Could not read generated bitcode: " +
-                                               llvm::toString(bitcode_module_or_error.takeError())));
+            return std::unexpected(
+                unsupported("Could not read generated bitcode: " + llvm::toString(bitcode_module_or_error.takeError())));
         }
 
         std::unique_ptr<llvm::Module> bitcode_module = std::move(*bitcode_module_or_error);
@@ -136,8 +135,8 @@ namespace backend {
         if (extension == ".bc") {
             std::error_code stream_error = std::error_code();
 
-            llvm::raw_fd_ostream bitcode_output = llvm::raw_fd_ostream(output.string(), stream_error,
-                                                                        llvm::sys::fs::OF_None);
+            llvm::raw_fd_ostream bitcode_output =
+                llvm::raw_fd_ostream(output.string(), stream_error, llvm::sys::fs::OF_None);
             if (stream_error) {
                 return std::unexpected(unsupported("Could not open bitcode output: " + stream_error.message()));
             }
@@ -164,11 +163,9 @@ namespace backend {
             const llvm::StringRef object_suffix = "o";
 #endif
 
-            std::error_code temporary_error = llvm::sys::fs::createTemporaryFile(
-                "catalyst", object_suffix, temporary_path);
+            std::error_code temporary_error = llvm::sys::fs::createTemporaryFile("catalyst", object_suffix, temporary_path);
             if (temporary_error) {
-                return std::unexpected(unsupported("Could not create temporary object file: " +
-                                                   temporary_error.message()));
+                return std::unexpected(unsupported("Could not create temporary object file: " + temporary_error.message()));
             }
 
             object_path = std::filesystem::path(std::string(temporary_path.begin(), temporary_path.end()));
@@ -176,8 +173,8 @@ namespace backend {
         }
 
         std::error_code object_stream_error = std::error_code();
-        llvm::raw_fd_ostream object_stream = llvm::raw_fd_ostream(object_path.string(), object_stream_error,
-                                                                   llvm::sys::fs::OF_None);
+        llvm::raw_fd_ostream object_stream =
+            llvm::raw_fd_ostream(object_path.string(), object_stream_error, llvm::sys::fs::OF_None);
         if (object_stream_error) {
             return std::unexpected(unsupported("Could not open object output: " + object_stream_error.message()));
         }
@@ -201,16 +198,15 @@ namespace backend {
             std::string output_path_argument = output.string();
 
 #if defined(_MSC_VER)
-            std::vector<std::string> linker_argument_storage = {
-                "lld-link", "/nologo", "/out:" + output_path_argument, "/defaultlib:libcmt", object_argument};
+            std::vector<std::string> linker_argument_storage = {"lld-link", "/nologo", "/out:" + output_path_argument,
+                                                                "/defaultlib:libcmt", object_argument};
 
             llvm::SmallVector<const char*, 16> linker_arguments;
             for (const std::string& argument : linker_argument_storage) {
                 linker_arguments.push_back(argument.c_str());
             }
             const lld::DriverDef linker_driver = {lld::WinLink, &lld::coff::link};
-            const lld::Result linker_result =
-                lld::lldMain(linker_arguments, llvm::outs(), llvm::errs(), linker_driver);
+            const lld::Result linker_result = lld::lldMain(linker_arguments, llvm::outs(), llvm::errs(), linker_driver);
             if (linker_result.retCode != 0) {
                 return std::unexpected(unsupported("LLD failed to create the executable"));
             }
@@ -231,8 +227,7 @@ namespace backend {
         return core::Result<void>();
     }
 
-    template core::Result<void> compile(const intermediate::CinnabarAST&,
-        const intermediate::ir::Program&,
-        const frontend::TokenBuffer&, const std::filesystem::path&);
+    template core::Result<void> compile(const intermediate::CinnabarAST&, const intermediate::ir::Program&,
+                                        const frontend::TokenBuffer&, const std::filesystem::path&);
 
 } // namespace backend

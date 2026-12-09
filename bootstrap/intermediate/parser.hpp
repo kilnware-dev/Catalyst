@@ -6,8 +6,9 @@
 #include "grammar/grammar.hpp"
 
 #include <array>
-#include <expected>
 #include <charconv>
+#include <expected>
+#include <format>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -39,18 +40,30 @@ namespace intermediate {
         inline std::string expected_token_name(TokenKind kind) {
             using Kind = frontend::Token::Kind;
             switch (kind) {
-            case Kind::punc_semicolon: return "';'";
-            case Kind::punc_rparen: return "')'";
-            case Kind::punc_lparen: return "'('";
-            case Kind::punc_rbrace: return "'}'";
-            case Kind::punc_lbrace: return "'{'";
-            case Kind::punc_comma: return "','";
-            case Kind::punc_arrow: return "'->'";
-            case Kind::identifier: return "an identifier";
-            case Kind::string_literal: return "a string literal";
-            case Kind::kw_fn: return "'fn'";
-            case Kind::kw_extern: return "'extern'";
-            default: return "token kind " + std::to_string(static_cast<int>(kind));
+            case Kind::punc_semicolon:
+                return "';'";
+            case Kind::punc_rparen:
+                return "')'";
+            case Kind::punc_lparen:
+                return "'('";
+            case Kind::punc_rbrace:
+                return "'}'";
+            case Kind::punc_lbrace:
+                return "'{'";
+            case Kind::punc_comma:
+                return "','";
+            case Kind::punc_arrow:
+                return "'->'";
+            case Kind::identifier:
+                return "an identifier";
+            case Kind::string_literal:
+                return "a string literal";
+            case Kind::kw_fn:
+                return "'fn'";
+            case Kind::kw_extern:
+                return "'extern'";
+            default:
+                return "token kind " + std::to_string(static_cast<int>(kind));
             }
         }
 
@@ -71,7 +84,9 @@ namespace intermediate {
 
             const frontend::Token& peek(usize lookahead) const {
                 auto token = current;
-                while (lookahead-- > 0 && token != end) ++token;
+                while (lookahead-- > 0 && token != end) {
+                    ++token;
+                }
                 if (token == end || token->kind == eof_kind) {
                     throw std::runtime_error("Unexpected EOF");
                 }
@@ -79,7 +94,9 @@ namespace intermediate {
             }
 
             core::Result<frontend::Token> consume() {
-                if (eof()) { return std::unexpected(core::Error(core::ErrorCode::UnexpectedEOF, current_span())); }
+                if (eof()) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedEOF, current_span()));
+                }
                 auto token = *current;
                 ++current;
                 return token;
@@ -98,16 +115,24 @@ namespace intermediate {
 
             core::Result<frontend::Token> expect(TokenKind kind) {
                 if (!check(kind)) {
-                    return std::unexpected(core::Error(
-                        eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken,
-                        current_span(), "Expected " + expected_token_name(kind) +
-                                            (eof() ? " before end of file" : "")));
+                    return std::unexpected(
+                        core::Error(
+                            eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken, current_span(),
+                            std::format("Expected {}{}", expected_token_name(kind), eof() ? " before end of file" : "")
+                        )
+                    );
                 }
                 auto token = *current++;
                 return token;
             }
 
-            core::Result<void> terminate() { auto result = expect(semicolon_kind); if (!result) return std::unexpected(result.error()); return {}; }
+            core::Result<void> terminate() {
+                auto result = expect(semicolon_kind);
+                if (!result) {
+                    return std::unexpected(result.error());
+                }
+                return {};
+            }
 
             std::string_view text(const frontend::Token& token) const { return tokens.string_interner().find(token.text); }
             const frontend::TokenBuffer& token_buffer() const { return tokens; }
@@ -115,18 +140,33 @@ namespace intermediate {
             auto position() const { return current; }
             std::optional<TokenKind> peek_kind(usize lookahead = 0) const {
                 auto token = current;
-                while (lookahead-- > 0 && token != end) ++token;
-                if (token == end || token->kind == eof_kind) return std::nullopt;
+                while (lookahead-- > 0 && token != end) {
+                    ++token;
+                }
+                if (token == end || token->kind == eof_kind) {
+                    return std::nullopt;
+                }
                 return token->kind;
             }
             core::SourceSpan span(const frontend::Token& token) const { return {token.offset, token.length}; }
             core::SourceSpan current_span() const {
                 return current == end ? core::SourceSpan{} : core::SourceSpan{current->offset, current->length};
             }
+            core::SourceSpan span_from(usize offset) const {
+                if (current == tokens.begin()) {
+                    return {offset, 0};
+                }
+                const auto& last = *(current - 1);
+                return {offset, last.offset + last.length - offset};
+            }
             void synchronize() {
                 while (!eof()) {
-                    if (match(semicolon_kind) || match(frontend::Token::Kind::punc_rbrace)) return;
-                    if (check(frontend::Token::Kind::kw_fn)) return;
+                    if (match(semicolon_kind) || match(frontend::Token::Kind::punc_rbrace)) {
+                        return;
+                    }
+                    if (check(frontend::Token::Kind::kw_fn)) {
+                        return;
+                    }
                     ++current;
                 }
             }
@@ -142,43 +182,53 @@ namespace intermediate {
             Iterator end;
         };
 
-        template<typename AST> core::Result<Expr::ID> parse_expression(Parser&, AST&);
-        template<typename AST> core::Result<Expr::ID> parse_assignment_expression(Parser&, AST&);
-        template<typename AST> core::Result<Expr::ID> parse_binary_expression(Parser&, AST&, int);
-        template<typename AST> core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
-        template<typename AST> core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
-        template<typename AST> core::Result<Expr::ID> parse_conditional_expression(Parser&, AST&, Expr::ID);
-        template<typename AST> core::Result<Expr::ID> parse_statement(Parser&, AST&);
-        template<typename AST> bool is_declared_class_type(const AST&, const frontend::TokenBuffer&,
-                                                            std::string_view);
+        template <typename AST>
+        core::Result<Expr::ID> parse_expression(Parser&, AST&);
+        template <typename AST>
+        core::Result<Expr::ID> parse_assignment_expression(Parser&, AST&);
+        template <typename AST>
+        core::Result<Expr::ID> parse_binary_expression(Parser&, AST&, int);
+        template <typename AST>
+        core::Result<Expr::ID> parse_variable_decl(Parser&, AST&);
+        template <typename AST>
+        core::Result<Expr::ID> parse_member_access(Parser&, AST&, Expr::ID);
+        template <typename AST>
+        core::Result<Expr::ID> parse_conditional_expression(Parser&, AST&, Expr::ID);
+        template <typename AST>
+        core::Result<Expr::ID> parse_statement(Parser&, AST&);
+        template <typename AST>
+        bool is_declared_class_type(const AST&, const frontend::TokenBuffer&, std::string_view);
         core::Result<TypeSyntax> parse_type_name(Parser&);
-        template<typename... Exprs> struct Dispatch;
+        template <typename... Exprs>
+        struct Dispatch;
 
-        template<typename Rule, typename AST, typename State, typename Value>
+        template <typename Rule, typename AST, typename State, typename Value>
         core::Result<void> evaluate(const Rule&, Parser&, AST&, State&, Value&);
-        template<typename AST, typename State>
+        template <typename AST, typename State>
         core::Result<void> evaluate(grammar::CompoundBlock, Parser&, AST&, State&, std::vector<Expr::ID>&);
-        template<typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator,
-                 typename AST, typename State>
+        template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename AST,
+                  typename State>
         core::Result<void> evaluate(grammar::DelimitedList<Rule, Separator, Terminator>, Parser&, AST&, State&,
-                                     std::vector<Expr::ID>&);
+                                    std::vector<Expr::ID>&);
 
-        template<frontend::Token::Kind Kind, typename AST, typename State, typename Value>
+        template <frontend::Token::Kind Kind, typename AST, typename State, typename Value>
         core::Result<void> evaluate(grammar::Token<Kind>, Parser& parser, AST&, State&, Value& value) {
             auto token = parser.expect(Kind);
-            if (!token) return std::unexpected(token.error());
+            if (!token) {
+                return std::unexpected(token.error());
+            }
             if constexpr (std::is_same_v<Value, frontend::Token::Symbol>) {
                 value = token->text;
             } else if constexpr (std::is_integral_v<Value>) {
                 const std::string_view text = parser.text(*token);
                 const bool hexadecimal = text.starts_with("0x") || text.starts_with("0X");
                 const bool binary = text.starts_with("0b") || text.starts_with("0B");
-                const bool floating = hexadecimal
-                    ? text.find_first_of(".pP") != std::string_view::npos
-                    : text.find_first_of(".eE") != std::string_view::npos;
+                const bool floating = hexadecimal ? text.find_first_of(".pP") != std::string_view::npos
+                                                  : text.find_first_of(".eE") != std::string_view::npos;
                 if (floating) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*token),
-                                                       "Floating-point literals are recognized but not yet supported by this bootstrap compiler"));
+                    return std::unexpected(core::Error(
+                        core::ErrorCode::UnsupportedFeature, parser.span(*token),
+                        "Floating-point literals are recognized but not yet supported by this bootstrap compiler"));
                 }
 
                 unsigned base = 10;
@@ -205,14 +255,12 @@ namespace intermediate {
                 };
                 for (usize index = digit_start; index < text.size(); ++index) {
                     if (text[index] == '\'') {
-                        if (index == digit_start || index + 1 >= text.size() ||
-                            digit_value(text[index - 1]) >= base || digit_value(text[index + 1]) >= base) {
-                            return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral,
-                                                               parser.span(*token)));
+                        if (index == digit_start || index + 1 >= text.size() || digit_value(text[index - 1]) >= base ||
+                            digit_value(text[index + 1]) >= base) {
+                            return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral, parser.span(*token)));
                         }
                     } else if (digit_value(text[index]) >= base) {
-                        return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral,
-                                                           parser.span(*token)));
+                        return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral, parser.span(*token)));
                     }
                 }
 
@@ -227,40 +275,49 @@ namespace intermediate {
                     digits.erase(0, 2);
                 }
 
-                auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value,
-                                                    static_cast<int>(base));
-                if (error != std::errc{} || end != digits.data() + digits.size())
+                auto [end, error] =
+                    std::from_chars(digits.data(), digits.data() + digits.size(), value, static_cast<int>(base));
+                if (error != std::errc{} || end != digits.data() + digits.size()) {
                     return std::unexpected(core::Error(core::ErrorCode::InvalidIntegerLiteral, parser.span(*token)));
+                }
             }
             return {};
         }
 
-        template<typename AST, typename State>
+        template <typename AST, typename State>
         core::Result<void> evaluate(grammar::Expression, Parser& parser, AST& ast, State&, Expr::ID& value) {
             auto result = parse_expression(parser, ast);
-            if (!result) return std::unexpected(result.error());
+            if (!result) {
+                return std::unexpected(result.error());
+            }
             value = *result;
             return {};
         }
 
-        template<typename AST, typename State>
+        template <typename AST, typename State>
         core::Result<void> evaluate(grammar::TypeName, Parser& parser, AST&, State&, TypeSyntax& value) {
             auto parsed = parse_type_name(parser);
-            if (!parsed) return std::unexpected(parsed.error());
+            if (!parsed) {
+                return std::unexpected(parsed.error());
+            }
             value = std::move(*parsed);
             return {};
         }
 
-        template<typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator,
-                 typename AST, typename State>
-        core::Result<void> evaluate(grammar::DelimitedList<Rule, Separator, Terminator> list,
-                                     Parser& parser, AST& ast, State& state, std::vector<Expr::ID>& values) {
+        template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename AST,
+                  typename State>
+        core::Result<void> evaluate(grammar::DelimitedList<Rule, Separator, Terminator> list, Parser& parser, AST& ast,
+                                    State& state, std::vector<Expr::ID>& values) {
             while (!parser.eof() && !parser.check(Terminator)) {
                 Expr::ID value{};
                 auto result = evaluate(list.rule, parser, ast, state, value);
-                if (!result) return std::unexpected(result.error());
+                if (!result) {
+                    return std::unexpected(result.error());
+                }
                 values.push_back(value);
-                if (!parser.match(Separator)) break;
+                if (!parser.match(Separator)) {
+                    break;
+                }
             }
             return {};
         }
@@ -269,80 +326,105 @@ namespace intermediate {
             TypeSyntax type;
             bool is_const = false;
             bool is_mutable = false;
-            while (parser.check(frontend::Token::Kind::kw_const) ||
-                   parser.check(frontend::Token::Kind::kw_mut)) {
+            while (parser.check(frontend::Token::Kind::kw_const) || parser.check(frontend::Token::Kind::kw_mut)) {
                 const bool qualifier_is_const = parser.match(frontend::Token::Kind::kw_const);
-                if (!qualifier_is_const) parser.match(frontend::Token::Kind::kw_mut);
+                if (!qualifier_is_const) {
+                    parser.match(frontend::Token::Kind::kw_mut);
+                }
                 if (qualifier_is_const ? (is_const || is_mutable) : (is_mutable || is_const)) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                        parser.current_span(), "A type cannot have repeated or conflicting mutability qualifiers"));
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                       "A type cannot have repeated or conflicting mutability qualifiers"));
                 }
                 is_const = qualifier_is_const;
                 is_mutable = !qualifier_is_const;
             }
             auto kind = parser.peek_kind();
             bool is_type = false;
-            if (kind) for (auto candidate : grammar::type_name_kinds) is_type = is_type || *kind == candidate;
-            if (!is_type)
-                return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected a type name"));
+            if (kind) {
+                for (auto candidate : grammar::type_name_kinds) {
+                    is_type = is_type || *kind == candidate;
+                }
+            }
+            if (!is_type) {
+                return std::unexpected(
+                    core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected a type name"));
+            }
             auto token = parser.consume();
-            if (!token) return std::unexpected(token.error());
-            type.name = std::string(parser.text(*token));
+            if (!token) {
+                return std::unexpected(token.error());
+            }
+            const std::string_view spelling = parser.text(*token);
+            const core::BuiltinType builtin = core::find_builtin_type(spelling);
+            type = builtin == core::BuiltinType::none ? TypeSyntax(spelling, token->text) : TypeSyntax(builtin);
             const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
             if (intrinsic && parser.match(frontend::Token::Kind::punc_lchevron)) {
                 type.intrinsic_type = intrinsic->id;
                 do {
                     auto argument = parse_type_name(parser);
-                    if (!argument) return std::unexpected(argument.error());
+                    if (!argument) {
+                        return std::unexpected(argument.error());
+                    }
                     type.type_arguments.push_back(std::move(*argument));
                 } while (parser.match(frontend::Token::Kind::punc_comma));
                 auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
-                if (!close) return std::unexpected(close.error());
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
                 if (type.type_arguments.size() != intrinsic->argument_count) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                        parser.current_span(), "Wrong number of type arguments for intrinsic type " + type.name));
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                       "Wrong number of type arguments for intrinsic type " + type.name));
                 }
             }
-            while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
-            if (intrinsic && type.intrinsic_type && !valid_intrinsic_type_application(
-                    *intrinsic, type.type_arguments.size(), is_const, is_mutable,
-                    type.pointer_depth, false, false)) {
-                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    parser.current_span(), "Invalid qualifiers or declarator for intrinsic type " + type.name));
+            while (parser.match(frontend::Token::Kind::punc_star)) {
+                ++type.pointer_depth;
             }
-            type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
-            type.is_mutable_qualified = is_mutable;
+            type.qualifiers.object_constness = is_const || (!is_mutable && type.pointer_depth > 0)
+                                                   ? ObjectConstness::const_object
+                                                   : ObjectConstness::mutable_object;
+            type.qualifiers.access = is_mutable ? AccessQualification::mutable_access : AccessQualification::read_only;
+            if (intrinsic && type.intrinsic_type &&
+                !valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers,
+                                                  type.pointer_depth, type.array_extents)) {
+                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                   "Invalid qualifiers or declarator for intrinsic type " + type.name));
+            }
             return type;
         }
 
-        template<auto Member, typename Rule, typename AST, typename State>
-        core::Result<void> evaluate(grammar::Capture<Member, Rule> capture, Parser& parser, AST& ast, State& state, std::monostate&) {
+        template <auto Member, typename Rule, typename AST, typename State>
+        core::Result<void> evaluate(grammar::Capture<Member, Rule> capture, Parser& parser, AST& ast, State& state,
+                                    std::monostate&) {
             return evaluate(capture.rule, parser, ast, state, state.*Member);
         }
 
-        template<std::size_t Index, typename... Rules, typename AST, typename State>
-        core::Result<void> evaluate_sequence(const grammar::Sequence<Rules...>& sequence, Parser& parser, AST& ast, State& state) {
-            if constexpr (Index == sizeof...(Rules)) return {};
-            else {
+        template <std::size_t Index, typename... Rules, typename AST, typename State>
+        core::Result<void> evaluate_sequence(const grammar::Sequence<Rules...>& sequence, Parser& parser, AST& ast,
+                                             State& state) {
+            if constexpr (Index == sizeof...(Rules)) {
+                return {};
+            } else {
                 std::monostate ignored;
                 auto result = evaluate(std::get<Index>(sequence.rules), parser, ast, state, ignored);
-                if (!result) return std::unexpected(result.error());
+                if (!result) {
+                    return std::unexpected(result.error());
+                }
                 return evaluate_sequence<Index + 1>(sequence, parser, ast, state);
             }
         }
 
-        template<typename... Rules, typename AST, typename State>
-        core::Result<void> evaluate(grammar::Sequence<Rules...> sequence, Parser& parser, AST& ast, State& state, std::monostate&) {
+        template <typename... Rules, typename AST, typename State>
+        core::Result<void> evaluate(grammar::Sequence<Rules...> sequence, Parser& parser, AST& ast, State& state,
+                                    std::monostate&) {
             return evaluate_sequence<0>(sequence, parser, ast, state);
         }
 
-        template<typename Rule, typename AST, typename State, typename Value>
+        template <typename Rule, typename AST, typename State, typename Value>
         core::Result<void> evaluate(const Rule&, Parser&, AST&, State&, Value&) {
             static_assert(sizeof(Rule) == 0, "Unsupported grammar rule or capture type");
             std::unreachable();
         }
 
-        template<typename Node, typename AST>
+        template <typename Node, typename AST>
         core::Result<Expr::ID> parse_node(Parser& parser, AST& ast) {
             if constexpr (requires { Node::parse(parser, ast); }) {
                 return Node::parse(parser, ast);
@@ -350,13 +432,14 @@ namespace intermediate {
                 Node node{};
                 std::monostate ignored;
                 auto result = evaluate(Node::grammar, parser, ast, node, ignored);
-                if (!result) return std::unexpected(result.error());
+                if (!result) {
+                    return std::unexpected(result.error());
+                }
                 return ast.template emplace<Node>(std::move(node));
             }
         }
 
-        inline constexpr usize token_kind_count =
-            static_cast<usize>(frontend::Token::Kind::punc_ellipsis) + 1;
+        inline constexpr usize token_kind_count = static_cast<usize>(frontend::Token::Kind::punc_ellipsis) + 1;
 
         struct TrieNode {
             std::array<int, token_kind_count> edges{};
@@ -364,7 +447,8 @@ namespace intermediate {
             TrieNode() { edges.fill(-1); }
         };
 
-        template <typename... Exprs> struct Dispatch {
+        template <typename... Exprs>
+        struct Dispatch {
             using AST = AbstractSyntaxTree<Exprs...>;
             using Handler = core::Result<Expr::ID> (*)(Parser&, AST&);
             using PrefixMatcher = bool (*)(Parser&);
@@ -385,7 +469,7 @@ namespace intermediate {
                     return edge;
                 }
 
-                template<frontend::Token::Kind Kind>
+                template <frontend::Token::Kind Kind>
                 bool insert(grammar::Token<Kind>, int& node) {
                     if constexpr (Kind == frontend::Token::Kind::none) {
                         return false;
@@ -409,68 +493,89 @@ namespace intermediate {
                     node = next;
                     return false;
                 }
-                template<typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator>
-                bool insert(grammar::DelimitedList<Rule, Separator, Terminator>, int&) { return false; }
-                template<auto Member, typename Rule>
+                template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator>
+                bool insert(grammar::DelimitedList<Rule, Separator, Terminator>, int&) {
+                    return false;
+                }
+                template <auto Member, typename Rule>
                 bool insert(grammar::Capture<Member, Rule> capture, int& node) {
                     return insert(capture.rule, node);
                 }
-                template<std::size_t Index, typename... Rules>
+                template <std::size_t Index, typename... Rules>
                 bool insert_sequence(const grammar::Sequence<Rules...>& sequence, int& node) {
-                    if constexpr (Index == sizeof...(Rules)) return true;
-                    else if (!insert(std::get<Index>(sequence.rules), node)) return false;
-                    else return insert_sequence<Index + 1>(sequence, node);
+                    if constexpr (Index == sizeof...(Rules)) {
+                        return true;
+                    } else if (!insert(std::get<Index>(sequence.rules), node)) {
+                        return false;
+                    } else {
+                        return insert_sequence<Index + 1>(sequence, node);
+                    }
                 }
-                template<typename... Rules>
+                template <typename... Rules>
                 bool insert(grammar::Sequence<Rules...> sequence, int& node) {
                     return insert_sequence<0>(sequence, node);
                 }
 
-                template<typename Node>
+                template <typename Node>
                 void add() {
                     if constexpr (requires(Parser& parser) { Node::matches_special_prefix(parser); }) {
-                        special_handlers.emplace_back(&Node::matches_special_prefix,
-                            &parse_node<Node, AST>);
+                        special_handlers.emplace_back(&Node::matches_special_prefix, &parse_node<Node, AST>);
                     }
                     if constexpr (requires { Node::grammar; }) {
-                        if (is_disabled_grammar(Node::grammar)) return;
+                        if (is_disabled_grammar(Node::grammar)) {
+                            return;
+                        }
                     }
                     const int handler_index = static_cast<int>(handlers.size());
                     handlers.push_back(&parse_node<Node, AST>);
                     int node = 0;
                     insert(Node::grammar, node);
-                    if (nodes[static_cast<usize>(node)].handler >= 0)
+                    if (nodes[static_cast<usize>(node)].handler >= 0) {
                         throw std::logic_error("Ambiguous identical grammar productions");
+                    }
                     nodes[static_cast<usize>(node)].handler = handler_index;
                 }
 
-                template<frontend::Token::Kind Kind>
+                template <frontend::Token::Kind Kind>
                 static constexpr bool is_disabled_grammar(grammar::Token<Kind>) {
                     return Kind == frontend::Token::Kind::none;
                 }
-                template<typename Rule>
-                static constexpr bool is_disabled_grammar(const Rule&) { return false; }
+                template <typename Rule>
+                static constexpr bool is_disabled_grammar(const Rule&) {
+                    return false;
+                }
 
                 Registry() { (add<Exprs>(), ...); }
             };
 
-            static const Registry& registry() { static const Registry value; return value; }
+            static const Registry& registry() {
+                static const Registry value;
+                return value;
+            }
 
             static core::Result<Expr::ID> parse(Parser& parser, AST& ast) {
                 const auto& grammar = registry();
                 for (const auto& [matches_prefix, handler] : grammar.special_handlers) {
-                    if (matches_prefix(parser)) return handler(parser, ast);
+                    if (matches_prefix(parser)) {
+                        return handler(parser, ast);
+                    }
                 }
                 int node = 0;
                 int selected = grammar.nodes[0].handler;
                 for (usize offset = 0;; ++offset) {
                     auto kind = parser.peek_kind(offset);
-                    if (!kind) break;
+                    if (!kind) {
+                        break;
+                    }
                     const int next = grammar.nodes[static_cast<usize>(node)].edges[static_cast<usize>(*kind)];
-                    if (next < 0) break;
+                    if (next < 0) {
+                        break;
+                    }
                     node = next;
                     const int handler = grammar.nodes[static_cast<usize>(node)].handler;
-                    if (handler >= 0) selected = handler;
+                    if (handler >= 0) {
+                        selected = handler;
+                    }
                 }
                 if (selected < 0) {
                     return std::unexpected(core::Error(core::ErrorCode::UnregisteredExpression, parser.current_span()));
@@ -479,58 +584,94 @@ namespace intermediate {
                 auto before = parser.position();
                 auto id = grammar.handlers[static_cast<usize>(selected)](parser, ast);
 
-                if (!id) return std::unexpected(id.error());
+                if (!id) {
+                    return std::unexpected(id.error());
+                }
                 if (parser.position() == before) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(), "Parser made no progress"));
+                    return std::unexpected(
+                        core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(), "Parser made no progress"));
                 }
 
                 return id;
             }
         };
 
-        template<typename AST, typename State>
+        template <typename AST, typename State>
         core::Result<void> evaluate(grammar::CompoundBlock, Parser& parser, AST& ast, State&, std::vector<Expr::ID>& body) {
             auto open = parser.expect(frontend::Token::Kind::punc_lbrace);
-            if (!open) return std::unexpected(open.error());
+            if (!open) {
+                return std::unexpected(open.error());
+            }
 
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
                 auto parsed = parse_statement(parser, ast);
-                if (!parsed) return std::unexpected(parsed.error());
+                if (!parsed) {
+                    return std::unexpected(parsed.error());
+                }
                 body.push_back(*parsed);
             }
 
             auto close = parser.expect(frontend::Token::Kind::punc_rbrace);
-            if (!close) return std::unexpected(close.error());
+            if (!close) {
+                return std::unexpected(close.error());
+            }
             return {};
         }
 
         inline int binary_precedence(frontend::Token::Kind kind) {
             using Kind = frontend::Token::Kind;
             switch (kind) {
-            case Kind::punc_equal: case Kind::punc_plusequal: case Kind::punc_minusequal:
-            case Kind::punc_starequal: case Kind::punc_slashequal: case Kind::punc_percentequal:
-            case Kind::punc_ampersandequal: case Kind::punc_pipeequal: case Kind::punc_caretequal:
-            case Kind::punc_lchevron_lchevron_equal: case Kind::punc_rchevron_rchevron_equal: return 0;
-            case Kind::punc_pipepipe: return 2;
-            case Kind::punc_ampersandampersand: return 3;
-            case Kind::punc_pipe: return 4;
-            case Kind::punc_caret: return 5;
-            case Kind::punc_ampersand: return 6;
-            case Kind::punc_equalequal: case Kind::punc_exclamationequal: return 7;
-            case Kind::punc_lchevron: case Kind::punc_rchevron:
-            case Kind::punc_lchevron_equal: case Kind::punc_rchevron_equal: return 8;
-            case Kind::punc_spaceship: return 9;
-            case Kind::punc_lchevron_lchevron: case Kind::punc_rchevron_rchevron: return 10;
-            case Kind::punc_plus: case Kind::punc_minus: return 11;
-            case Kind::punc_star: case Kind::punc_slash: case Kind::punc_percent: return 12;
-            default: return -1;
+            case Kind::punc_equal:
+            case Kind::punc_plusequal:
+            case Kind::punc_minusequal:
+            case Kind::punc_starequal:
+            case Kind::punc_slashequal:
+            case Kind::punc_percentequal:
+            case Kind::punc_ampersandequal:
+            case Kind::punc_pipeequal:
+            case Kind::punc_caretequal:
+            case Kind::punc_lchevron_lchevron_equal:
+            case Kind::punc_rchevron_rchevron_equal:
+                return 0;
+            case Kind::punc_pipepipe:
+                return 2;
+            case Kind::punc_ampersandampersand:
+                return 3;
+            case Kind::punc_pipe:
+                return 4;
+            case Kind::punc_caret:
+                return 5;
+            case Kind::punc_ampersand:
+                return 6;
+            case Kind::punc_equalequal:
+            case Kind::punc_exclamationequal:
+                return 7;
+            case Kind::punc_lchevron:
+            case Kind::punc_rchevron:
+            case Kind::punc_lchevron_equal:
+            case Kind::punc_rchevron_equal:
+                return 8;
+            case Kind::punc_spaceship:
+                return 9;
+            case Kind::punc_lchevron_lchevron:
+            case Kind::punc_rchevron_rchevron:
+                return 10;
+            case Kind::punc_plus:
+            case Kind::punc_minus:
+                return 11;
+            case Kind::punc_star:
+            case Kind::punc_slash:
+            case Kind::punc_percent:
+                return 12;
+            default:
+                return -1;
             }
         }
 
-        template<typename AST>
+        template <typename AST>
         core::Result<Expr::ID> parse_binary_expression(Parser& parser, AST& ast, int minimum_precedence) {
-            core::Result<Expr::ID> left = std::unexpected(
-                core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
+            core::Result<Expr::ID> left =
+                std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span()));
             const bool requests_mutable_access = parser.match(frontend::Token::Kind::punc_at);
             const auto next_kind = parser.peek_kind();
             bool cast_expression = false;
@@ -545,8 +686,7 @@ namespace intermediate {
                 if (type_kind) {
                     for (const frontend::Token::Kind candidate : grammar::type_name_kinds) {
                         if (*type_kind == candidate && *type_kind != frontend::Token::Kind::kw_const &&
-                            *type_kind != frontend::Token::Kind::kw_mut &&
-                            *type_kind != frontend::Token::Kind::identifier) {
+                            *type_kind != frontend::Token::Kind::kw_mut && *type_kind != frontend::Token::Kind::identifier) {
                             known_type = true;
                             break;
                         }
@@ -569,80 +709,113 @@ namespace intermediate {
                     if (parser.peek_kind(type_offset) == frontend::Token::Kind::punc_rparen) {
                         ++type_offset;
                         const auto operand_kind = parser.peek_kind(type_offset);
-                        cast_expression = operand_kind &&
-                            *operand_kind != frontend::Token::Kind::punc_semicolon &&
-                            *operand_kind != frontend::Token::Kind::punc_comma &&
-                            *operand_kind != frontend::Token::Kind::punc_colon &&
-                            *operand_kind != frontend::Token::Kind::punc_rparen &&
-                            *operand_kind != frontend::Token::Kind::punc_rbracket;
+                        cast_expression = operand_kind && *operand_kind != frontend::Token::Kind::punc_semicolon &&
+                                          *operand_kind != frontend::Token::Kind::punc_comma &&
+                                          *operand_kind != frontend::Token::Kind::punc_colon &&
+                                          *operand_kind != frontend::Token::Kind::punc_rparen &&
+                                          *operand_kind != frontend::Token::Kind::punc_rbracket;
                     }
                 }
             }
             if (cast_expression) {
                 auto open = parser.expect(frontend::Token::Kind::punc_lparen);
-                if (!open) return std::unexpected(open.error());
+                if (!open) {
+                    return std::unexpected(open.error());
+                }
                 auto target_type = parse_type_name(parser);
-                if (!target_type) return std::unexpected(target_type.error());
+                if (!target_type) {
+                    return std::unexpected(target_type.error());
+                }
                 auto close = parser.expect(frontend::Token::Kind::punc_rparen);
-                if (!close) return std::unexpected(close.error());
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
                 auto operand = parse_binary_expression(parser, ast, 13);
-                if (!operand) return std::unexpected(operand.error());
+                if (!operand) {
+                    return std::unexpected(operand.error());
+                }
                 left = ast.template emplace<CastExpr>(CastExpr{std::move(*target_type), *operand});
-            } else if (next_kind && (*next_kind == frontend::Token::Kind::punc_plus ||
-                              *next_kind == frontend::Token::Kind::punc_minus ||
-                              *next_kind == frontend::Token::Kind::punc_plusplus ||
-                              *next_kind == frontend::Token::Kind::punc_minusminus ||
-                              *next_kind == frontend::Token::Kind::punc_star ||
-                              *next_kind == frontend::Token::Kind::punc_ampersand ||
-                              *next_kind == frontend::Token::Kind::punc_dollar ||
-                              *next_kind == frontend::Token::Kind::punc_exclamation ||
-                              *next_kind == frontend::Token::Kind::punc_tilde)) {
+            } else if (next_kind &&
+                       (*next_kind == frontend::Token::Kind::punc_plus || *next_kind == frontend::Token::Kind::punc_minus ||
+                        *next_kind == frontend::Token::Kind::punc_plusplus ||
+                        *next_kind == frontend::Token::Kind::punc_minusminus ||
+                        *next_kind == frontend::Token::Kind::punc_star ||
+                        *next_kind == frontend::Token::Kind::punc_ampersand ||
+                        *next_kind == frontend::Token::Kind::punc_dollar ||
+                        *next_kind == frontend::Token::Kind::punc_exclamation ||
+                        *next_kind == frontend::Token::Kind::punc_tilde)) {
                 auto operation = parser.consume();
-                if (!operation) return std::unexpected(operation.error());
+                if (!operation) {
+                    return std::unexpected(operation.error());
+                }
                 auto operand = parse_binary_expression(parser, ast, 13);
-                if (!operand) return std::unexpected(operand.error());
+                if (!operand) {
+                    return std::unexpected(operand.error());
+                }
                 left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *operand});
             } else if (parser.match(frontend::Token::Kind::punc_lparen)) {
                 left = parse_expression(parser, ast);
-                if (!left) return std::unexpected(left.error());
+                if (!left) {
+                    return std::unexpected(left.error());
+                }
                 auto close = parser.expect(frontend::Token::Kind::punc_rparen);
-                if (!close) return std::unexpected(close.error());
+                if (!close) {
+                    return std::unexpected(close.error());
+                }
             } else if (next_kind == frontend::Token::Kind::kw_this) {
                 auto name = parser.expect(frontend::Token::Kind::kw_this);
-                if (!name) return std::unexpected(name.error());
+                if (!name) {
+                    return std::unexpected(name.error());
+                }
                 left = ast.template emplace<NameExpr>(NameExpr{name->text, parser.span(*name)});
             } else {
                 left = [&]<typename... Ts>(std::tuple<Ts...>*) {
                     return Dispatch<Ts...>::parse(parser, ast);
                 }(static_cast<typename AST::Types*>(nullptr));
-                if (!left) return std::unexpected(left.error());
+                if (!left) {
+                    return std::unexpected(left.error());
+                }
             }
 
             left = parse_member_access(parser, ast, *left, requests_mutable_access);
-            if (!left) return std::unexpected(left.error());
+            if (!left) {
+                return std::unexpected(left.error());
+            }
 
             while (parser.check(frontend::Token::Kind::punc_plusplus) ||
                    parser.check(frontend::Token::Kind::punc_minusminus)) {
                 auto operation = parser.consume();
-                if (!operation) return std::unexpected(operation.error());
+                if (!operation) {
+                    return std::unexpected(operation.error());
+                }
                 left = ast.template emplace<UnaryExpr>(UnaryExpr{operation->kind, *left, true});
             }
 
             while (!parser.eof()) {
                 const auto kind = parser.peek_kind();
-                if (!kind) break;
+                if (!kind) {
+                    break;
+                }
                 if (*kind == frontend::Token::Kind::punc_question && minimum_precedence <= 1) {
                     left = parse_conditional_expression(parser, ast, *left);
-                    if (!left) return std::unexpected(left.error());
+                    if (!left) {
+                        return std::unexpected(left.error());
+                    }
                     continue;
                 }
                 const int precedence = binary_precedence(*kind);
-                if (precedence < minimum_precedence) break;
+                if (precedence < minimum_precedence) {
+                    break;
+                }
                 auto operation = parser.consume();
-                if (!operation) return std::unexpected(operation.error());
+                if (!operation) {
+                    return std::unexpected(operation.error());
+                }
                 const bool assignment = precedence == 0;
                 auto right = parse_binary_expression(parser, ast, assignment ? 0 : precedence + 1);
-                if (!right) return std::unexpected(right.error());
+                if (!right) {
+                    return std::unexpected(right.error());
+                }
                 if (assignment) {
                     left = ast.template emplace<AssignmentExpr>(AssignmentExpr{*left, operation->kind, *right});
                 } else {
@@ -652,33 +825,40 @@ namespace intermediate {
             return left;
         }
 
-        template<typename AST>
+        template <typename AST>
         core::Result<Expr::ID> parse_expression(Parser& parser, AST& ast) {
+            const usize start = parser.current_span().offset;
             auto left = parse_assignment_expression(parser, ast);
-            if (!left) return std::unexpected(left.error());
+            if (!left) {
+                return std::unexpected(left.error());
+            }
             while (parser.match(frontend::Token::Kind::punc_comma)) {
                 auto right = parse_assignment_expression(parser, ast);
-                if (!right) return std::unexpected(right.error());
-                left = ast.template emplace<BinaryExpr>(BinaryExpr{
-                    *left, frontend::Token::Kind::punc_comma, *right});
+                if (!right) {
+                    return std::unexpected(right.error());
+                }
+                left = ast.template emplace<BinaryExpr>(BinaryExpr{*left, frontend::Token::Kind::punc_comma, *right});
             }
+            left->span = parser.span_from(start);
             return left;
         }
 
-        template<typename AST>
+        template <typename AST>
         core::Result<Expr::ID> parse_assignment_expression(Parser& parser, AST& ast) {
             return parse_binary_expression(parser, ast, 0);
         }
 
     } // namespace detail
 
-    template<typename AST> struct ParseResult {
+    template <typename AST>
+    struct ParseResult {
         AST ast;
         core::Diagnostics diagnostics;
         explicit operator bool() const noexcept { return diagnostics.ok(); }
     };
 
-    template <typename... Exprs> ParseResult<AbstractSyntaxTree<Exprs...>> parse(const frontend::TokenBuffer& tokens) {
+    template <typename... Exprs>
+    ParseResult<AbstractSyntaxTree<Exprs...>> parse(const frontend::TokenBuffer& tokens) {
         ParseResult<AbstractSyntaxTree<Exprs...>> result;
         detail::Parser parser(tokens, result.diagnostics);
 
@@ -691,7 +871,9 @@ namespace intermediate {
             }
             if (!parser.eof() && parser.position() == before) {
                 auto consumed = parser.consume();
-                if (!consumed) parser.report(std::move(consumed.error()));
+                if (!consumed) {
+                    parser.report(std::move(consumed.error()));
+                }
             }
         }
 

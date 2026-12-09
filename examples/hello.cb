@@ -1,8 +1,9 @@
-
-extern "C" fn puts(const char* text);
+extern "C" fn puts(const char* str) -> i32;
 
 fn main() -> i32 {
-    puts("Hello world!");
-    i32 status = 0;
-    return status;
+    for (i32 i = 0; i < 5; ++i) {
+        puts("Hello from Cinnabar!");
+    }
+
+    return 0;
 }

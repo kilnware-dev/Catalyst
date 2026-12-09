@@ -1,19 +1,22 @@
 #pragma once
 
-
 #include "types.hpp"
 
 #include <stdexcept>
 
-template<typename T, typename vnum = u32> 
+template <typename T, typename vnum = u32>
 class identifier {
   public:
     identifier() = default;
     identifier(vnum value) : value(value) {}
 
-    explicit operator bool() const noexcept {
-        return value != 0;
-    }
+    bool operator==(const identifier&) const = default;
+
+    struct Hash {
+        usize operator()(identifier id) const noexcept { return static_cast<usize>(id.value); }
+    };
+
+    explicit operator bool() const noexcept { return value != 0; }
 
     // Identifier values are one-based so a default constructed value is invalid.
     // This converts a valid identifier to its zero-based container index.
@@ -27,4 +30,3 @@ class identifier {
   private:
     vnum value{};
 };
-

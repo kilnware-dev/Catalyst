@@ -3,13 +3,13 @@
 #include "intermediate/cinnabar_ast.hpp"
 #include "intermediate/semantic.hpp"
 
-#include <filesystem>
 #include <chrono>
+#include <exception>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
-#include <exception>
 #include <string>
 #include <string_view>
 
@@ -19,8 +19,8 @@ namespace {
         explicit StageTimer(std::string_view name) : name(name), start(std::chrono::steady_clock::now()) {}
 
         ~StageTimer() {
-            const double elapsed = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - start).count();
+            const double elapsed =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             std::cerr << "[timing] " << name << ": " << std::fixed << std::setprecision(2) << elapsed << " ms\n";
         }
 
@@ -28,7 +28,7 @@ namespace {
         std::string_view name;
         std::chrono::steady_clock::time_point start;
     };
-}
+} // namespace
 
 int main(int argc, char** argv) {
     if (argc != 2 && argc != 4) {

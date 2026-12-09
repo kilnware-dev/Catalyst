@@ -1,7 +1,7 @@
 #pragma once
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 using uchar = unsigned char;
 using u08 = std::uint8_t;

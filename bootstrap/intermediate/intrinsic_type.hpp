@@ -1,20 +1,18 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "intermediate/type_qualifiers.hpp"
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string_view>
 
 namespace intermediate {
 
-    enum class IntrinsicTypeId {
-        initializer_list
-    };
+    enum class IntrinsicTypeId { initializer_list };
 
-    enum class IntrinsicTypeLowering {
-        sequence_descriptor
-    };
+    enum class IntrinsicTypeLowering { sequence_descriptor };
 
     struct IntrinsicTypeDescriptor {
         IntrinsicTypeId id;
@@ -31,44 +29,34 @@ namespace intermediate {
     };
 
     inline constexpr std::array intrinsic_type_descriptors{
-        IntrinsicTypeDescriptor{
-            IntrinsicTypeId::initializer_list,
-            "initializer_list",
-            1,
-            false,
-            false,
-            false,
-            false,
-            false,
-            true,
-            true,
-            IntrinsicTypeLowering::sequence_descriptor
-        }
-    };
+        IntrinsicTypeDescriptor{IntrinsicTypeId::initializer_list, "initializer_list", 1, false, false, false, false, false,
+                                true, true, IntrinsicTypeLowering::sequence_descriptor}};
 
     inline constexpr const IntrinsicTypeDescriptor* find_intrinsic_type(std::string_view name) {
         for (const IntrinsicTypeDescriptor& descriptor : intrinsic_type_descriptors) {
-            if (descriptor.name == name) return &descriptor;
+            if (descriptor.name == name) {
+                return &descriptor;
+            }
         }
         return nullptr;
     }
 
     inline constexpr const IntrinsicTypeDescriptor* find_intrinsic_type(IntrinsicTypeId id) {
         for (const IntrinsicTypeDescriptor& descriptor : intrinsic_type_descriptors) {
-            if (descriptor.id == id) return &descriptor;
+            if (descriptor.id == id) {
+                return &descriptor;
+            }
         }
         return nullptr;
     }
 
-    inline constexpr bool valid_intrinsic_type_application(
-        const IntrinsicTypeDescriptor& intrinsic, usize argument_count,
-        bool is_const, bool is_mutable_qualified, usize pointer_depth,
-        bool has_arrays, bool is_slice) {
+    inline constexpr bool valid_intrinsic_type_application(const IntrinsicTypeDescriptor& intrinsic, usize argument_count,
+                                                           const TypeQualifiers& qualifiers, usize pointer_depth,
+                                                           std::span<const usize> array_extents) {
         return argument_count == intrinsic.argument_count &&
-            (intrinsic.permits_qualifiers || (!is_const && !is_mutable_qualified)) &&
-            (intrinsic.permits_pointers || pointer_depth == 0) &&
-            (intrinsic.permits_arrays || !has_arrays) &&
-            (intrinsic.permits_slices || !is_slice);
+               (intrinsic.permits_qualifiers || (!qualifiers.object_is_const() && !qualifiers.has_mutable_access())) &&
+               (intrinsic.permits_pointers || pointer_depth == 0) && (intrinsic.permits_arrays || array_extents.empty()) &&
+               (intrinsic.permits_slices || !qualifiers.is_slice());
     }
 
 } // namespace intermediate
