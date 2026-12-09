@@ -259,6 +259,16 @@ namespace intermediate::ir {
             return intern_type(std::move(resolved));
         }
 
+        // Deduction is exact and only updates the caller's bindings when the full pattern matches.
+        bool deduce_type(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) const {
+            TypeSubstitution candidate = substitution;
+            if (!deduce_type_into(pattern, argument, candidate)) {
+                return false;
+            }
+            substitution = std::move(candidate);
+            return true;
+        }
+
         const Function* find_function(FunctionDeclId id) const {
             if (!id) {
                 return nullptr;
@@ -271,6 +281,66 @@ namespace intermediate::ir {
         }
 
       private:
+        bool deduce_type_into(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) const {
+            const Type* actual = find_type(argument);
+            if (actual == nullptr || actual->pointer_depth != pattern.pointer_depth ||
+                actual->array_extents != pattern.array_extents ||
+                (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+                return false;
+            }
+
+            if (const auto* parameter = std::get_if<TemplateParameterId>(&pattern.base)) {
+                Type deduced = *actual;
+                deduced.id = {};
+                deduced.pointer_depth = 0;
+                deduced.array_extents.clear();
+                if (pattern.qualifiers) {
+                    deduced.qualifiers = {};
+                }
+                const TypeId deduced_id = find_canonical_type(deduced);
+                if (!deduced_id) {
+                    return false;
+                }
+                const auto existing = substitution.find(*parameter);
+                if (existing != substitution.end()) {
+                    return existing->second == deduced_id;
+                }
+                substitution.emplace(*parameter, deduced_id);
+                return true;
+            }
+
+            const Type* expected = find_type(std::get<TypeId>(pattern.base));
+            if (expected == nullptr || expected->kind != actual->kind || expected->builtin != actual->builtin ||
+                expected->unresolved_name != actual->unresolved_name || expected->class_type != actual->class_type ||
+                expected->intrinsic_type != actual->intrinsic_type ||
+                expected->template_parameter != actual->template_parameter ||
+                actual->type_arguments.size() != pattern.type_arguments.size()) {
+                return false;
+            }
+
+            Type base = *actual;
+            base.pointer_depth = 0;
+            base.array_extents.clear();
+            base.qualifiers = {};
+            base.type_arguments.clear();
+            const TypeId base_id = find_canonical_type(base);
+            if (base_id != std::get<TypeId>(pattern.base)) {
+                return false;
+            }
+
+            for (usize index = 0; index < pattern.type_arguments.size(); ++index) {
+                if (!deduce_type_into(pattern.type_arguments[index], actual->type_arguments[index], substitution)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        TypeId find_canonical_type(const Type& type) const {
+            const auto found = type_ids.find(type);
+            return found == type_ids.end() ? TypeId{} : found->second;
+        }
+
         struct ExpressionKey {
             Expr::Kind kind;
             Expr::Index index;
