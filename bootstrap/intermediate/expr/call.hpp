@@ -3,7 +3,6 @@
 #include "intermediate/parser.hpp"
 
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace intermediate {
@@ -17,7 +16,7 @@ namespace intermediate {
         bool receiver_requires_mutable_access = false;
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
-        std::optional<std::string> selected_link_name;
+        std::optional<FunctionDeclId> selected_function;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };
@@ -89,7 +88,7 @@ namespace intermediate {
         core::SourceSpan callee_span{};
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
-        std::optional<std::string> selected_link_name;
+        std::optional<FunctionDeclId> selected_function;
 
         static constexpr auto grammar = grammar::sequence(
             grammar::capture<&CallExpr::callee>(grammar::token<Kind::identifier>()), grammar::token<Kind::punc_lparen>(),

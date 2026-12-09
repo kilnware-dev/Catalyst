@@ -7,7 +7,6 @@
 
 #include <limits>
 #include <optional>
-#include <string>
 #include <vector>
 
 namespace intermediate {
@@ -21,7 +20,7 @@ namespace intermediate {
     };
 
     struct ArrayElementInitializationPlan {
-        std::string constructor;
+        FunctionDeclId constructor_id;
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
     };
@@ -36,8 +35,8 @@ namespace intermediate {
         std::vector<Expr::ID> direct_arguments;
         bool has_direct_initializer = false;
         bool is_inferred = false;
-        std::optional<std::string> selected_constructor;
-        std::optional<std::string> selected_array_element_constructor;
+        std::optional<FunctionDeclId> selected_constructor_id;
+        std::optional<FunctionDeclId> selected_array_element_constructor_id;
         std::vector<ArrayElementInitializationPlan> array_element_initialization_plan;
 
         static constexpr auto grammar = grammar::type_name();

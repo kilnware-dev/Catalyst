@@ -22,6 +22,8 @@ namespace intermediate {
 
     enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
 
+    using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
+
     struct TypeSyntax {
         TypeSyntax() = default;
         explicit TypeSyntax(core::BuiltinType type) : name(core::builtin_type_name(type)), builtin(type) {}

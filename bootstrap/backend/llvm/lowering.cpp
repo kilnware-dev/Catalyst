@@ -108,6 +108,14 @@ namespace backend {
         auto& context = module.getContext();
         const auto& interner = tokens.string_interner();
         llvm::IRBuilder<> builder(context);
+        const auto find_function_declaration = [&](intermediate::FunctionDeclId id) -> const intermediate::FunctionDecl* {
+            const intermediate::ir::Function* function = program.find_function(id);
+            return function ? &ast.get<intermediate::FunctionDecl>(function->syntax_declaration) : nullptr;
+        };
+        const auto find_function_link_name = [&](intermediate::FunctionDeclId id) -> const std::string* {
+            const intermediate::ir::Function* function = program.find_function(id);
+            return function ? &function->link_name : nullptr;
+        };
 
         std::unordered_map<frontend::Token::Symbol, llvm::StructType*, frontend::Token::Symbol::Hash> class_types;
         std::vector<llvm::StructType*> class_layouts(program.classes.size(), nullptr);
@@ -502,7 +510,9 @@ namespace backend {
                     if (!candidate.is_destructor) {
                         continue;
                     }
-                    llvm::Function* destructor = module.getFunction(candidate.link_name(interner));
+                    const intermediate::FunctionDeclId destructor_id{static_cast<u32>(method.function.index.index())};
+                    const std::string* destructor_name = find_function_link_name(destructor_id);
+                    llvm::Function* destructor = destructor_name ? module.getFunction(*destructor_name) : nullptr;
                     if (!destructor || destructor->arg_size() != 1) {
                         return std::unexpected(unsupported("Invalid destructor declaration"));
                     }
@@ -579,24 +589,22 @@ namespace backend {
                     return local->second.type;
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
-                    const std::string name(interner.find(ast.get<intermediate::CallExpr>(id).callee));
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == name) {
-                            return candidate.return_type;
+                    const auto& call = ast.get<intermediate::CallExpr>(id);
+                    if (call.selected_function) {
+                        if (const auto* declaration = find_function_declaration(*call.selected_function)) {
+                            return declaration->return_type;
                         }
                     }
-                    return std::unexpected(unsupported("Unknown function result type: " + name));
+                    return std::unexpected(unsupported("Unknown function result type"));
                 }
                 if (ast.is<intermediate::AssignmentExpr>(id)) {
                     return type_of(ast.get<intermediate::AssignmentExpr>(id).target);
                 }
                 if (ast.is<intermediate::BinaryExpr>(id)) {
                     const auto& binary = ast.get<intermediate::BinaryExpr>(id);
-                    if (binary.selected_link_name) {
-                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                            if (candidate.link_name(interner) == *binary.selected_link_name) {
-                                return candidate.return_type;
-                            }
+                    if (binary.selected_function) {
+                        if (const auto* declaration = find_function_declaration(*binary.selected_function)) {
+                            return declaration->return_type;
                         }
                         return std::unexpected(unsupported("Selected binary operator metadata is missing"));
                     }
@@ -624,13 +632,11 @@ namespace backend {
                 }
                 if (ast.is<intermediate::OperatorCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::OperatorCallExpr>(id);
-                    if (!call.selected_link_name) {
+                    if (!call.selected_function) {
                         return std::unexpected(unsupported("Explicit operator call has no selected overload"));
                     }
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == *call.selected_link_name) {
-                            return candidate.return_type;
-                        }
+                    if (const auto* declaration = find_function_declaration(*call.selected_function)) {
+                        return declaration->return_type;
                     }
                     return std::unexpected(unsupported("Selected operator overload metadata is missing"));
                 }
@@ -669,11 +675,9 @@ namespace backend {
                 }
                 if (ast.is<intermediate::UnaryExpr>(id)) {
                     const auto& unary = ast.get<intermediate::UnaryExpr>(id);
-                    if (unary.selected_link_name) {
-                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                            if (candidate.link_name(interner) == *unary.selected_link_name) {
-                                return candidate.return_type;
-                            }
+                    if (unary.selected_function) {
+                        if (const auto* declaration = find_function_declaration(*unary.selected_function)) {
+                            return declaration->return_type;
                         }
                         return std::unexpected(unsupported("Selected unary operator metadata is missing"));
                     }
@@ -736,13 +740,11 @@ namespace backend {
                 }
                 if (ast.is<intermediate::MemberCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::MemberCallExpr>(id);
-                    if (!call.selected_link_name) {
+                    if (!call.selected_function) {
                         return std::unexpected(unsupported("Member call has no selected overload"));
                     }
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == *call.selected_link_name) {
-                            return candidate.return_type;
-                        }
+                    if (const auto* declaration = find_function_declaration(*call.selected_function)) {
+                        return declaration->return_type;
                     }
                     return std::unexpected(unsupported("Selected member overload metadata is missing"));
                 }
@@ -1193,10 +1195,11 @@ namespace backend {
                 }
                 if (ast.is<intermediate::OperatorCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::OperatorCallExpr>(id);
-                    if (!call.selected_link_name) {
+                    if (!call.selected_function) {
                         return std::unexpected(unsupported("Explicit operator call has no selected overload"));
                     }
-                    llvm::Function* target = module.getFunction(*call.selected_link_name);
+                    const std::string* name = find_function_link_name(*call.selected_function);
+                    llvm::Function* target = name ? module.getFunction(*name) : nullptr;
                     if (!target) {
                         return std::unexpected(unsupported("Selected operator overload is missing from the module"));
                     }
@@ -1208,13 +1211,7 @@ namespace backend {
                     if (operands.size() != target->arg_size()) {
                         return std::unexpected(unsupported("Selected operator overload arity mismatch"));
                     }
-                    const intermediate::FunctionDecl* declaration = nullptr;
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == *call.selected_link_name) {
-                            declaration = &candidate;
-                            break;
-                        }
-                    }
+                    const intermediate::FunctionDecl* declaration = find_function_declaration(*call.selected_function);
                     if (!declaration || declaration->parameters.size() != operands.size()) {
                         return std::unexpected(unsupported("Selected operator parameter metadata is missing"));
                     }
@@ -1323,16 +1320,16 @@ namespace backend {
                         return emit(expression.operand, expected);
                     }
                     const intermediate::FunctionDecl* selected_operator = nullptr;
-                    bool ambiguous_operator = false;
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (!expression.selected_link_name ||
-                            candidate.link_name(interner) != *expression.selected_link_name) {
-                            continue;
-                        }
-                        if (!candidate.operator_kind || *candidate.operator_kind != expression.operation ||
-                            candidate.parameters.size() != 1) {
-                            continue;
-                        }
+                    if (expression.selected_function) {
+                        selected_operator = find_function_declaration(*expression.selected_function);
+                    }
+                    if (selected_operator &&
+                        (!selected_operator->operator_kind || *selected_operator->operator_kind != expression.operation ||
+                         selected_operator->parameters.size() != 1)) {
+                        selected_operator = nullptr;
+                    }
+                    if (selected_operator) {
+                        const intermediate::FunctionDecl& candidate = *selected_operator;
                         const auto& parameter_type = candidate.parameters.front().type;
                         bool matches = false;
                         const bool requires_mutable = candidate.has_object_parameter
@@ -1362,18 +1359,16 @@ namespace backend {
                                           !(operand_type->qualifiers.object_is_const() && operand_type->pointer_depth == 0);
                             }
                         }
-                        if (matches) {
-                            if (selected_operator) {
-                                ambiguous_operator = true;
-                            }
-                            selected_operator = &candidate;
+                        if (!matches) {
+                            selected_operator = nullptr;
                         }
                     }
-                    if (ambiguous_operator) {
-                        return std::unexpected(unsupported("Ambiguous unary operator overload"));
-                    }
                     if (selected_operator) {
-                        const std::string name(selected_operator->link_name(interner));
+                        const std::string* selected_name = find_function_link_name(*expression.selected_function);
+                        if (!selected_name) {
+                            return std::unexpected(unsupported("Selected unary operator metadata is missing"));
+                        }
+                        const std::string& name = *selected_name;
                         llvm::Function* target = module.getFunction(name);
                         if (!target) {
                             return std::unexpected(unsupported("Missing unary operator function: " + name));
@@ -1659,33 +1654,31 @@ namespace backend {
                                !(operand_type->qualifiers.object_is_const() && operand_type->pointer_depth == 0);
                     };
                     const intermediate::FunctionDecl* selected_operator = nullptr;
-                    bool ambiguous_operator = false;
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (!expression.selected_link_name ||
-                            candidate.link_name(interner) != *expression.selected_link_name) {
-                            continue;
-                        }
-                        if (!candidate.operator_kind || *candidate.operator_kind != operation ||
-                            candidate.parameters.size() != 2) {
-                            continue;
-                        }
+                    if (expression.selected_function) {
+                        selected_operator = find_function_declaration(*expression.selected_function);
+                    }
+                    if (selected_operator &&
+                        (!selected_operator->operator_kind || *selected_operator->operator_kind != operation ||
+                         selected_operator->parameters.size() != 2)) {
+                        selected_operator = nullptr;
+                    }
+                    if (selected_operator) {
+                        const intermediate::FunctionDecl& candidate = *selected_operator;
                         const bool left_mutable = candidate.has_object_parameter
                                                       ? candidate.object_is_mutable
                                                       : candidate.parameters[0].type.qualifiers.has_mutable_access();
-                        if (matches_operator_operand(expression.left, candidate.parameters[0].type, left_mutable) &&
-                            matches_operator_operand(expression.right, candidate.parameters[1].type,
-                                                     candidate.parameters[1].type.qualifiers.has_mutable_access())) {
-                            if (selected_operator) {
-                                ambiguous_operator = true;
-                            }
-                            selected_operator = &candidate;
+                        if (!matches_operator_operand(expression.left, candidate.parameters[0].type, left_mutable) ||
+                            !matches_operator_operand(expression.right, candidate.parameters[1].type,
+                                                      candidate.parameters[1].type.qualifiers.has_mutable_access())) {
+                            selected_operator = nullptr;
                         }
                     }
-                    if (ambiguous_operator) {
-                        return std::unexpected(unsupported("Ambiguous binary operator overload"));
-                    }
                     if (selected_operator) {
-                        const std::string name(selected_operator->link_name(interner));
+                        const std::string* selected_name = find_function_link_name(*expression.selected_function);
+                        if (!selected_name) {
+                            return std::unexpected(unsupported("Selected binary operator metadata is missing"));
+                        }
+                        const std::string& name = *selected_name;
                         llvm::Function* target = module.getFunction(name);
                         if (!target) {
                             return std::unexpected(unsupported("Missing binary operator function: " + name));
@@ -1961,21 +1954,19 @@ namespace backend {
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
                     const auto& call = ast.get<intermediate::CallExpr>(id);
-                    if (!call.selected_link_name) {
+                    if (!call.selected_function) {
                         return std::unexpected(unsupported("Function call has no selected overload"));
                     }
-                    const std::string name(*call.selected_link_name);
+                    const std::string* selected_name = find_function_link_name(*call.selected_function);
+                    if (!selected_name) {
+                        return std::unexpected(unsupported("Selected function metadata is missing"));
+                    }
+                    const std::string& name = *selected_name;
                     llvm::Function* target = module.getFunction(name);
                     if (!target) {
                         return std::unexpected(unsupported("Selected function was not declared: " + name));
                     }
-                    const intermediate::FunctionDecl* declaration = nullptr;
-                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                        if (candidate.link_name(interner) == *call.selected_link_name) {
-                            declaration = &candidate;
-                            break;
-                        }
-                    }
+                    const intermediate::FunctionDecl* declaration = find_function_declaration(*call.selected_function);
                     if (!declaration) {
                         return std::unexpected(unsupported("Selected function metadata is missing: " + name));
                     }
@@ -2024,19 +2015,13 @@ namespace backend {
                 }
                 if (ast.is<intermediate::MemberCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::MemberCallExpr>(id);
-                    const intermediate::FunctionDecl* method = nullptr;
-                    if (call.selected_link_name) {
-                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                            if (candidate.link_name(interner) == *call.selected_link_name) {
-                                method = &candidate;
-                                break;
-                            }
-                        }
-                    }
+                    const intermediate::FunctionDecl* method =
+                        call.selected_function ? find_function_declaration(*call.selected_function) : nullptr;
                     if (!method) {
                         return std::unexpected(unsupported("Selected member overload is missing"));
                     }
-                    llvm::Function* target = module.getFunction(method->link_name(interner));
+                    const std::string* selected_name = find_function_link_name(*call.selected_function);
+                    llvm::Function* target = selected_name ? module.getFunction(*selected_name) : nullptr;
                     if (!target) {
                         return std::unexpected(unsupported("Class method was not declared in the module"));
                     }
@@ -2118,12 +2103,13 @@ namespace backend {
                 }
 
                 std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
-                                                 std::optional<intermediate::Expr::ID>, const std::optional<std::string>&,
+                                                 std::optional<intermediate::Expr::ID>,
+                                                 const std::optional<intermediate::FunctionDeclId>&,
                                                  const std::vector<intermediate::Expr::ID>&, const std::vector<bool>&)>
                     initialize_subobject;
                 initialize_subobject = [&](const intermediate::TypeSyntax& type, llvm::Value* address,
                                            std::optional<intermediate::Expr::ID> initializer,
-                                           const std::optional<std::string>& selected_constructor,
+                                           const std::optional<intermediate::FunctionDeclId>& selected_constructor,
                                            const std::vector<intermediate::Expr::ID>& constructor_arguments,
                                            const std::vector<bool>& mutable_arguments) -> core::Result<void> {
                     if (!type.array_extents.empty()) {
@@ -2158,18 +2144,13 @@ namespace backend {
                         if (!selected_constructor) {
                             return std::unexpected(unsupported("Semantic analysis did not select a member constructor"));
                         }
-                        llvm::Function* target = module.getFunction(*selected_constructor);
+                        const std::string* name = find_function_link_name(*selected_constructor);
+                        llvm::Function* target = name ? module.getFunction(*name) : nullptr;
                         if (!target || target->arg_size() != constructor_arguments.size() + 1 ||
                             mutable_arguments.size() != constructor_arguments.size()) {
                             return std::unexpected(unsupported("Invalid member constructor plan"));
                         }
-                        const intermediate::FunctionDecl* constructor = nullptr;
-                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                            if (candidate.link_name(interner) == *selected_constructor) {
-                                constructor = &candidate;
-                                break;
-                            }
-                        }
+                        const intermediate::FunctionDecl* constructor = find_function_declaration(*selected_constructor);
                         if (!constructor || constructor->parameters.size() != constructor_arguments.size() + 1) {
                             return std::unexpected(unsupported("Member constructor parameter metadata is missing"));
                         }
@@ -2253,7 +2234,7 @@ namespace backend {
                             unsupported("Semantic analysis did not produce a member initialization plan"));
                     }
                     auto initialized = initialize_subobject(
-                        member.type, field_address, initialization->value, initialization->selected_constructor,
+                        member.type, field_address, initialization->value, initialization->selected_constructor_id,
                         initialization->constructor_arguments, initialization->mutable_arguments);
                     if (!initialized) {
                         return std::unexpected(initialized.error());
@@ -2292,18 +2273,14 @@ namespace backend {
                     if (locals.contains(name)) {
                         return std::unexpected(unsupported("Duplicate local variable: " + name));
                     }
-                    if (declaration.selected_constructor) {
-                        llvm::Function* target = module.getFunction(*declaration.selected_constructor);
+                    if (declaration.selected_constructor_id) {
+                        const std::string* selected_name = find_function_link_name(*declaration.selected_constructor_id);
+                        llvm::Function* target = selected_name ? module.getFunction(*selected_name) : nullptr;
                         if (!target || target->arg_size() == 0) {
                             return std::unexpected(unsupported("Selected constructor is missing its object parameter"));
                         }
-                        const intermediate::FunctionDecl* constructor = nullptr;
-                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                            if (candidate.link_name(interner) == *declaration.selected_constructor) {
-                                constructor = &candidate;
-                                break;
-                            }
-                        }
+                        const intermediate::FunctionDecl* constructor =
+                            find_function_declaration(*declaration.selected_constructor_id);
                         if (!constructor || constructor->parameters.size() != target->arg_size()) {
                             return std::unexpected(unsupported("Selected constructor metadata is missing"));
                         }
@@ -2352,8 +2329,10 @@ namespace backend {
                         register_cleanup(declaration.type, slot);
                         return false;
                     }
-                    if (declaration.selected_array_element_constructor) {
-                        llvm::Function* target = module.getFunction(*declaration.selected_array_element_constructor);
+                    if (declaration.selected_array_element_constructor_id) {
+                        const std::string* selected_name =
+                            find_function_link_name(*declaration.selected_array_element_constructor_id);
+                        llvm::Function* target = selected_name ? module.getFunction(*selected_name) : nullptr;
                         if (!target || target->arg_size() != 1) {
                             return std::unexpected(
                                 unsupported("Selected array-element constructor is missing its object parameter"));
@@ -2422,19 +2401,15 @@ namespace backend {
                                 }
                                 const intermediate::ArrayElementInitializationPlan& element_plan =
                                     declaration.array_element_initialization_plan[plan_index++];
-                                llvm::Function* target = module.getFunction(element_plan.constructor);
+                                const std::string* constructor_name = find_function_link_name(element_plan.constructor_id);
+                                llvm::Function* target = constructor_name ? module.getFunction(*constructor_name) : nullptr;
                                 if (!target || target->arg_size() != element_plan.arguments.size() + 1 ||
                                     element_plan.mutable_arguments.size() != element_plan.arguments.size()) {
                                     return std::unexpected(
                                         unsupported("Invalid selected constructor for class-array element"));
                                 }
-                                const intermediate::FunctionDecl* constructor = nullptr;
-                                for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                                    if (candidate.link_name(interner) == element_plan.constructor) {
-                                        constructor = &candidate;
-                                        break;
-                                    }
-                                }
+                                const intermediate::FunctionDecl* constructor =
+                                    find_function_declaration(element_plan.constructor_id);
                                 if (!constructor || constructor->parameters.size() != target->arg_size()) {
                                     return std::unexpected(
                                         unsupported("Selected class-array element constructor metadata is missing"));

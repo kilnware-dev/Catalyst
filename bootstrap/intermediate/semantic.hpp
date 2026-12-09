@@ -52,6 +52,52 @@ namespace intermediate {
 
         using ClassIds = std::unordered_map<frontend::Token::Symbol, ir::ClassId, frontend::Token::Symbol::Hash>;
 
+        struct ParameterSignature {
+            ir::TypeId type;
+            std::vector<BindingConstness> binding_constness;
+            bool requires_mutable_access = false;
+            bool operator==(const ParameterSignature&) const = default;
+        };
+
+        struct FunctionSignature {
+            std::optional<ir::ClassId> owner;
+            frontend::Token::Symbol name;
+            std::optional<frontend::Token::Kind> operator_kind;
+            std::vector<ParameterSignature> parameters;
+            bool is_constructor = false;
+            bool is_destructor = false;
+            bool has_object_parameter = false;
+            bool object_is_mutable = false;
+            bool is_variadic = false;
+            bool operator==(const FunctionSignature&) const = default;
+        };
+
+        struct FunctionSignatureHash {
+            usize operator()(const FunctionSignature& signature) const noexcept {
+                usize result = frontend::Token::Symbol::Hash{}(signature.name);
+                combine(result, signature.owner ? ir::ClassId::Hash{}(*signature.owner) : 0);
+                combine(result, signature.operator_kind ? static_cast<usize>(*signature.operator_kind) : 0);
+                combine(result, signature.is_constructor);
+                combine(result, signature.is_destructor);
+                combine(result, signature.has_object_parameter);
+                combine(result, signature.object_is_mutable);
+                combine(result, signature.is_variadic);
+                for (const ParameterSignature& parameter : signature.parameters) {
+                    combine(result, ir::TypeId::Hash{}(parameter.type));
+                    for (const BindingConstness binding : parameter.binding_constness) {
+                        combine(result, static_cast<usize>(binding));
+                    }
+                    combine(result, parameter.requires_mutable_access);
+                }
+                return result;
+            }
+
+          private:
+            static void combine(usize& seed, usize value) noexcept {
+                seed ^= value + static_cast<usize>(0x9e3779b9) + (seed << 6) + (seed >> 2);
+            }
+        };
+
         class TypeIdentity {
           public:
             TypeIdentity(ir::Program& program, const ClassIds& class_ids) : program(program), class_ids(class_ids) {}
@@ -321,6 +367,56 @@ namespace intermediate {
             const auto supported_explicit_cast = [&](const TypeSyntax& source, const TypeSyntax& target) {
                 return detail::supported_explicit_cast(source, target, type_identity);
             };
+            const auto normalize_signature_type = [](auto&& self, TypeSyntax type) -> TypeSyntax {
+                if (type.pointer_depth == 0 && !type.qualifiers.is_slice()) {
+                    type.qualifiers.object_constness = ObjectConstness::mutable_object;
+                }
+                for (TypeSyntax& argument : type.type_arguments) {
+                    argument = self(self, std::move(argument));
+                }
+                return type;
+            };
+            const auto collect_binding_constness = [](auto&& self, const TypeSyntax& type,
+                                                      std::vector<BindingConstness>& result) -> void {
+                result.push_back(type.binding_constness);
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    self(self, argument, result);
+                }
+            };
+            const auto signature_of = [&](const FunctionDecl& function) {
+                FunctionSignature signature;
+                if (function.owner_class) {
+                    if (const auto owner = class_ids.find(*function.owner_class); owner != class_ids.end()) {
+                        signature.owner = owner->second;
+                    }
+                }
+                signature.name = function.name;
+                signature.operator_kind = function.operator_kind;
+                signature.is_constructor = function.is_constructor;
+                signature.is_destructor = function.is_destructor;
+                signature.has_object_parameter = function.has_object_parameter;
+                signature.object_is_mutable = function.object_is_mutable;
+                signature.is_variadic = function.is_variadic;
+                signature.parameters.reserve(function.parameters.size());
+                for (const FunctionParameter& parameter : function.parameters) {
+                    std::vector<BindingConstness> binding_constness;
+                    collect_binding_constness(collect_binding_constness, parameter.type, binding_constness);
+                    signature.parameters.push_back(ParameterSignature{
+                        type_identity.intern(normalize_signature_type(normalize_signature_type, parameter.type)),
+                        std::move(binding_constness), requires_mutable_access(parameter.type)});
+                }
+                return signature;
+            };
+            const auto function_ids = [&] {
+                std::unordered_map<const FunctionDecl*, FunctionDeclId> ids;
+                const auto& declarations = ast.template pool<FunctionDecl>();
+                ids.reserve(declarations.size());
+                for (usize index = 0; index < declarations.size(); ++index) {
+                    ids.emplace(&declarations[index], FunctionDeclId{static_cast<u32>(index + 1)});
+                }
+                return ids;
+            }();
+            const auto function_id = [&](const FunctionDecl& function) { return function_ids.at(&function); };
 
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 if (!declaration.is_definition) {
@@ -328,7 +424,8 @@ namespace intermediate {
                 }
 
                 std::unordered_set<std::string> member_names;
-                std::unordered_map<std::string, std::pair<const FunctionDecl*, MemberAccess>> method_signatures;
+                std::unordered_map<FunctionSignature, std::pair<const FunctionDecl*, MemberAccess>, FunctionSignatureHash>
+                    method_signatures;
                 for (const DataMemberDecl& member : declaration.data_members) {
                     const std::string member_name(interner.find(member.name));
                     const std::string type_name = member.type.name;
@@ -364,7 +461,7 @@ namespace intermediate {
                 for (const MemberFunctionDecl& method : declaration.member_functions) {
                     const FunctionDecl& function = ast.template get<FunctionDecl>(method.function);
                     if (!function.is_destructor) {
-                        const std::string signature = function.link_name(interner);
+                        const FunctionSignature signature = signature_of(function);
                         const auto [existing, inserted] = method_signatures.emplace(
                             signature, std::pair<const FunctionDecl*, MemberAccess>(&function, method.access));
                         if (!inserted) {
@@ -431,13 +528,14 @@ namespace intermediate {
                 }
             }
 
-            std::unordered_map<std::string, const FunctionDecl*> function_signatures;
-            std::unordered_map<std::string, std::vector<const FunctionDecl*>> functions_by_name;
-            std::unordered_set<std::string> defined_functions;
+            std::unordered_map<FunctionSignature, const FunctionDecl*, FunctionSignatureHash> function_signatures;
+            std::unordered_map<frontend::Token::Symbol, std::vector<const FunctionDecl*>, frontend::Token::Symbol::Hash>
+                functions_by_name;
+            std::unordered_set<FunctionSignature, FunctionSignatureHash> defined_functions;
 
             for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                const std::string name(function.link_name(interner));
-                const auto [found, inserted] = function_signatures.emplace(name, &function);
+                const FunctionSignature signature = signature_of(function);
+                const auto [found, inserted] = function_signatures.emplace(signature, &function);
                 if (!inserted) {
                     const FunctionDecl& previous = *found->second;
                     bool compatible = same_type(previous.return_type, function.return_type) &&
@@ -456,22 +554,23 @@ namespace intermediate {
                     }
                     if (!compatible) {
                         add_semantic_error(diagnostics, function.name_span,
-                                           "Conflicting declarations for function: " + name);
+                                           "Conflicting declarations for function: " +
+                                               std::string(interner.find(function.name)));
                     }
                 }
 
                 if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
                     !function.is_destructor) {
-                    const std::string source_name(interner.find(function.name));
-                    auto& overloads = functions_by_name[source_name];
+                    auto& overloads = functions_by_name[function.name];
                     if (std::none_of(overloads.begin(), overloads.end(),
-                                     [&](const FunctionDecl* existing) { return existing->link_name(interner) == name; })) {
+                                     [&](const FunctionDecl* existing) { return signature_of(*existing) == signature; })) {
                         overloads.push_back(&function);
                     }
                 }
 
-                if (function.is_definition && !defined_functions.insert(name).second) {
-                    add_semantic_error(diagnostics, function.name_span, "Duplicate function definition: " + name);
+                if (function.is_definition && !defined_functions.insert(signature).second) {
+                    add_semantic_error(diagnostics, function.name_span,
+                                       "Duplicate function definition: " + std::string(interner.find(function.name)));
                 }
 
                 if (!supported_type(function.return_type, true, classes)) {
@@ -520,10 +619,11 @@ namespace intermediate {
                 }
             }
 
-            for (const auto& [name, overloads] : functions_by_name) {
+            for (const auto& [name_symbol, overloads] : functions_by_name) {
                 if (overloads.size() <= 1) {
                     continue;
                 }
+                const std::string name(interner.find(name_symbol));
                 const bool contains_c_linkage = std::any_of(
                     overloads.begin(), overloads.end(), [](const FunctionDecl* function) { return function->c_linkage; });
                 const bool contains_variadic = std::any_of(
@@ -545,7 +645,7 @@ namespace intermediate {
                     continue;
                 }
 
-                const std::string function_name(function.link_name(interner));
+                const std::string function_name(interner.find(function.name));
                 std::unordered_map<std::string, TypeSyntax> locals;
                 std::unordered_set<std::string> abandoned_locals;
                 std::unordered_set<std::string> diagnosed_abandoned_uses;
@@ -623,28 +723,26 @@ namespace intermediate {
                     }
                 }
 
-                const auto discardability_for_link = [&](const std::optional<std::string>& link_name) {
-                    if (!link_name) {
+                const auto discardability_for_function = [&](const std::optional<FunctionDeclId>& selected_function) {
+                    if (!selected_function) {
                         return ExpressionDiscardability::requires_explicit_discard;
                     }
-                    const auto selected = function_signatures.find(*link_name);
-                    return selected == function_signatures.end() ? ExpressionDiscardability::requires_explicit_discard
-                                                                 : selected->second->return_discardability;
+                    return ast.template pool<FunctionDecl>().at(selected_function->index()).return_discardability;
                 };
                 const auto expression_discardability = [&](Expr::ID expression) {
                     if (ast.template is<CallExpr>(expression)) {
-                        return discardability_for_link(ast.template get<CallExpr>(expression).selected_link_name);
+                        return discardability_for_function(ast.template get<CallExpr>(expression).selected_function);
                     }
                     if (ast.template is<MemberCallExpr>(expression)) {
-                        return discardability_for_link(ast.template get<MemberCallExpr>(expression).selected_link_name);
+                        return discardability_for_function(ast.template get<MemberCallExpr>(expression).selected_function);
                     }
                     if (ast.template is<OperatorCallExpr>(expression)) {
-                        return discardability_for_link(ast.template get<OperatorCallExpr>(expression).selected_link_name);
+                        return discardability_for_function(ast.template get<OperatorCallExpr>(expression).selected_function);
                     }
                     if (ast.template is<BinaryExpr>(expression)) {
                         const BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
-                        if (binary.selected_link_name) {
-                            return discardability_for_link(binary.selected_link_name);
+                        if (binary.selected_function) {
+                            return discardability_for_function(binary.selected_function);
                         }
                         if (binary.operation == frontend::Token::Kind::punc_comma) {
                             const ir::TypedExpression* right = program.find_typed_expression(binary.right);
@@ -658,8 +756,8 @@ namespace intermediate {
                             unary.operation == frontend::Token::Kind::punc_minusminus) {
                             return ExpressionDiscardability::may_be_discarded;
                         }
-                        if (unary.selected_link_name) {
-                            return discardability_for_link(unary.selected_link_name);
+                        if (unary.selected_function) {
+                            return discardability_for_function(unary.selected_function);
                         }
                     }
                     if (ast.template is<ConditionalExpr>(expression)) {
@@ -808,14 +906,11 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, call.callee_span, message);
                             }
                         };
-                        if (call.selected_link_name) {
-                            const auto selected = function_signatures.find(*call.selected_link_name);
-                            if (selected != function_signatures.end()) {
-                                return selected->second->return_type;
-                            }
+                        if (call.selected_function) {
+                            return ast.template pool<FunctionDecl>().at(call.selected_function->index()).return_type;
                         }
 
-                        const auto overload_set = functions_by_name.find(name);
+                        const auto overload_set = functions_by_name.find(call.callee);
                         if (overload_set == functions_by_name.end() || overload_set->second.empty()) {
                             report_call_error("Unknown function: " + name);
                             return std::nullopt;
@@ -897,7 +992,7 @@ namespace intermediate {
                                     return std::nullopt;
                                 }
                             }
-                            call.selected_link_name = target.link_name(interner);
+                            call.selected_function = function_id(target);
                             return target.return_type;
                         }
 
@@ -1006,7 +1101,7 @@ namespace intermediate {
                                                   : "Call to overloaded function '" + name + "' is ambiguous");
                             return std::nullopt;
                         }
-                        call.selected_link_name = selected->function->link_name(interner);
+                        call.selected_function = function_id(*selected->function);
                         return selected->function->return_type;
                     }
                     if (ast.template is<OperatorCallExpr>(expression)) {
@@ -1185,7 +1280,7 @@ namespace intermediate {
                         if (selected->function->owner_class && !operator_is_accessible(*selected->function, expression)) {
                             return std::nullopt;
                         }
-                        call.selected_link_name = selected->function->link_name(interner);
+                        call.selected_function = function_id(*selected->function);
                         return selected->function->return_type;
                     }
                     if (ast.template is<MemberCallExpr>(expression)) {
@@ -1255,7 +1350,7 @@ namespace intermediate {
                         bool missing_mutable_permission = false;
                         const FunctionDecl* mutating_overload = nullptr;
                         std::vector<Candidate> candidates;
-                        std::unordered_set<std::string> seen_link_names;
+                        std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> seen_functions;
                         for (const MemberFunctionDecl* method : named_methods) {
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method->function);
                             const bool accessible = method->access == MemberAccess::public_access ||
@@ -1351,8 +1446,7 @@ namespace intermediate {
                                 continue;
                             }
 
-                            const std::string link_name = candidate.link_name(interner);
-                            if (!seen_link_names.insert(link_name).second) {
+                            if (!seen_functions.insert(function_id(candidate)).second) {
                                 continue;
                             }
                             candidates.push_back(Candidate{&candidate, method, std::move(ranks)});
@@ -1414,7 +1508,7 @@ namespace intermediate {
                         if (!accessible) {
                             report_call_error("The selected class method is not accessible here");
                         }
-                        call.selected_link_name = selected->function->link_name(interner);
+                        call.selected_function = function_id(*selected->function);
                         return selected->function->return_type;
                     }
                     if (ast.template is<SubscriptExpr>(expression)) {
@@ -1552,7 +1646,7 @@ namespace intermediate {
                             if (!operator_is_accessible(*selected_operator->function, expression)) {
                                 return std::nullopt;
                             }
-                            binary.selected_link_name = selected_operator->function->link_name(interner);
+                            binary.selected_function = function_id(*selected_operator->function);
                             return selected_operator->function->return_type;
                         }
                         if (ambiguous_operator) {
@@ -1719,7 +1813,7 @@ namespace intermediate {
                             if (!operator_is_accessible(*selected_operator->function, expression)) {
                                 return std::nullopt;
                             }
-                            unary.selected_link_name = selected_operator->function->link_name(interner);
+                            unary.selected_function = function_id(*selected_operator->function);
                             return selected_operator->function->return_type;
                         }
                         if (ambiguous_operator) {
@@ -2013,7 +2107,7 @@ namespace intermediate {
                         bool requires_unsupported_element_lowering;
                     };
                     std::vector<ConstructorCandidate> candidates;
-                    std::unordered_set<std::string> seen_candidates;
+                    std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> seen_candidates;
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
                         if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) {
@@ -2023,7 +2117,7 @@ namespace intermediate {
                         if (candidate.parameters.size() - first != arguments.size()) {
                             continue;
                         }
-                        if (!seen_candidates.insert(candidate.link_name(interner)).second) {
+                        if (!seen_candidates.insert(function_id(candidate)).second) {
                             continue;
                         }
                         bool viable = true;
@@ -2135,9 +2229,9 @@ namespace intermediate {
                                            "The selected constructor is not accessible here");
                     }
                     if (for_array_elements) {
-                        declaration.selected_array_element_constructor = selected->link_name(interner);
+                        declaration.selected_array_element_constructor_id = function_id(*selected);
                     } else {
-                        declaration.selected_constructor = selected->link_name(interner);
+                        declaration.selected_constructor_id = function_id(*selected);
                     }
                 };
                 auto select_array_element_constructor = [&](VariableDecl& declaration, const TypeSyntax& element_type,
@@ -2148,7 +2242,7 @@ namespace intermediate {
                     element.name_span = declaration.name_span;
                     std::vector<bool> mutable_arguments(arguments.size(), false);
                     select_constructor(element, arguments, implicit_only, true, &mutable_arguments);
-                    if (!element.selected_array_element_constructor) {
+                    if (!element.selected_array_element_constructor_id) {
                         return;
                     }
 
@@ -2158,7 +2252,7 @@ namespace intermediate {
                     }
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                        if (candidate.link_name(interner) != *element.selected_array_element_constructor) {
+                        if (function_id(candidate) != *element.selected_array_element_constructor_id) {
                             continue;
                         }
                         const usize first = candidate.has_object_parameter ? 1 : 0;
@@ -2172,13 +2266,13 @@ namespace intermediate {
                             }
                         }
                         declaration.array_element_initialization_plan.push_back(
-                            ArrayElementInitializationPlan{*element.selected_array_element_constructor, std::move(arguments),
-                                                           std::move(mutable_arguments)});
+                            ArrayElementInitializationPlan{*element.selected_array_element_constructor_id,
+                                                           std::move(arguments), std::move(mutable_arguments)});
                         return;
                     }
                 };
                 auto select_default_array_element_constructor = [&](VariableDecl& declaration) {
-                    declaration.selected_array_element_constructor.reset();
+                    declaration.selected_array_element_constructor_id.reset();
                     if (declaration.initializer || declaration.has_direct_initializer ||
                         declaration.type.pointer_depth != 0 || declaration.type.qualifiers.is_slice() ||
                         declaration.type.array_extents.empty()) {
@@ -2478,7 +2572,7 @@ namespace intermediate {
                                 select_constructor(construction_target, construction.arguments, false, false,
                                                    &construction.mutable_arguments);
                                 plan.value = initializer->value;
-                                plan.selected_constructor = construction_target.selected_constructor;
+                                plan.selected_constructor_id = construction_target.selected_constructor_id;
                                 plan.constructor_arguments = construction.arguments;
                                 plan.mutable_arguments = construction.mutable_arguments;
                                 function.member_initialization_plan.push_back(std::move(plan));
@@ -2525,7 +2619,7 @@ namespace intermediate {
                                     if (!selected_constructor) {
                                         selected_constructor = &candidate;
                                         selected_method = &candidate_method;
-                                    } else if (candidate.link_name(interner) != selected_constructor->link_name(interner)) {
+                                    } else if (function_id(candidate) != function_id(*selected_constructor)) {
                                         ambiguous = true;
                                     }
                                 }
@@ -2536,7 +2630,7 @@ namespace intermediate {
                                                            ? "Class-valued member has no default constructor"
                                                            : "Class-valued member has ambiguous default construction");
                                 } else {
-                                    plan.selected_constructor = selected_constructor->link_name(interner);
+                                    plan.selected_constructor_id = function_id(*selected_constructor);
                                     if (selected_method->access != MemberAccess::public_access &&
                                         function.owner_class != element_type.symbol) {
                                         add_semantic_error(diagnostics, member.span,
@@ -3185,7 +3279,7 @@ namespace intermediate {
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
                         ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
                         if (ast.template is<OperatorCallExpr>(statement_id) &&
-                            !ast.template get<OperatorCallExpr>(statement_id).selected_link_name) {
+                            !ast.template get<OperatorCallExpr>(statement_id).selected_function) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "No unique operator overload matches this explicit call");
                         }
@@ -3512,7 +3606,7 @@ namespace intermediate {
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
                         ast.template is<OperatorCallExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id)) {
                         if (ast.template is<OperatorCallExpr>(statement_id) &&
-                            !ast.template get<OperatorCallExpr>(statement_id).selected_link_name) {
+                            !ast.template get<OperatorCallExpr>(statement_id).selected_function) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "No unique operator overload matches this explicit call");
                         }
@@ -3841,7 +3935,7 @@ namespace intermediate {
         for (usize index = 0; index < functions.size(); ++index) {
             const FunctionDecl& declaration = functions[index];
             ir::Function function;
-            function.id = ir::FunctionDeclId{static_cast<u32>(index + 1)};
+            function.id = FunctionDeclId{static_cast<u32>(index + 1)};
             function.syntax_declaration =
                 Expr::ID{AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
             function.link_name = declaration.link_name(interner);

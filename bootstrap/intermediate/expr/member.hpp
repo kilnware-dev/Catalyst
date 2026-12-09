@@ -33,7 +33,7 @@ namespace intermediate {
         core::SourceSpan span{};
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
-        std::optional<std::string> selected_link_name;
+        std::optional<FunctionDeclId> selected_function;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };

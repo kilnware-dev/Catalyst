@@ -62,7 +62,7 @@ namespace intermediate {
     struct MemberInitializationPlan {
         frontend::Token::Symbol member{};
         std::optional<Expr::ID> value;
-        std::optional<std::string> selected_constructor;
+        std::optional<FunctionDeclId> selected_constructor_id;
         std::vector<Expr::ID> constructor_arguments;
         std::vector<bool> mutable_arguments;
     };

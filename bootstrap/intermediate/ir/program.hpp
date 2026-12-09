@@ -14,7 +14,6 @@ namespace intermediate::ir {
 
     using TypeId = identifier<struct TypeIdTag>;
     using ClassId = identifier<struct ClassIdTag>;
-    using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
 
     enum class TypeKind { builtin, class_type, intrinsic, unresolved };
 
@@ -167,6 +166,17 @@ namespace intermediate::ir {
                 return nullptr;
             }
             return &classes[index];
+        }
+
+        const Function* find_function(FunctionDeclId id) const {
+            if (!id) {
+                return nullptr;
+            }
+            const usize index = id.index();
+            if (index >= functions.size()) {
+                return nullptr;
+            }
+            return &functions[index];
         }
 
       private:
