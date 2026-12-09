@@ -260,7 +260,7 @@ namespace intermediate::ir {
         }
 
         // Deduction is exact and only updates the caller's bindings when the full pattern matches.
-        bool deduce_type(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) const {
+        bool deduce_type(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) {
             TypeSubstitution candidate = substitution;
             if (!deduce_type_into(pattern, argument, candidate)) {
                 return false;
@@ -281,15 +281,28 @@ namespace intermediate::ir {
         }
 
       private:
-        bool deduce_type_into(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) const {
+        bool deduce_type_into(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) {
             const Type* actual = find_type(argument);
-            if (actual == nullptr || actual->pointer_depth != pattern.pointer_depth ||
-                actual->array_extents != pattern.array_extents ||
-                (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+            if (actual == nullptr) {
                 return false;
             }
 
             if (const auto* parameter = std::get_if<TemplateParameterId>(&pattern.base)) {
+                if (!pattern.type_arguments.empty()) {
+                    return false;
+                }
+                if (pattern.pointer_depth == 0 && pattern.array_extents.empty() && !pattern.qualifiers) {
+                    const auto existing = substitution.find(*parameter);
+                    if (existing != substitution.end()) {
+                        return existing->second == argument;
+                    }
+                    substitution.emplace(*parameter, argument);
+                    return true;
+                }
+                if (actual->pointer_depth != pattern.pointer_depth || actual->array_extents != pattern.array_extents ||
+                    (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+                    return false;
+                }
                 Type deduced = *actual;
                 deduced.id = {};
                 deduced.pointer_depth = 0;
@@ -297,16 +310,18 @@ namespace intermediate::ir {
                 if (pattern.qualifiers) {
                     deduced.qualifiers = {};
                 }
-                const TypeId deduced_id = find_canonical_type(deduced);
-                if (!deduced_id) {
-                    return false;
-                }
+                const TypeId deduced_id = intern_type(std::move(deduced));
                 const auto existing = substitution.find(*parameter);
                 if (existing != substitution.end()) {
                     return existing->second == deduced_id;
                 }
                 substitution.emplace(*parameter, deduced_id);
                 return true;
+            }
+
+            if (actual->pointer_depth != pattern.pointer_depth || actual->array_extents != pattern.array_extents ||
+                (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+                return false;
             }
 
             const Type* expected = find_type(std::get<TypeId>(pattern.base));
