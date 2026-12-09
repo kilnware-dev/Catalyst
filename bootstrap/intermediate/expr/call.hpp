@@ -76,12 +76,17 @@ namespace intermediate {
                     grammar::expression())),
             grammar::token<Kind::punc_rparen>());
 
+        static bool matches_special_prefix(detail::Parser& parser) {
+            return parser.peek_kind() == Kind::identifier && parser.text(parser.peek()) == "operator" &&
+                parser.peek_kind(1) && detail::is_operator_spelling(*parser.peek_kind(1));
+        }
+
         template<typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             CallExpr call = CallExpr();
             auto callee = parser.expect(frontend::Token::Kind::identifier);
             if (!callee) return std::unexpected(callee.error());
-            if (parser.text(*callee) == "operator") {
+            if (parser.text(*callee) == "operator" && parser.peek_kind() != Kind::punc_lparen) {
                 auto operation = parser.consume();
                 if (!operation) return std::unexpected(operation.error());
                 if (!detail::is_operator_spelling(operation->kind)) {

@@ -364,10 +364,12 @@ namespace intermediate {
         template <typename... Exprs> struct Dispatch {
             using AST = AbstractSyntaxTree<Exprs...>;
             using Handler = core::Result<Expr::ID> (*)(Parser&, AST&);
+            using PrefixMatcher = bool (*)(Parser&);
 
             struct Registry {
                 std::vector<TrieNode> nodes{TrieNode{}};
                 std::vector<Handler> handlers;
+                std::vector<std::pair<PrefixMatcher, Handler>> special_handlers;
 
                 int child(int node, frontend::Token::Kind kind) {
                     auto& edge = nodes[static_cast<usize>(node)].edges[static_cast<usize>(kind)];
@@ -423,6 +425,10 @@ namespace intermediate {
 
                 template<typename Node>
                 void add() {
+                    if constexpr (requires(Parser& parser) { Node::matches_special_prefix(parser); }) {
+                        special_handlers.emplace_back(&Node::matches_special_prefix,
+                            &parse_node<Node, AST>);
+                    }
                     if constexpr (requires { Node::grammar; }) {
                         if (is_disabled_grammar(Node::grammar)) return;
                     }
@@ -449,6 +455,9 @@ namespace intermediate {
 
             static core::Result<Expr::ID> parse(Parser& parser, AST& ast) {
                 const auto& grammar = registry();
+                for (const auto& [matches_prefix, handler] : grammar.special_handlers) {
+                    if (matches_prefix(parser)) return handler(parser, ast);
+                }
                 int node = 0;
                 int selected = grammar.nodes[0].handler;
                 for (usize offset = 0;; ++offset) {

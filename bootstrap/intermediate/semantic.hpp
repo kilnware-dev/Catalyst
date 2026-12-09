@@ -469,7 +469,12 @@ namespace intermediate {
                 std::unordered_set<u64> diagnosed_pointer_differences;
                 std::unordered_set<u64> diagnosed_member_calls;
                 std::unordered_set<u64> diagnosed_function_calls;
+                std::unordered_set<u64> diagnosed_operator_calls;
                 std::unordered_set<u64> diagnosed_operator_access;
+                const auto expression_key = [](Expr::ID expression) {
+                    return (static_cast<u64>(expression.kind.index()) << 32) |
+                        static_cast<u64>(expression.index.index());
+                };
                 const auto operator_is_accessible = [&](const FunctionDecl& candidate, Expr::ID expression) {
                     if (!candidate.owner_class) return true;
                     const auto class_entry = classes.find(
@@ -481,8 +486,7 @@ namespace intermediate {
                             (function.owner_class && interner.find(*function.owner_class) ==
                                 interner.find(*candidate.owner_class));
                         if (!accessible) {
-                            const u64 key = (static_cast<u64>(expression.kind.index()) << 32) |
-                                static_cast<u64>(expression.index.index());
+                            const u64 key = expression_key(expression);
                             if (diagnosed_operator_access.insert(key).second) {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "The selected operator is not accessible here");
@@ -735,6 +739,11 @@ namespace intermediate {
                     }
                     if (ast.template is<OperatorCallExpr>(expression)) {
                         OperatorCallExpr& call = ast.template get<OperatorCallExpr>(expression);
+                        const auto report_operator_error = [&](const std::string& message) {
+                            if (diagnosed_operator_calls.insert(expression_key(expression)).second) {
+                                add_semantic_error(diagnostics, function.name_span, message);
+                            }
+                        };
                         for (const Expr::ID argument : call.arguments) {
                             if (const auto array_name = directly_addressed_array(argument)) {
                                 escaped_array_names.insert(*array_name);
@@ -752,20 +761,41 @@ namespace intermediate {
                         operands.insert(operands.end(), call.arguments.begin(), call.arguments.end());
                         mutable_access.insert(mutable_access.end(), call.mutable_arguments.begin(),
                                               call.mutable_arguments.end());
-                        const FunctionDecl* selected = nullptr;
-                        bool ambiguous = false;
+                        if (call.mutable_arguments.size() != call.arguments.size()) {
+                            report_operator_error("Operator call has inconsistent mutable-argument metadata");
+                            return std::nullopt;
+                        }
+                        std::optional<TypeSyntax> receiver_object_type;
+                        if (call.receiver) {
+                            const auto receiver_type = expression_type(*call.receiver);
+                            if (!receiver_type || receiver_type->pointer_depth !=
+                                (call.receiver_through_pointer ? 1u : 0u)) {
+                                report_operator_error("Operator receiver does not match the selected access form");
+                                return std::nullopt;
+                            }
+                            receiver_object_type = *receiver_type;
+                            if (call.receiver_through_pointer) {
+                                --receiver_object_type->pointer_depth;
+                                receiver_object_type->is_binding_const = false;
+                            }
+                        }
+                        struct ExplicitOperatorCandidate {
+                            const FunctionDecl* function;
+                            std::vector<int> ranks;
+                        };
+                        std::vector<ExplicitOperatorCandidate> candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
                             if (!candidate.operator_kind || *candidate.operator_kind != call.operation ||
-                                candidate.parameters.size() != operands.size() ||
-                                candidate.has_object_parameter != call.receiver.has_value()) continue;
+                                candidate.parameters.size() != operands.size()) continue;
                             if (candidate.owner_class) {
-                                const auto receiver_type = call.receiver ? expression_type(*call.receiver) : std::nullopt;
-                                if (!receiver_type || receiver_type->name !=
-                                    interner.find(*candidate.owner_class)) continue;
-                                if (receiver_type->pointer_depth !=
-                                    (call.receiver_through_pointer ? 1u : 0u)) continue;
+                                if (!call.receiver || !candidate.has_object_parameter || !receiver_object_type ||
+                                    receiver_object_type->name != interner.find(*candidate.owner_class)) continue;
+                            } else if (call.receiver || candidate.has_object_parameter) {
+                                continue;
                             }
                             bool viable = true;
+                            std::vector<int> ranks;
+                            ranks.reserve(operands.size());
                             for (usize index = 0; index < operands.size(); ++index) {
                                 const TypeSyntax& target = candidate.parameters[index].type;
                                 const bool object_parameter = index == 0 && candidate.has_object_parameter;
@@ -776,56 +806,93 @@ namespace intermediate {
                                     break;
                                 }
                                 const Expr::ID operand = operands[index];
-                                if (ast.template is<IntegerExpr>(operand)) {
+                                if (object_parameter) {
+                                    if (!receiver_object_type || !same_type(*receiver_object_type, target)) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    if (requires_mutable &&
+                                        ((!call.receiver_through_pointer && !is_mutable_designator(operand)) ||
+                                         is_const_object(*receiver_object_type))) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(implicit_conversion_rank(*receiver_object_type, target).value_or(0));
+                                    continue;
+                                }
+                                if (requires_mutable) {
+                                    const auto source = expression_type(operand);
+                                    const bool is_designator = is_mutable_designator(operand);
+                                    if (!source || !same_type(*source, target) || is_const_object(*source) ||
+                                        !is_designator) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(0);
+                                } else if (ast.template is<IntegerExpr>(operand)) {
                                     const auto integer_type = core::find_integer_type(target.name);
-                                    viable = !requires_mutable && target.pointer_depth == 0 && integer_type &&
+                                    viable = target.pointer_depth == 0 && !target.is_slice &&
+                                        target.array_extents.empty() && integer_type &&
                                         integer_type->can_represent(
                                             ast.template get<IntegerExpr>(operand).value);
+                                    if (viable) ranks.push_back(2);
                                 } else if (ast.template is<BooleanExpr>(operand)) {
-                                    viable = !requires_mutable && target.pointer_depth == 0 && target.name == "bool";
+                                    const auto rank = implicit_conversion_rank(TypeSyntax("bool"), target);
+                                    viable = rank.has_value();
+                                    if (rank) ranks.push_back(*rank);
                                 } else if (ast.template is<StringExpr>(operand)) {
-                                    viable = !requires_mutable && target.pointer_depth == 1 &&
+                                    viable = target.pointer_depth == 1 &&
                                         (target.name == "char" || target.name == "void");
+                                    if (viable) ranks.push_back(2);
                                 } else if (const auto source = expression_type(operand)) {
                                     const auto rank = implicit_conversion_rank(*source, target);
-                                    // Operator overload selection does not yet rank promotion sequences.
-                                    viable = rank && *rank != 1;
-                                    if (requires_mutable && (is_const_object(*source) ||
-                                        (!ast.template is<NameExpr>(operand) &&
-                                         !ast.template is<MemberExpr>(operand) &&
-                                         !ast.template is<SubscriptExpr>(operand)))) {
-                                        viable = false;
-                                    }
+                                    // Array-to-slice lowering is deferred until the slice ABI is settled.
+                                    viable = rank.has_value() && !(target.is_slice && !source->is_slice);
+                                    if (rank) ranks.push_back(*rank);
                                 } else {
                                     viable = false;
                                 }
                                 if (!viable) break;
                             }
-                            if (!viable) continue;
-                            if (candidate.owner_class) {
-                                const auto class_entry = classes.find(
-                                    std::string(interner.find(*candidate.owner_class)));
-                                if (class_entry != classes.end()) {
-                                    for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
-                                        if (&ast.template get<FunctionDecl>(method.function) != &candidate) continue;
-                                        const bool accessible = method.access == MemberAccess::public_access ||
-                                            (function.owner_class &&
-                                             interner.find(*function.owner_class) ==
-                                             interner.find(*candidate.owner_class));
-                                        if (!accessible) {
-                                            add_semantic_error(diagnostics, function.name_span,
-                                                "The selected operator is not accessible here");
-                                        }
-                                        break;
-                                    }
+                            if (viable) candidates.push_back(ExplicitOperatorCandidate{&candidate, std::move(ranks)});
+                        }
+                        const auto better = [](const ExplicitOperatorCandidate& left,
+                                               const ExplicitOperatorCandidate& right) {
+                            if (left.ranks.size() != right.ranks.size()) return false;
+                            bool strictly_better = false;
+                            for (usize index = 0; index < left.ranks.size(); ++index) {
+                                if (left.ranks[index] > right.ranks[index]) return false;
+                                strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
+                            }
+                            return strictly_better;
+                        };
+                        const ExplicitOperatorCandidate* selected = nullptr;
+                        for (const ExplicitOperatorCandidate& candidate : candidates) {
+                            bool best = true;
+                            for (const ExplicitOperatorCandidate& other : candidates) {
+                                if (candidate.function != other.function && !better(candidate, other)) {
+                                    best = false;
+                                    break;
                                 }
                             }
-                            if (selected) ambiguous = true;
-                            selected = &candidate;
+                            if (best) {
+                                if (selected) {
+                                    selected = nullptr;
+                                    break;
+                                }
+                                selected = &candidate;
+                            }
                         }
-                        if (!selected || ambiguous) return std::nullopt;
-                        call.selected_link_name = selected->link_name(interner);
-                        return selected->return_type;
+                        if (!selected) {
+                            report_operator_error(candidates.empty()
+                                ? "No operator overload accepts these arguments"
+                                : "The explicit operator call is ambiguous");
+                            return std::nullopt;
+                        }
+                        if (selected->function->owner_class &&
+                            !operator_is_accessible(*selected->function, expression)) return std::nullopt;
+                        call.selected_link_name = selected->function->link_name(interner);
+                        return selected->function->return_type;
                     }
                     if (ast.template is<MemberCallExpr>(expression)) {
                         MemberCallExpr& call = ast.template get<MemberCallExpr>(expression);
@@ -1336,10 +1403,12 @@ namespace intermediate {
                 };
                 const auto member_call_has_diagnostic = [&](Expr::ID expression) {
                     if (!ast.template is<MemberCallExpr>(expression)) return false;
-                    const u64 expression_key =
-                        (static_cast<u64>(expression.kind.index()) << 32) |
-                        static_cast<u64>(expression.index.index());
-                    return diagnosed_member_calls.contains(expression_key);
+                    return diagnosed_member_calls.contains(expression_key(expression));
+                };
+                const auto operator_call_has_diagnostic = [&](Expr::ID expression) {
+                    if (!ast.template is<OperatorCallExpr>(expression)) return false;
+                    const u64 key = expression_key(expression);
+                    return diagnosed_operator_calls.contains(key) || diagnosed_operator_access.contains(key);
                 };
                 const auto can_initialize_from = [&](Expr::ID expression, const TypeSyntax& target) -> bool {
                     if (ast.template is<IntegerExpr>(expression)) {
@@ -2292,7 +2361,8 @@ namespace intermediate {
                         } else if (declaration.initializer &&
                                    ast.template is<OperatorCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                            if ((!source_type && !operator_call_has_diagnostic(*declaration.initializer)) ||
+                                (source_type && !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Operator call result does not match the variable type");
                             }
@@ -2578,7 +2648,8 @@ namespace intermediate {
                         } else if (declaration.initializer &&
                                    ast.template is<OperatorCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || (!declaration.is_inferred &&
+                            if ((!source_type && !operator_call_has_diagnostic(*declaration.initializer)) ||
+                                (source_type && !declaration.is_inferred &&
                                 !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Operator call result does not match the variable type");
@@ -2833,7 +2904,8 @@ namespace intermediate {
                         }
                     } else if (ast.template is<OperatorCallExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
-                        if (!result_type || !implicitly_convertible(*result_type, function.return_type)) {
+                        if ((!result_type && !operator_call_has_diagnostic(return_value)) ||
+                            (result_type && !implicitly_convertible(*result_type, function.return_type))) {
                             add_semantic_error(diagnostics, function.name_span,
                                 "Operator call result does not match the function return type");
                         }
