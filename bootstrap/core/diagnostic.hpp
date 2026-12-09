@@ -430,6 +430,16 @@ namespace core {
             }
             return uri;
         };
+        const auto render_file_location = [&](usize line, usize column) {
+            if (options.hyperlinks) {
+                out << "\x1b]8;;" << file_uri(filename) << "\x1b\\";
+            }
+            out << safe_terminal_text(filename);
+            if (options.hyperlinks) {
+                out << "\x1b]8;;\x1b\\";
+            }
+            out << '(' << line << ',' << column << ')';
+        };
 
         struct VisualUnit {
             std::string glyph;
@@ -636,19 +646,7 @@ namespace core {
             const std::string_view boundary = options.unicode ? "─" : "-";
             const std::string_view top_end = options.unicode ? "╮" : "+";
             const std::string_view bottom_end = options.unicode ? "╯" : "+";
-            const usize path_separator = filename.find_last_of("/\\");
-            const std::string_view short_filename =
-                path_separator == std::string_view::npos ? filename : filename.substr(path_separator + 1);
-            const auto [primary_line, primary_column] = source_column(marks.front().span);
-            const std::string location_marker(gutter_width, ' ');
-            if (options.hyperlinks) {
-                out << "\x1b]8;;" << file_uri(filename) << "\x1b\\";
-            }
-            out << location_marker << safe_terminal_text(short_filename) << ':' << primary_line + 1 << ':' << primary_column;
-            if (options.hyperlinks) {
-                out << "\x1b]8;;\x1b\\";
-            }
-            out << '\n' << repeat(boundary, gutter_width) << top_end << '\n';
+            out << repeat(boundary, gutter_width) << top_end << '\n';
 
             std::vector<std::pair<usize, usize>> contexts;
             for (const RenderMark& mark : marks) {
@@ -827,8 +825,8 @@ namespace core {
         const auto render_error = [&](const Error& error) {
             start_diagnostic();
             const auto [line_index, column] = source_column(error.span());
-            out << safe_terminal_text(filename) << '(' << line_index + 1 << ',' << column << "): error "
-                << diagnostic_code(static_cast<ErrorCode>(error.code().value())) << ": "
+            render_file_location(line_index + 1, column);
+            out << ": error " << diagnostic_code(static_cast<ErrorCode>(error.code().value())) << ": "
                 << safe_terminal_text(error.message().empty() ? error.code().message() : error.message()) << "\n\n";
             if (options.format == DiagnosticFormat::compact) {
                 return;
@@ -854,8 +852,8 @@ namespace core {
         const auto render_warning = [&](const Warning& warning) {
             start_diagnostic();
             const auto [line_index, column] = source_column(warning.span);
-            out << safe_terminal_text(filename) << '(' << line_index + 1 << ',' << column
-                << "): warning CAT2000: " << safe_terminal_text(warning.message) << "\n\n";
+            render_file_location(line_index + 1, column);
+            out << ": warning CAT2000: " << safe_terminal_text(warning.message) << "\n\n";
             if (options.format == DiagnosticFormat::compact) {
                 return;
             }
