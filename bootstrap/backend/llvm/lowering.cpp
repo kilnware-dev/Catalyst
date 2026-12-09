@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -175,6 +176,90 @@ namespace backend {
             auto valid = validate_array_type(declaration.type);
             if (!valid) return std::unexpected(valid.error());
         }
+        const auto memset_zero_representation = [](const intermediate::TypeSyntax& type) {
+            intermediate::TypeSyntax leaf_type = type;
+            leaf_type.array_extents.clear();
+            if (leaf_type.pointer_depth != 0 || leaf_type.is_slice || leaf_type.intrinsic_type) return false;
+            if (leaf_type.name == "f32" || leaf_type.name == "f64") return true;
+            const auto integer = core::find_integer_type(leaf_type.name);
+            return integer && leaf_type.name != "usize" && leaf_type.name != "ptrdiff";
+        };
+        std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*)>
+            zero_initialize_array;
+        zero_initialize_array = [&](const intermediate::TypeSyntax& type,
+                                    llvm::Value* address) -> core::Result<void> {
+            llvm::Type* llvm_type = lower_type(type, context, class_types);
+            if (!llvm_type || llvm_type->isVoidTy()) {
+                return std::unexpected(unsupported("Invalid type in zero initialization"));
+            }
+            if (type.array_extents.empty()) {
+                if (type.pointer_depth == 0 && class_types.contains(type.name)) {
+                    return std::unexpected(unsupported(
+                        "A class object cannot be zero-initialized without its constructor"));
+                }
+                builder.CreateStore(llvm::Constant::getNullValue(llvm_type), address);
+                return {};
+            }
+            if (memset_zero_representation(type)) {
+                const llvm::TypeSize size = module.getDataLayout().getTypeAllocSize(llvm_type);
+                if (size.isScalable()) {
+                    return std::unexpected(unsupported("A fixed array has a scalable allocation size"));
+                }
+                llvm::IntegerType* index_type = pointer_index_type(module, context);
+                llvm::Value* length = llvm::ConstantInt::get(index_type, size.getFixedValue());
+                llvm::BasicBlock* preheader = builder.GetInsertBlock();
+                llvm::Function* function = preheader->getParent();
+                llvm::BasicBlock* loop = llvm::BasicBlock::Create(context, "array.zero.loop", function);
+                llvm::BasicBlock* body = llvm::BasicBlock::Create(context, "array.zero.body", function);
+                llvm::BasicBlock* done = llvm::BasicBlock::Create(context, "array.zero.done", function);
+                builder.CreateBr(loop);
+                builder.SetInsertPoint(loop);
+                llvm::PHINode* index = builder.CreatePHI(index_type, 2, "array.zero.index");
+                index->addIncoming(llvm::ConstantInt::get(index_type, 0), preheader);
+                builder.CreateCondBr(builder.CreateICmpULT(index, length), body, done);
+                builder.SetInsertPoint(body);
+                llvm::Value* byte_address = builder.CreateInBoundsGEP(
+                    llvm::Type::getInt8Ty(context), address, index, "array.zero.byte");
+                builder.CreateStore(llvm::ConstantInt::get(llvm::Type::getInt8Ty(context), 0), byte_address);
+                llvm::Value* next_index = builder.CreateAdd(
+                    index, llvm::ConstantInt::get(index_type, 1), "array.zero.next");
+                llvm::BasicBlock* latch = builder.GetInsertBlock();
+                builder.CreateBr(loop);
+                index->addIncoming(next_index, latch);
+                builder.SetInsertPoint(done);
+                return {};
+            }
+
+            intermediate::TypeSyntax element_type = type;
+            const usize extent = element_type.array_extents.front();
+            element_type.array_extents.erase(element_type.array_extents.begin());
+            llvm::IntegerType* index_type = pointer_index_type(module, context);
+            llvm::Value* length = llvm::ConstantInt::get(index_type, extent);
+            llvm::BasicBlock* preheader = builder.GetInsertBlock();
+            llvm::Function* function = preheader->getParent();
+            llvm::BasicBlock* loop = llvm::BasicBlock::Create(context, "array.init.loop", function);
+            llvm::BasicBlock* body = llvm::BasicBlock::Create(context, "array.init.body", function);
+            llvm::BasicBlock* done = llvm::BasicBlock::Create(context, "array.init.done", function);
+            builder.CreateBr(loop);
+            builder.SetInsertPoint(loop);
+            llvm::PHINode* index = builder.CreatePHI(index_type, 2, "array.init.index");
+            index->addIncoming(llvm::ConstantInt::get(index_type, 0), preheader);
+            builder.CreateCondBr(builder.CreateICmpULT(index, length), body, done);
+            builder.SetInsertPoint(body);
+            const std::array<llvm::Value*, 2> indices{
+                pointer_index_constant(module, context, 0), index};
+            llvm::Value* element_address = builder.CreateInBoundsGEP(
+                llvm_type, address, indices, "array.init.element");
+            auto initialized = zero_initialize_array(element_type, element_address);
+            if (!initialized) return std::unexpected(initialized.error());
+            llvm::Value* next_index = builder.CreateAdd(
+                index, llvm::ConstantInt::get(index_type, 1), "array.init.next");
+            llvm::BasicBlock* latch = builder.GetInsertBlock();
+            builder.CreateBr(loop);
+            index->addIncoming(next_index, latch);
+            builder.SetInsertPoint(done);
+            return {};
+        };
 
         for (const auto& declaration : ast.pool<intermediate::FunctionDecl>()) {
             const std::string name(declaration.link_name(interner));
@@ -262,9 +347,46 @@ namespace backend {
                 }
                 return std::nullopt;
             };
+            std::unordered_map<std::string, bool> destruction_cache;
+            std::unordered_set<std::string> active_destruction_checks;
+            std::function<bool(const intermediate::TypeSyntax&)> needs_destruction;
+            needs_destruction = [&](const intermediate::TypeSyntax& type) {
+                if (type.pointer_depth != 0 || type.is_slice || type.intrinsic_type) return false;
+                if (!type.array_extents.empty()) {
+                    intermediate::TypeSyntax element_type = type;
+                    element_type.array_extents.clear();
+                    return needs_destruction(element_type);
+                }
+                if (!class_types.contains(type.name)) return false;
+                if (const auto cached = destruction_cache.find(type.name);
+                    cached != destruction_cache.end()) return cached->second;
+                if (active_destruction_checks.contains(type.name)) return false;
+
+                const intermediate::ClassDecl* declaration = class_declaration(type.name);
+                if (!declaration) return false;
+                for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
+                    if (ast.get<intermediate::FunctionDecl>(method.function).is_destructor) {
+                        destruction_cache.insert_or_assign(type.name, true);
+                        return true;
+                    }
+                }
+
+                active_destruction_checks.insert(type.name);
+                bool result = false;
+                for (const intermediate::DataMemberDecl& member : declaration->data_members) {
+                    if (!member.is_static && needs_destruction(member.type)) {
+                        result = true;
+                        break;
+                    }
+                }
+                active_destruction_checks.erase(type.name);
+                destruction_cache.insert_or_assign(type.name, result);
+                return result;
+            };
             std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*)> destroy_subobject;
             destroy_subobject = [&](const intermediate::TypeSyntax& type,
                                     llvm::Value* address) -> core::Result<void> {
+                if (!needs_destruction(type)) return {};
                 if (!type.array_extents.empty()) {
                     llvm::Type* array_type = lower_type(type, context, class_types);
                     if (!array_type || !array_type->isArrayTy()) {
@@ -1644,6 +1766,9 @@ namespace backend {
                         if (initializer) {
                             return std::unexpected(unsupported("Array member initializers are not supported yet"));
                         }
+                        if (memset_zero_representation(type)) {
+                            return zero_initialize_array(type, address);
+                        }
                         llvm::Type* array_type = lower_type(type, context, class_types);
                         if (!array_type || !array_type->isArrayTy()) {
                             return std::unexpected(unsupported("Invalid array member type"));
@@ -2059,6 +2184,8 @@ namespace backend {
                             *declaration.initializer)) {
                         if (!declaration.type.array_extents.empty() && type->isArrayTy()) {
                             auto* slot = builder.CreateAlloca(type, nullptr, name);
+                            auto zeroed = zero_initialize_array(declaration.type, slot);
+                            if (!zeroed) return std::unexpected(zeroed.error());
                             std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*,
                                                               intermediate::Expr::ID)> initialize_array;
                             initialize_array = [&](const intermediate::TypeSyntax& array_syntax,
@@ -2072,7 +2199,6 @@ namespace backend {
                                 if (!array_type || !array_type->isArrayTy()) {
                                     return std::unexpected(unsupported("Invalid nested array type"));
                                 }
-                                builder.CreateStore(llvm::Constant::getNullValue(array_type), array_slot);
                                 intermediate::TypeSyntax element_syntax = array_syntax;
                                 element_syntax.array_extents.erase(element_syntax.array_extents.begin());
                                 const auto& initializer = ast.get<intermediate::InitializerListExpr>(initializer_id);
@@ -2136,6 +2262,14 @@ namespace backend {
                         if (!initial) return std::unexpected(initial.error());
                         initial_value = *initial;
                     } else if (!initial_value) {
+                        if (!declaration.type.array_extents.empty() && type->isArrayTy()) {
+                            auto* slot = builder.CreateAlloca(type, nullptr, name);
+                            auto initialized = zero_initialize_array(declaration.type, slot);
+                            if (!initialized) return std::unexpected(initialized.error());
+                            locals.emplace(name, LocalValue{slot, declaration.type});
+                            register_cleanup(declaration.type, slot);
+                            return false;
+                        }
                         initial_value = llvm::Constant::getNullValue(type);
                     }
                     auto* slot = builder.CreateAlloca(type, nullptr, name);
