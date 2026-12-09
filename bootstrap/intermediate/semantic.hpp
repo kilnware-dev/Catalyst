@@ -1995,10 +1995,18 @@ namespace intermediate {
                 auto validate_implicit_class_conversion = [&](VariableDecl& declaration) {
                     if (!declaration.initializer ||
                         ast.template is<InitializerListExpr>(*declaration.initializer) ||
-                        declaration.type.pointer_depth != 0 || !declaration.type.array_extents.empty() ||
+                        declaration.type.pointer_depth != 0 ||
                         !classes.contains(declaration.type.name)) return false;
                     const Expr::ID source_expression = *declaration.initializer;
                     const auto source_type = expression_type(source_expression);
+                    if (!declaration.type.array_extents.empty()) {
+                        if (source_type && same_type(*source_type, declaration.type)) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                "Copy initialization of class arrays is unsupported until class copy semantics are specified");
+                            return true;
+                        }
+                        return false;
+                    }
                     if (source_type && same_type(*source_type, declaration.type)) return false;
                     select_constructor(declaration, std::vector<Expr::ID>{source_expression}, true);
                     return true;
