@@ -5,4 +5,6 @@ namespace std {
 
 		fn err_alloc(mut this, usize amount) : this.amount = amount {}
 	}
+
+	export class err_overflow {}
 }
