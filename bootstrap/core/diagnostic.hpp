@@ -632,10 +632,10 @@ namespace core {
             std::vector<bool> rendered(marks.size(), false);
             const usize line_number_width = std::to_string(lines.size()).size();
             const usize gutter_width = line_number_width + 4;
-            const std::string_view vertical = options.unicode ? "┃" : "|";
-            const std::string_view boundary = options.unicode ? "━" : "-";
-            const std::string_view top_end = options.unicode ? "┓" : "+";
-            const std::string_view bottom_end = options.unicode ? "┛" : "+";
+            const std::string_view vertical = options.unicode ? "│" : "|";
+            const std::string_view boundary = options.unicode ? "─" : "-";
+            const std::string_view top_end = options.unicode ? "╮" : "+";
+            const std::string_view bottom_end = options.unicode ? "╯" : "+";
             const usize path_separator = filename.find_last_of("/\\");
             const std::string_view short_filename =
                 path_separator == std::string_view::npos ? filename : filename.substr(path_separator + 1);
@@ -748,7 +748,8 @@ namespace core {
                     if (!mark.message.empty()) {
                         const std::string connector = options.unicode ? "╰" + repeat("─", visible_marker_width) : "\\-";
                         out << "  " << std::string(line_number_width, ' ') << "  " << vertical << ' '
-                            << std::string(marker_column_in_view, ' ') << connector << ' ' << mark.message << '\n';
+                            << std::string(marker_column_in_view, ' ') << connector << ' '
+                            << safe_terminal_text(mark.message) << '\n';
                     }
                     rendered[mark_index] = true;
                 }
@@ -795,19 +796,19 @@ namespace core {
             const std::string visible_suffix = expand_tabs(suffix, insertion_column + measure_width(visible_insertion));
             const std::string_view add = options.unicode ? "+" : "+";
             const std::string_view remove = options.unicode ? "−" : "-";
-            const std::string_view vertical = options.unicode ? "┃" : "|";
-            const std::string_view boundary = options.unicode ? "━" : "-";
+            const std::string_view vertical = options.unicode ? "│" : "|";
+            const std::string_view boundary = options.unicode ? "─" : "-";
             const usize number_width = std::to_string(line_index + 1).size();
             const usize frame_width = number_width + 4;
-            out << "  help " << (options.unicode ? "── " : "-- ") << suggestion.message << '\n'
-                << repeat(boundary, frame_width) << (options.unicode ? "┓" : "+") << '\n'
+            out << "  " << (options.unicode ? "▶" : ">") << " help " << safe_terminal_text(suggestion.message) << '\n'
+                << repeat(boundary, frame_width) << (options.unicode ? "╮" : "+") << '\n'
                 << "  " << std::format("{:>{}}", line_index + 1, number_width) << "  " << vertical << ' ' << remove << ' '
                 << expand_tabs(source.substr(line.start, line.end - line.start)) << '\n'
                 << "  " << std::format("{:>{}}", line_index + 1, number_width) << "  " << vertical << ' ' << add << ' '
                 << visible_prefix << visible_insertion << visible_suffix << '\n'
                 << "  " << std::string(number_width, ' ') << "  " << vertical << "   " << std::string(insertion_column, ' ')
                 << repeat(options.unicode ? "‾" : "~", std::max<usize>(measure_width(visible_insertion), usize{1})) << '\n'
-                << repeat(boundary, frame_width) << (options.unicode ? "┛" : "+") << '\n';
+                << repeat(boundary, frame_width) << (options.unicode ? "╯" : "+") << '\n';
             if (suggestion.machine_applicable) {
                 out << "  " << (options.unicode ? "◆" : "*") << " Machine-applicable correction\n";
             }
@@ -816,7 +817,9 @@ namespace core {
         bool first_diagnostic = true;
         const auto start_diagnostic = [&]() {
             if (!first_diagnostic) {
-                out << "  ────────────────────────────\n\n";
+                const usize separator_width =
+                    options.terminal_width == 0 ? 64 : std::clamp<usize>(options.terminal_width, 24, 120);
+                out << repeat(options.unicode ? "─" : "-", separator_width) << "\n\n";
             }
             first_diagnostic = false;
         };
@@ -824,9 +827,9 @@ namespace core {
         const auto render_error = [&](const Error& error) {
             start_diagnostic();
             const auto [line_index, column] = source_column(error.span());
-            out << filename << '(' << line_index + 1 << ',' << column << "): error "
+            out << safe_terminal_text(filename) << '(' << line_index + 1 << ',' << column << "): error "
                 << diagnostic_code(static_cast<ErrorCode>(error.code().value())) << ": "
-                << (error.message().empty() ? error.code().message() : error.message()) << "\n\n";
+                << safe_terminal_text(error.message().empty() ? error.code().message() : error.message()) << "\n\n";
             if (options.format == DiagnosticFormat::compact) {
                 return;
             }
@@ -836,11 +839,12 @@ namespace core {
                 marks.push_back(RenderMark{label.span, label.style, label.message});
             }
             render_frames(marks);
+            const std::string_view bullet = options.unicode ? "▶" : ">";
             for (const std::string& note : error.notes()) {
-                out << "  note " << (options.unicode ? "── " : "-- ") << note << '\n';
+                out << "  " << bullet << " note  " << safe_terminal_text(note) << '\n';
             }
             for (const std::string& help : error.help()) {
-                out << "  help " << (options.unicode ? "── " : "-- ") << help << '\n';
+                out << "  " << bullet << " help  " << safe_terminal_text(help) << '\n';
             }
             for (const DiagnosticSuggestion& suggestion : error.suggestions()) {
                 render_suggestion(suggestion);
@@ -850,7 +854,8 @@ namespace core {
         const auto render_warning = [&](const Warning& warning) {
             start_diagnostic();
             const auto [line_index, column] = source_column(warning.span);
-            out << filename << '(' << line_index + 1 << ',' << column << "): warning CAT2000: " << warning.message << "\n\n";
+            out << safe_terminal_text(filename) << '(' << line_index + 1 << ',' << column
+                << "): warning CAT2000: " << safe_terminal_text(warning.message) << "\n\n";
             if (options.format == DiagnosticFormat::compact) {
                 return;
             }
@@ -863,6 +868,12 @@ namespace core {
         }
         for (const Warning& warning : diagnostics.warnings) {
             render_warning(warning);
+        }
+        if (diagnostics.has_errors() && options.format != DiagnosticFormat::compact) {
+            const std::string_view status = options.unicode ? "◆" : "*";
+            const usize error_count = diagnostics.errors.size();
+            out << "\n  " << status << " Compilation failed " << error_count << ' '
+                << (error_count == 1 ? "error" : "errors") << '\n';
         }
     }
 
