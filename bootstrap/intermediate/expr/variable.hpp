@@ -20,6 +20,12 @@ namespace intermediate {
         std::vector<Expr::ID> declarations;
     };
 
+    struct ArrayElementInitializationPlan {
+        std::string constructor;
+        std::vector<Expr::ID> arguments;
+        std::vector<bool> mutable_arguments;
+    };
+
     struct VariableDecl {
         using Name = decltype(frontend::Token::text);
 
@@ -32,6 +38,7 @@ namespace intermediate {
         bool is_inferred = false;
         std::optional<std::string> selected_constructor;
         std::optional<std::string> selected_array_element_constructor;
+        std::vector<ArrayElementInitializationPlan> array_element_initialization_plan;
 
         static constexpr auto grammar = grammar::type_name();
 

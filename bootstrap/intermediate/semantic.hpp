@@ -1694,6 +1694,45 @@ namespace intermediate {
                         declaration.selected_constructor = selected->link_name(interner);
                     }
                 };
+                auto select_array_element_constructor = [&](VariableDecl& declaration,
+                                                            const TypeSyntax& element_type,
+                                                            std::vector<Expr::ID> arguments,
+                                                            bool implicit_only) {
+                    VariableDecl element = VariableDecl();
+                    element.type = element_type;
+                    element.type.array_extents.clear();
+                    element.name_span = declaration.name_span;
+                    std::vector<bool> mutable_arguments(arguments.size(), false);
+                    select_constructor(element, arguments, implicit_only, true, &mutable_arguments);
+                    if (!element.selected_array_element_constructor) return;
+
+                    const auto class_entry = classes.find(element.type.name);
+                    if (class_entry == classes.end()) return;
+                    for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
+                        const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                        if (candidate.link_name(interner) != *element.selected_array_element_constructor) continue;
+                        const usize first = candidate.has_object_parameter ? 1 : 0;
+                        for (usize index = 0; index < arguments.size(); ++index) {
+                            const auto source_type = expression_type(arguments[index]);
+                            if (source_type && source_type->pointer_depth == 0 &&
+                                classes.contains(source_type->name)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Class-valued constructor arguments for class array elements are not supported yet");
+                                return;
+                            }
+                            if (candidate.parameters[index + first].type.is_initializer_list) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Initializer-list constructor arguments for class array elements are not supported yet");
+                                return;
+                            }
+                        }
+                        declaration.array_element_initialization_plan.push_back(
+                            ArrayElementInitializationPlan{
+                                *element.selected_array_element_constructor,
+                                std::move(arguments), std::move(mutable_arguments)});
+                        return;
+                    }
+                };
                 auto select_default_array_element_constructor = [&](VariableDecl& declaration) {
                     declaration.selected_array_element_constructor.reset();
                     if (declaration.initializer || declaration.has_direct_initializer ||
@@ -1717,6 +1756,17 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Initializer element does not match " + describe_type(target_type));
                             }
+                            return;
+                        }
+                        if (classes.contains(target_type.name) && target_type.pointer_depth == 0 &&
+                            !declaration.type.array_extents.empty()) {
+                            if (declaration.type.array_extents.size() != 1) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Copy-list initialization of multidimensional class arrays is not supported yet");
+                                return;
+                            }
+                            select_array_element_constructor(
+                                declaration, target_type, std::vector<Expr::ID>{element}, true);
                             return;
                         }
                         bool compatible = false;
@@ -1788,8 +1838,13 @@ namespace intermediate {
                         }
                         if (classes.contains(target_type.name) && target_type.pointer_depth == 0) {
                             if (!declaration.type.array_extents.empty()) {
-                                add_semantic_error(diagnostics, declaration.name_span,
-                                    "Array elements of class type require per-element constructor selection");
+                                if (declaration.type.array_extents.size() != 1) {
+                                    add_semantic_error(diagnostics, declaration.name_span,
+                                        "Copy-list initialization of multidimensional class arrays is not supported yet");
+                                    return;
+                                }
+                                select_array_element_constructor(
+                                    declaration, target_type, initializer.elements, true);
                                 return;
                             }
                             select_constructor(declaration, initializer.elements, true);
@@ -1804,6 +1859,23 @@ namespace intermediate {
                         validate_value(target_type, initializer.elements.front());
                     };
                     validate_list(declaration.type, *declaration.initializer);
+                    if (declaration.type.pointer_depth == 0 &&
+                        declaration.type.array_extents.size() == 1 &&
+                        classes.contains(declaration.type.name)) {
+                        const usize count = declaration.type.array_extents.front();
+                        const usize explicit_count =
+                            ast.template get<InitializerListExpr>(*declaration.initializer).elements.size();
+                        if (explicit_count > count) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                "Too many class elements in fixed-array initializer");
+                            return;
+                        }
+                        for (usize index = explicit_count; index < count; ++index) {
+                            TypeSyntax element_type = declaration.type;
+                            element_type.array_extents.clear();
+                            select_array_element_constructor(declaration, element_type, {}, false);
+                        }
+                    }
                 };
                 auto validate_direct_initializer = [&](VariableDecl& declaration) {
                     if (!declaration.has_direct_initializer) return;
