@@ -106,19 +106,6 @@ namespace intermediate {
                 if (next_kind && *next_kind == frontend::Token::Kind::kw_fn) {
                     auto function = FunctionDecl::parse(parser, ast, declaration.name, is_implicit);
                     if (!function) return std::unexpected(function.error());
-                    const FunctionDecl& member_function = ast.template get<FunctionDecl>(*function);
-                    const auto& interner = parser.token_buffer().string_interner();
-                    if (!member_function.is_constructor && !member_function.is_destructor) {
-                        for (const MemberFunctionDecl& existing : declaration.member_functions) {
-                            const FunctionDecl& existing_function = ast.template get<FunctionDecl>(existing.function);
-                            if (!existing_function.is_constructor &&
-                                interner.find(existing_function.name) == interner.find(member_function.name)) {
-                                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
-                                    member_function.name_span,
-                                    "Overloaded class methods are not supported by this bootstrap compiler yet"));
-                            }
-                        }
-                    }
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }

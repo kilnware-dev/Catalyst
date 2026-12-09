@@ -82,6 +82,25 @@ namespace intermediate {
         std::optional<frontend::Token::Kind> operator_kind;
         std::string operator_link_name;
 
+        static void append_mangled_type(std::string& result, const TypeSyntax& type) {
+            result += "_t" + std::to_string(type.name.size()) + "_" + type.name;
+            result += "_p" + std::to_string(type.pointer_depth);
+            if ((type.pointer_depth != 0 || type.is_slice) && type.is_const) result += "_c";
+            if (type.is_mutable_qualified) result += "_m";
+            if (type.is_binding_const) result += "_bc";
+            if (type.is_slice) result += "_s";
+            result += "_a" + std::to_string(type.array_extents.size());
+            for (const usize extent : type.array_extents) {
+                result += "_" + std::to_string(extent);
+            }
+            if (type.is_initializer_list) {
+                result += "_il";
+                if (type.initializer_list_element_type) {
+                    append_mangled_type(result, *type.initializer_list_element_type);
+                }
+            }
+        }
+
         std::string link_name(const StringInterner& interner) const {
             if (operator_kind) return operator_link_name;
             const std::string function_name(interner.find(name));
@@ -114,8 +133,18 @@ namespace intermediate {
             if (!owner_class) return function_name;
 
             const std::string class_name(interner.find(*owner_class));
-            return "__cinnabar_member_" + std::to_string(class_name.size()) + "_" + class_name + "_" +
+            std::string result = "__cinnabar_member_" + std::to_string(class_name.size()) + "_" + class_name + "_" +
                 std::to_string(function_name.size()) + "_" + function_name;
+            if (has_object_parameter) {
+                result += object_is_mutable ? "_mutthis" : "_this";
+            } else {
+                result += "_static";
+            }
+            result += "_arity_" + std::to_string(parameters.size());
+            for (const FunctionParameter& parameter : parameters) {
+                append_mangled_type(result, parameter.type);
+            }
+            return result;
         }
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();

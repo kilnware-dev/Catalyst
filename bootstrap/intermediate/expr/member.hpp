@@ -32,6 +32,8 @@ namespace intermediate {
         bool requests_mutable_access = false;
         core::SourceSpan span{};
         std::vector<Expr::ID> arguments;
+        std::vector<bool> mutable_arguments;
+        std::optional<std::string> selected_link_name;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };
@@ -85,9 +87,11 @@ namespace intermediate {
                     call.requests_mutable_access = requests_mutable_access;
                     call.span = member_span;
                     while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
+                        const bool mutable_argument = parser.match(frontend::Token::Kind::punc_at);
                         auto argument = parse_assignment_expression(parser, ast);
                         if (!argument) return std::unexpected(argument.error());
                         call.arguments.push_back(*argument);
+                        call.mutable_arguments.push_back(mutable_argument);
                         if (!parser.match(frontend::Token::Kind::punc_comma)) break;
                     }
                     auto close = parser.expect(frontend::Token::Kind::punc_rparen);

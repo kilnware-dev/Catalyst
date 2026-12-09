@@ -171,16 +171,6 @@ namespace backend {
                 }
                 return nullptr;
             };
-            auto member_function = [&](const std::string& class_name, frontend::Token::Symbol member)
-                -> const intermediate::FunctionDecl* {
-                const intermediate::ClassDecl* declaration = class_declaration(class_name);
-                if (!declaration) return nullptr;
-                for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
-                    const auto& candidate = ast.get<intermediate::FunctionDecl>(method.function);
-                    if (interner.find(candidate.name) == interner.find(member)) return &candidate;
-                }
-                return nullptr;
-            };
             auto member_index = [&](const intermediate::ClassDecl& declaration,
                                     frontend::Token::Symbol member) -> std::optional<usize> {
                 usize index = 0;
@@ -397,22 +387,15 @@ namespace backend {
                 }
                 if (ast.is<intermediate::MemberCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::MemberCallExpr>(id);
-                    auto object_type = type_of(call.object);
-                    if (!object_type) return std::unexpected(object_type.error());
-                    if (call.through_pointer) {
-                        if (object_type->pointer_depth == 0) {
-                            return std::unexpected(unsupported("The '->' operator requires a pointer object"));
+                    if (!call.selected_link_name) {
+                        return std::unexpected(unsupported("Member call has no selected overload"));
+                    }
+                    for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                        if (candidate.link_name(interner) == *call.selected_link_name) {
+                            return candidate.return_type;
                         }
-                        --object_type->pointer_depth;
-                    } else if (object_type->pointer_depth != 0) {
-                        return std::unexpected(unsupported("A pointer object requires the '->' operator"));
                     }
-                    const intermediate::FunctionDecl* target = member_function(object_type->name, call.member);
-                    if (!target) {
-                        return std::unexpected(unsupported("Unknown class method: " +
-                            std::string(interner.find(call.member))));
-                    }
-                    return target->return_type;
+                    return std::unexpected(unsupported("Selected member overload metadata is missing"));
                 }
                 return std::unexpected(unsupported("Expression is not an assignable value"));
             };
@@ -1401,20 +1384,17 @@ namespace backend {
                 }
                 if (ast.is<intermediate::MemberCallExpr>(id)) {
                     const auto& call = ast.get<intermediate::MemberCallExpr>(id);
-                    auto object_type = type_of(call.object);
-                    if (!object_type) return std::unexpected(object_type.error());
-                    if (call.through_pointer) {
-                        if (object_type->pointer_depth == 0) {
-                            return std::unexpected(unsupported("The '->' operator requires a pointer object"));
+                    const intermediate::FunctionDecl* method = nullptr;
+                    if (call.selected_link_name) {
+                        for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                            if (candidate.link_name(interner) == *call.selected_link_name) {
+                                method = &candidate;
+                                break;
+                            }
                         }
-                        --object_type->pointer_depth;
-                    } else if (object_type->pointer_depth != 0) {
-                        return std::unexpected(unsupported("A pointer object requires the '->' operator"));
                     }
-                    const intermediate::FunctionDecl* method = member_function(object_type->name, call.member);
                     if (!method) {
-                        return std::unexpected(unsupported("Unknown class method: " +
-                            std::string(interner.find(call.member))));
+                        return std::unexpected(unsupported("Selected member overload is missing"));
                     }
                     llvm::Function* target = module.getFunction(method->link_name(interner));
                     if (!target) return std::unexpected(unsupported("Class method was not declared in the module"));
@@ -1434,13 +1414,32 @@ namespace backend {
                         }
                         arguments.push_back(receiver);
                         ++parameter_index;
+                    } else if (call.through_pointer) {
+                        auto receiver = emit(call.object, nullptr);
+                        if (!receiver) return std::unexpected(receiver.error());
+                    } else {
+                        auto receiver = emit_lvalue(call.object);
+                        if (!receiver) return std::unexpected(receiver.error());
                     }
 
-                    for (const intermediate::Expr::ID argument : call.arguments) {
+                    for (usize index = 0; index < call.arguments.size(); ++index) {
+                        const intermediate::Expr::ID argument = call.arguments[index];
                         llvm::Type* parameter_type = parameter_index < target->arg_size()
                             ? target->getFunctionType()->getParamType(static_cast<unsigned>(parameter_index))
                             : nullptr;
-                        auto value = emit(argument, parameter_type);
+                        core::Result<llvm::Value*> value = std::unexpected(
+                            unsupported("Selected member parameter metadata is missing"));
+                        if (parameter_index >= method->parameters.size()) {
+                            return std::unexpected(value.error());
+                        }
+                        const intermediate::TypeSyntax& parameter_syntax = method->parameters[parameter_index].type;
+                        if (parameter_syntax.is_mutable_qualified && !parameter_syntax.is_slice) {
+                            auto location = emit_lvalue(argument);
+                            if (!location) return std::unexpected(location.error());
+                            value = location->first;
+                        } else {
+                            value = emit_integer_conversion(argument, parameter_syntax, parameter_type);
+                        }
                         if (!value) return std::unexpected(value.error());
                         arguments.push_back(*value);
                         ++parameter_index;

@@ -316,6 +316,7 @@ namespace intermediate {
 
                 const std::string class_name(interner.find(declaration.name));
                 std::unordered_set<std::string> member_names;
+                std::unordered_map<std::string, std::pair<const FunctionDecl*, MemberAccess>> method_signatures;
                 for (const DataMemberDecl& member : declaration.data_members) {
                     const std::string member_name(interner.find(member.name));
                     const std::string type_name = member.type.name;
@@ -353,6 +354,20 @@ namespace intermediate {
 
                 for (const MemberFunctionDecl& method : declaration.member_functions) {
                     const FunctionDecl& function = ast.template get<FunctionDecl>(method.function);
+                    if (!function.is_destructor) {
+                        const std::string signature = function.link_name(interner);
+                        const auto [existing, inserted] = method_signatures.emplace(
+                            signature, std::pair<const FunctionDecl*, MemberAccess>(&function, method.access));
+                        if (!inserted) {
+                            const FunctionDecl& previous = *existing->second.first;
+                            if (!same_type(previous.return_type, function.return_type) ||
+                                previous.is_implicit != function.is_implicit ||
+                                existing->second.second != method.access) {
+                                add_semantic_error(diagnostics, function.name_span,
+                                    "Redeclarations of a member function must agree in return type, access, and implicit status");
+                            }
+                        }
+                    }
                     if (!function.is_constructor) continue;
 
                     std::unordered_set<std::string> initialized_members;
@@ -613,87 +628,193 @@ namespace intermediate {
                         return selected->return_type;
                     }
                     if (ast.template is<MemberCallExpr>(expression)) {
-                        const MemberCallExpr& call = ast.template get<MemberCallExpr>(expression);
-                        const auto receiver_type = expression_type(call.object);
-                        if (!receiver_type) return std::nullopt;
-                        TypeSyntax object_type = *receiver_type;
-                        if (call.through_pointer) {
-                            if (object_type.pointer_depth == 0) return std::nullopt;
-                            --object_type.pointer_depth;
-                        } else if (object_type.pointer_depth != 0) {
-                            return std::nullopt;
-                        }
-                        const auto class_decl = classes.find(object_type.name);
-                        if (class_decl == classes.end() || !class_decl->second->is_definition) return std::nullopt;
-                        const MemberFunctionDecl* selected = nullptr;
-                        for (const MemberFunctionDecl& method : class_decl->second->member_functions) {
-                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                            if (interner.find(candidate.name) == interner.find(call.member)) {
-                                selected = &method;
-                                break;
-                            }
-                        }
-                        if (!selected) return std::nullopt;
-                        const FunctionDecl& method = ast.template get<FunctionDecl>(selected->function);
+                        MemberCallExpr& call = ast.template get<MemberCallExpr>(expression);
                         const u64 expression_key =
                             (static_cast<u64>(expression.kind.index()) << 32) |
                             static_cast<u64>(expression.index.index());
-                        if (diagnosed_member_calls.insert(expression_key).second) {
-                            const bool accessible = selected->access == MemberAccess::public_access ||
-                                (function.owner_class &&
-                                 interner.find(*function.owner_class) == object_type.name);
-                            if (!accessible) {
-                                add_semantic_error(diagnostics, call.span,
-                                    "The selected class method is not accessible here");
+                        const auto report_call_error = [&](const std::string& message) {
+                            if (diagnosed_member_calls.insert(expression_key).second) {
+                                add_semantic_error(diagnostics, call.span, message);
                             }
-                            if (method.has_object_parameter &&
-                                method.object_is_mutable != call.requests_mutable_access) {
-                                add_semantic_error(diagnostics, call.span,
-                                    method.object_is_mutable
-                                        ? "A mutable member call requires '@' before its receiver"
-                                        : "'@' is only valid for a member call requiring mutable access");
-                            } else if (!method.has_object_parameter && call.requests_mutable_access) {
-                                add_semantic_error(diagnostics, call.span,
-                                    "'@' cannot be used with a static member function");
+                        };
+                        const auto receiver_type = expression_type(call.object);
+                        if (!receiver_type) {
+                            report_call_error("Could not resolve the member call receiver");
+                            return std::nullopt;
+                        }
+                        TypeSyntax object_type = *receiver_type;
+                        if (call.through_pointer) {
+                            if (object_type.pointer_depth == 0) {
+                                report_call_error("The '->' operator requires a pointer object");
+                                return std::nullopt;
                             }
-                            if (method.object_is_mutable && object_type.is_const) {
-                                add_semantic_error(diagnostics, call.span,
-                                    "A mutable member function cannot be called on a const object");
-                            }
-                            const usize first_argument = method.has_object_parameter ? 1 : 0;
-                            const usize expected_arguments = method.parameters.size() - first_argument;
-                            if (call.arguments.size() != expected_arguments) {
-                                add_semantic_error(diagnostics, call.span,
-                                    "Class method argument count does not match its declaration");
-                            }
-                            const usize count = std::min(call.arguments.size(), expected_arguments);
-                            for (usize index = 0; index < count; ++index) {
+                            --object_type.pointer_depth;
+                            object_type.is_binding_const = false;
+                        } else if (object_type.pointer_depth != 0) {
+                            report_call_error("A pointer object requires the '->' operator");
+                            return std::nullopt;
+                        } else if (!is_mutable_designator(call.object)) {
+                            report_call_error("A member call on a temporary receiver is not supported");
+                            return std::nullopt;
+                        }
+                        if (object_type.pointer_depth != 0 || !object_type.array_extents.empty() ||
+                            object_type.is_slice) {
+                            report_call_error("A member call receiver must designate a class object");
+                            return std::nullopt;
+                        }
+                        const auto class_decl = classes.find(object_type.name);
+                        if (class_decl == classes.end() || !class_decl->second->is_definition) {
+                            report_call_error("A member call requires a complete class type");
+                            return std::nullopt;
+                        }
+                        struct Candidate {
+                            const FunctionDecl* function;
+                            const MemberFunctionDecl* method;
+                            std::vector<int> ranks;
+                        };
+                        std::vector<const MemberFunctionDecl*> named_methods;
+                        for (const MemberFunctionDecl& method : class_decl->second->member_functions) {
+                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                            if (candidate.is_constructor || candidate.is_destructor ||
+                                interner.find(candidate.name) != interner.find(call.member)) continue;
+                            named_methods.push_back(&method);
+                        }
+                        if (named_methods.empty()) {
+                            report_call_error("Unknown class method: " + std::string(interner.find(call.member)));
+                            return std::nullopt;
+                        }
+
+                        const bool has_object_parameter =
+                            ast.template get<FunctionDecl>(named_methods.front()->function).has_object_parameter;
+                        const bool mixes_static_and_instance = std::any_of(
+                            named_methods.begin(), named_methods.end(), [&](const MemberFunctionDecl* method) {
+                                return ast.template get<FunctionDecl>(method->function).has_object_parameter !=
+                                       has_object_parameter;
+                            });
+                        if (mixes_static_and_instance) {
+                            report_call_error("Overloads mixing static and instance methods are not supported");
+                            return std::nullopt;
+                        }
+
+                        const bool receiver_is_mutable = is_mutable_designator(call.object) &&
+                            !is_const_object(object_type);
+                        std::vector<Candidate> candidates;
+                        std::unordered_set<std::string> seen_link_names;
+                        for (const MemberFunctionDecl* method : named_methods) {
+                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method->function);
+                            if (candidate.has_object_parameter &&
+                                candidate.object_is_mutable != call.requests_mutable_access) continue;
+                            if (!candidate.has_object_parameter && call.requests_mutable_access) continue;
+                            if (candidate.object_is_mutable && !receiver_is_mutable) continue;
+
+                            const usize first_argument = candidate.has_object_parameter ? 1 : 0;
+                            if (candidate.parameters.size() < first_argument ||
+                                candidate.parameters.size() - first_argument != call.arguments.size() ||
+                                call.mutable_arguments.size() != call.arguments.size()) continue;
+
+                            std::vector<int> ranks;
+                            ranks.reserve(call.arguments.size() + (candidate.has_object_parameter ? 1 : 0));
+                            if (candidate.has_object_parameter) ranks.push_back(0);
+                            bool viable = true;
+                            for (usize index = 0; index < call.arguments.size(); ++index) {
                                 const Expr::ID argument = call.arguments[index];
-                                const TypeSyntax& expected = method.parameters[index + first_argument].type;
-                                bool compatible = false;
-                                if (ast.template is<IntegerExpr>(argument)) {
-                                    const auto integer_type = core::find_integer_type(expected.name);
-                                    compatible = expected.pointer_depth == 0 && integer_type &&
-                                        integer_type->can_represent(
-                                            ast.template get<IntegerExpr>(argument).value);
+                                const TypeSyntax& target = candidate.parameters[index + first_argument].type;
+                                const bool requires_mutable = requires_mutable_access(target);
+                                const bool marked_mutable = call.mutable_arguments[index];
+                                if (requires_mutable != marked_mutable) {
+                                    viable = false;
+                                    break;
+                                }
+
+                                if (requires_mutable) {
+                                    const auto source = expression_type(argument);
+                                    if (!source || !same_type(*source, target) || is_const_object(*source) ||
+                                        !is_mutable_designator(argument)) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(0);
+                                } else if (ast.template is<IntegerExpr>(argument)) {
+                                    const auto integer_type = core::find_integer_type(target.name);
+                                    if (target.pointer_depth != 0 || target.is_slice ||
+                                        !target.array_extents.empty() || !integer_type ||
+                                        !integer_type->can_represent(
+                                            ast.template get<IntegerExpr>(argument).value)) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(2);
                                 } else if (ast.template is<BooleanExpr>(argument)) {
-                                    compatible = expected.pointer_depth == 0 && expected.name == "bool";
+                                    if (target.pointer_depth == 0 && target.name == "bool") {
+                                        ranks.push_back(0);
+                                    } else if (target.pointer_depth == 0 &&
+                                               core::find_integer_type(target.name)) {
+                                        ranks.push_back(1);
+                                    } else {
+                                        viable = false;
+                                        break;
+                                    }
                                 } else if (ast.template is<StringExpr>(argument)) {
-                                    compatible = expected.pointer_depth == 1 &&
-                                        (expected.name == "char" || expected.name == "void");
-                                } else if (const auto argument_type = expression_type(argument)) {
-                                    const auto rank = implicit_conversion_rank(*argument_type, expected);
-                                    // Member overload selection still needs conversion ranking.
-                                    compatible = rank && *rank != 1;
+                                    viable = false;
+                                    break;
+                                } else if (const auto source = expression_type(argument)) {
+                                    const auto rank = implicit_conversion_rank(*source, target);
+                                    if (!rank) {
+                                        viable = false;
+                                        break;
+                                    }
+                                    ranks.push_back(*rank);
+                                } else {
+                                    viable = false;
+                                    break;
                                 }
-                                if (!compatible) {
-                                    add_semantic_error(diagnostics, call.span,
-                                        "A class method argument does not match its parameter type " +
-                                        describe_type(expected));
+                            }
+                            if (!viable) continue;
+
+                            const std::string link_name = candidate.link_name(interner);
+                            if (!seen_link_names.insert(link_name).second) continue;
+                            candidates.push_back(Candidate{&candidate, method, std::move(ranks)});
+                        }
+
+                        const auto better = [](const Candidate& left, const Candidate& right) {
+                            if (left.ranks.size() != right.ranks.size()) return false;
+                            bool strictly_better = false;
+                            for (usize index = 0; index < left.ranks.size(); ++index) {
+                                if (left.ranks[index] > right.ranks[index]) return false;
+                                strictly_better = strictly_better || left.ranks[index] < right.ranks[index];
+                            }
+                            return strictly_better;
+                        };
+                        const Candidate* selected = nullptr;
+                        for (const Candidate& candidate : candidates) {
+                            bool best = true;
+                            for (const Candidate& other : candidates) {
+                                if (candidate.function != other.function && !better(candidate, other)) {
+                                    best = false;
+                                    break;
                                 }
+                            }
+                            if (best) {
+                                if (selected) {
+                                    selected = nullptr;
+                                    break;
+                                }
+                                selected = &candidate;
                             }
                         }
-                        return method.return_type;
+
+                        if (!selected) {
+                            report_call_error(candidates.empty()
+                                ? "No member overload accepts these arguments"
+                                : "Member overload resolution is ambiguous");
+                            return std::nullopt;
+                        }
+
+                        const bool accessible = selected->method->access == MemberAccess::public_access ||
+                            (function.owner_class && interner.find(*function.owner_class) == object_type.name);
+                        if (!accessible) report_call_error("The selected class method is not accessible here");
+                        call.selected_link_name = selected->function->link_name(interner);
+                        return selected->function->return_type;
                     }
                     if (ast.template is<SubscriptExpr>(expression)) {
                         const SubscriptExpr& subscript = ast.template get<SubscriptExpr>(expression);
@@ -921,6 +1042,13 @@ namespace intermediate {
                     if (ast.template is<BooleanExpr>(expression)) return true;
                     const auto type = expression_type(expression);
                     return type && same_type(*type, TypeSyntax("bool"));
+                };
+                const auto member_call_has_diagnostic = [&](Expr::ID expression) {
+                    if (!ast.template is<MemberCallExpr>(expression)) return false;
+                    const u64 expression_key =
+                        (static_cast<u64>(expression.kind.index()) << 32) |
+                        static_cast<u64>(expression.index.index());
+                    return diagnosed_member_calls.contains(expression_key);
                 };
                 const auto can_initialize_from = [&](Expr::ID expression, const TypeSyntax& target) -> bool {
                     if (ast.template is<IntegerExpr>(expression)) {
@@ -1535,6 +1663,8 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, function.name_span,
                                     "No unique operator overload matches this explicit call");
                             }
+                        } else if (ast.template is<MemberCallExpr>(value)) {
+                            expression_type(value);
                         } else if (ast.template is<NameExpr>(value)) {
                             const std::string name(interner.find(ast.template get<NameExpr>(value).name));
                             if (!locals.contains(name)) {
@@ -1646,7 +1776,8 @@ namespace intermediate {
                         } else if (declaration.initializer &&
                                    ast.template is<MemberCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || !implicitly_convertible(*source_type, declaration.type)) {
+                            if ((!source_type && !member_call_has_diagnostic(*declaration.initializer)) ||
+                                (source_type && !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Member call result does not match the variable type");
                             }
@@ -1898,8 +2029,9 @@ namespace intermediate {
                         } else if (declaration.initializer &&
                                    ast.template is<MemberCallExpr>(*declaration.initializer)) {
                             const auto source_type = expression_type(*declaration.initializer);
-                            if (!source_type || (!declaration.is_inferred &&
-                                !implicitly_convertible(*source_type, declaration.type))) {
+                            if ((!source_type && !member_call_has_diagnostic(*declaration.initializer)) ||
+                                (source_type && !declaration.is_inferred &&
+                                 !implicitly_convertible(*source_type, declaration.type))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Member call result does not match the variable type");
                             }
@@ -2125,7 +2257,8 @@ namespace intermediate {
                         }
                     } else if (ast.template is<MemberCallExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
-                        if (!result_type || !implicitly_convertible(*result_type, function.return_type)) {
+                        if ((!result_type && !member_call_has_diagnostic(return_value)) ||
+                            (result_type && !implicitly_convertible(*result_type, function.return_type))) {
                             add_semantic_error(diagnostics, function.name_span,
                                 "Member call result does not match the function return type");
                         }
