@@ -1,5 +1,5 @@
-#include "llvm_backend.hpp"
-#include "llvm_lowering.hpp"
+#include "backend.hpp"
+#include "lowering.hpp"
 #include "intermediate/ast.hpp"
 
 #include <llvm/ADT/SmallVector.h>
@@ -44,17 +44,13 @@ namespace backend {
             return core::Error(core::ErrorCode::UnsupportedFeature, core::SourceSpan(), std::move(message));
         }
 
-        class TemporaryFile {
+        class TemporaryObjectCleanup {
         public:
-            explicit TemporaryFile(std::filesystem::path path) : path_(std::move(path)) {}
+            explicit TemporaryObjectCleanup(std::filesystem::path path) : path_(std::move(path)) {}
 
-            ~TemporaryFile() {
+            ~TemporaryObjectCleanup() {
                 std::error_code remove_error = std::error_code();
                 std::filesystem::remove(path_, remove_error);
-            }
-
-            const std::filesystem::path& path() const {
-                return path_;
             }
 
         private:
@@ -157,7 +153,7 @@ namespace backend {
 
         const bool object_output = extension == ".o" || extension == ".obj";
         std::filesystem::path object_path = output;
-        std::unique_ptr<TemporaryFile> temporary_object = std::unique_ptr<TemporaryFile>();
+        std::optional<TemporaryObjectCleanup> temporary_object = std::nullopt;
 
         if (!object_output) {
             llvm::SmallVector<char, 128> temporary_path = llvm::SmallVector<char, 128>();
@@ -176,7 +172,7 @@ namespace backend {
             }
 
             object_path = std::filesystem::path(std::string(temporary_path.begin(), temporary_path.end()));
-            temporary_object = std::make_unique<TemporaryFile>(object_path);
+            temporary_object.emplace(object_path);
         }
 
         std::error_code object_stream_error = std::error_code();

@@ -1,4 +1,4 @@
-#include "backend/llvm_backend.hpp"
+#include "backend/llvm/backend.hpp"
 #include "frontend/lexer.hpp"
 #include "intermediate/cinnabar_ast.hpp"
 #include "intermediate/semantic.hpp"
