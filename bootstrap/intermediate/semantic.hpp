@@ -2604,12 +2604,7 @@ namespace intermediate {
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
                             const auto class_entry = classes.find(declaration.type.name);
                             if (class_entry != classes.end()) {
-                                const bool has_constructor = std::any_of(
-                                    class_entry->second->member_functions.begin(),
-                                    class_entry->second->member_functions.end(), [&](const MemberFunctionDecl& method) {
-                                        return ast.template get<FunctionDecl>(method.function).is_constructor;
-                                    });
-                                if (has_constructor) select_constructor(declaration, {}, false);
+                                select_constructor(declaration, {}, false);
                             }
                         }
                         const bool implicit_class_conversion = validate_implicit_class_conversion(declaration);
@@ -2901,12 +2896,7 @@ namespace intermediate {
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
                             const auto class_entry = classes.find(declaration.type.name);
                             if (class_entry != classes.end()) {
-                                const bool has_constructor = std::any_of(
-                                    class_entry->second->member_functions.begin(),
-                                    class_entry->second->member_functions.end(), [&](const MemberFunctionDecl& method) {
-                                        return ast.template get<FunctionDecl>(method.function).is_constructor;
-                                    });
-                                if (has_constructor) select_constructor(declaration, {}, false);
+                                select_constructor(declaration, {}, false);
                             }
                         }
                         const bool implicit_class_conversion = validate_implicit_class_conversion(declaration);
