@@ -2185,10 +2185,6 @@ namespace intermediate {
                             "Cannot return an abandoned or relocated array");
                         return;
                     }
-                    if (control_flow_depth != 0) {
-                        add_semantic_error(diagnostics, name_expression.span,
-                            "Class-array relocation returns inside control flow are not supported yet");
-                    }
                 };
                 analyze_nested = [&](Expr::ID statement_id) {
                     if (ast.template is<VariableDeclGroup>(statement_id)) {
