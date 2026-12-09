@@ -2312,34 +2312,39 @@ namespace backend {
                     return true;
                 }
                 if (ast.is<intermediate::DiscardStmt>(id)) {
-                    const intermediate::Expr::ID expression = ast.get<intermediate::DiscardStmt>(id).value;
+                    const intermediate::DiscardStmt& discard = ast.get<intermediate::DiscardStmt>(id);
+                    const intermediate::Expr::ID expression = discard.value;
+                    if (discard.relocated_local) {
+                        if (!ast.is<intermediate::NameExpr>(*discard.relocated_local)) {
+                            return std::unexpected(unsupported(
+                                "Discard semantic plan does not designate a local object"));
+                        }
+                        const std::string name(interner.find(
+                            ast.get<intermediate::NameExpr>(*discard.relocated_local).name));
+                        const auto local = locals.find(name);
+                        if (local == locals.end() || local->second.type.pointer_depth != 0 ||
+                            !local->second.type.array_extents.empty() ||
+                            !class_types.contains(local->second.type.name)) {
+                            return std::unexpected(unsupported(
+                                "Discard relocation requires a local complete class object"));
+                        }
+                        const auto cleanup = std::find_if(cleanups.rbegin(), cleanups.rend(),
+                            [&](const CleanupAction& candidate) {
+                                return candidate.object == local->second.slot;
+                            });
+                        if (cleanup == cleanups.rend()) {
+                            return std::unexpected(unsupported(
+                                "Relocated local object has no destruction responsibility to transfer"));
+                        }
+                        builder.CreateStore(llvm::ConstantInt::getFalse(context), cleanup->active);
+                        auto destroyed = destroy_subobject(cleanup->type, cleanup->object);
+                        if (!destroyed) return std::unexpected(destroyed.error());
+                        return false;
+                    }
                     if (ast.is<intermediate::UnaryExpr>(expression) &&
                         ast.get<intermediate::UnaryExpr>(expression).operation ==
                             frontend::Token::Kind::punc_dollar) {
                         const auto& relocation = ast.get<intermediate::UnaryExpr>(expression);
-                        if (ast.is<intermediate::NameExpr>(relocation.operand)) {
-                            const std::string name(interner.find(
-                                ast.get<intermediate::NameExpr>(relocation.operand).name));
-                            const auto local = locals.find(name);
-                            if (local == locals.end() || local->second.type.pointer_depth != 0 ||
-                                !local->second.type.array_extents.empty() ||
-                                !class_types.contains(local->second.type.name)) {
-                                return std::unexpected(unsupported(
-                                    "Discard relocation requires a local complete class object"));
-                            }
-                            const auto cleanup = std::find_if(cleanups.rbegin(), cleanups.rend(),
-                                [&](const CleanupAction& candidate) {
-                                    return candidate.object == local->second.slot;
-                                });
-                            if (cleanup == cleanups.rend()) {
-                                return std::unexpected(unsupported(
-                                    "Relocated local object has no destruction responsibility to transfer"));
-                            }
-                            builder.CreateStore(llvm::ConstantInt::getFalse(context), cleanup->active);
-                            auto destroyed = destroy_subobject(cleanup->type, cleanup->object);
-                            if (!destroyed) return std::unexpected(destroyed.error());
-                            return false;
-                        }
                         if (!ast.is<intermediate::UnaryExpr>(relocation.operand) ||
                             ast.get<intermediate::UnaryExpr>(relocation.operand).operation !=
                                 frontend::Token::Kind::punc_star) {

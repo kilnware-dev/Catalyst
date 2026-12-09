@@ -13,6 +13,7 @@ namespace intermediate {
 
     struct DiscardStmt {
         Expr::ID value{};
+        std::optional<Expr::ID> relocated_local;
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_discard>();
 
         template<typename AST>

@@ -2399,12 +2399,19 @@ namespace intermediate {
                         return;
                     }
                     if (ast.template is<DiscardStmt>(statement_id)) {
-                        const Expr::ID value = ast.template get<DiscardStmt>(statement_id).value;
+                        DiscardStmt& discard = ast.template get<DiscardStmt>(statement_id);
+                        const Expr::ID value = discard.value;
                         if (ast.template is<UnaryExpr>(value) &&
                             ast.template get<UnaryExpr>(value).operation == frontend::Token::Kind::punc_dollar) {
                             const UnaryExpr& relocation = ast.template get<UnaryExpr>(value);
-                            if (ast.template is<NameExpr>(relocation.operand)) {
-                                const NameExpr& name_expression = ast.template get<NameExpr>(relocation.operand);
+                            Expr::ID base = relocation.operand;
+                            while (ast.template is<UnaryExpr>(base) &&
+                                   ast.template get<UnaryExpr>(base).operation ==
+                                       frontend::Token::Kind::punc_dollar) {
+                                base = ast.template get<UnaryExpr>(base).operand;
+                            }
+                            if (ast.template is<NameExpr>(base)) {
+                                const NameExpr& name_expression = ast.template get<NameExpr>(base);
                                 const std::string name(interner.find(name_expression.name));
                                 const auto local = locals.find(name);
                                 if (control_flow_depth != 0) {
@@ -2425,6 +2432,7 @@ namespace intermediate {
                                     return;
                                 }
                                 relocated_locals.insert(name);
+                                discard.relocated_local = base;
                                 return;
                             }
                             const bool is_pointer_dereference = ast.template is<UnaryExpr>(relocation.operand) &&
