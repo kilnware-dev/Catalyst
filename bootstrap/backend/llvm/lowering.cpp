@@ -2238,19 +2238,19 @@ namespace backend {
                     const auto& statement = ast.get<intermediate::AbandonStmt>(id);
                     if (!ast.is<intermediate::UnaryExpr>(statement.value)) {
                         return std::unexpected(unsupported(
-                            "Abandon lowering requires a direct array relocation"));
+                            "Abandon lowering requires a direct object relocation"));
                     }
                     const auto& relocation = ast.get<intermediate::UnaryExpr>(statement.value);
                     if (relocation.operation != frontend::Token::Kind::punc_dollar ||
                         !ast.is<intermediate::NameExpr>(relocation.operand)) {
                         return std::unexpected(unsupported(
-                            "Abandon lowering requires a direct array relocation"));
+                            "Abandon lowering requires a direct object relocation"));
                     }
                     const std::string name(interner.find(
                         ast.get<intermediate::NameExpr>(relocation.operand).name));
                     const auto local = locals.find(name);
                     if (local == locals.end()) {
-                        return std::unexpected(unsupported("Unknown local array: " + name));
+                        return std::unexpected(unsupported("Unknown local object: " + name));
                     }
                     const auto cleanup = std::find_if(cleanups.rbegin(), cleanups.rend(),
                         [&](const CleanupAction& candidate) {

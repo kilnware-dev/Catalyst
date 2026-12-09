@@ -2313,17 +2313,16 @@ namespace intermediate {
                                 frontend::Token::Kind::punc_dollar ||
                             !ast.template is<NameExpr>(ast.template get<UnaryExpr>(abandon.value).operand)) {
                             add_semantic_error(diagnostics, function.name_span,
-                                "Abandonment currently requires '$' applied directly to a local array name");
+                                "Abandonment currently requires '$' applied directly to a local object name");
                             return;
                         }
                         const NameExpr& name_expression = ast.template get<NameExpr>(
                             ast.template get<UnaryExpr>(abandon.value).operand);
                         const std::string name(interner.find(name_expression.name));
                         const auto local = locals.find(name);
-                        if (local == locals.end() || local->second.array_extents.empty() ||
-                            local->second.pointer_depth != 0) {
+                        if (local == locals.end() || local->second.pointer_depth != 0) {
                             add_semantic_error(diagnostics, name_expression.span,
-                                "Abandonment requires a live local array object");
+                                "Abandonment requires a live local object, not a pointer");
                             return;
                         }
                         if (abandoned_locals.contains(name)) {
@@ -2331,7 +2330,21 @@ namespace intermediate {
                                 "Object '" + name + "' has already been abandoned");
                             return;
                         }
-                        if (classes.contains(local->second.name)) {
+                        const auto object_class = classes.find(local->second.name);
+                        if (object_class != classes.end() && local->second.array_extents.empty()) {
+                            const bool has_class_subobject = std::any_of(
+                                object_class->second->data_members.begin(),
+                                object_class->second->data_members.end(), [&](const DataMemberDecl& member) {
+                                    return member.type.pointer_depth == 0 &&
+                                           classes.contains(member.type.name);
+                                });
+                            if (has_class_subobject) {
+                                add_semantic_error(diagnostics, name_expression.span,
+                                    "Abandoning a class object with class-valued subobjects is not supported yet");
+                                return;
+                            }
+                        }
+                        if (!local->second.array_extents.empty() && object_class != classes.end()) {
                             if (local->second.array_extents.size() != 1) {
                                 add_semantic_error(diagnostics, name_expression.span,
                                     "Abandoning class arrays currently requires one dimension");
