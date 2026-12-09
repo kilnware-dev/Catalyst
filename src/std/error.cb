@@ -1,0 +1,6 @@
+namespace std {
+	export class err_alloc {
+      public:
+		usize amount;
+	}
+}

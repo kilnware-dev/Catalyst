@@ -1,5 +1,4 @@
 module std {
-	import "string.cb";
+	include "error.cb";
+	include "string.cb";
 }
-
-import <std>;

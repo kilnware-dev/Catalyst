@@ -1,0 +1,138 @@
+import "error.cb";
+
+namespace std::detail {
+    extern "C" fn malloc(usize bytes) -> mut void*;
+    extern "C" fn free(mut void* storage);
+    extern "C" fn memmove(mut void* destination, const void* source, usize bytes) -> void*;
+
+    fn make_alloc_error(usize amount) -> err_alloc {
+        err_alloc error;
+        discard error.amount = amount;
+        return $error;
+    }
+
+    // inline_slots includes the terminator and must be positive.
+    template<typename char_t, usize inline_slots = 16>
+    class basic_string {
+    public:
+        fn basic_string(mut this) {}
+
+        fn basic_string(mut this, const char_t* source, usize count) ! err_alloc {
+            @this.assign(source, count) ?? {
+                case void: yield;
+                case err_alloc error: raise error;
+            };
+        }
+
+        implicit fn basic_string(mut this, const basic_string<char_t, inline_slots>& other) ! err_alloc {
+            @this.assign(other.data(), other.size()) ?? {
+                case void: yield;
+                case err_alloc error: raise error;
+            };
+        }
+
+        fn ~basic_string(this) {
+            if (this.heap_capacity != 0) {
+                free(@this.heap);
+            }
+        }
+
+        // A nonempty source must point to count readable characters.
+        // An allocation failure leaves the string unchanged.
+        fn assign(mut this, const char_t* source, usize count) -> void | err_alloc {
+            @this.replace_tail(0, source, count) ?? void;
+        }
+
+        fn append(mut this, const char_t* source, usize count) -> void | err_alloc {
+            @this.replace_tail(this.length, source, count) ?? void;
+        }
+
+        op =(mut this, const basic_string<char_t, inline_slots>& other) -> void | err_alloc {
+            @this.assign(other.data(), other.size()) ?? void;
+        }
+
+        fn data(this) -> const char_t* {
+            if (this.heap_capacity == 0) {
+                return &this.inline_buffer[0];
+            }
+            return this.heap;
+        }
+
+        fn size(this) -> usize {
+            return this.length;
+        }
+
+        fn capacity(this) -> usize {
+            if (this.heap_capacity == 0) {
+                return inline_slots - 1;
+            }
+            return this.heap_capacity;
+        }
+
+        fn empty(this) -> bool {
+            return this.length == 0;
+        }
+
+    private:
+        char_t inline_buffer[inline_slots] = {'\0'};
+        mut char_t* heap;
+        usize length;
+        usize heap_capacity;
+
+        // Keep the old buffer alive until both copies finish. The source may
+        // point into the string, including during a storage transition.
+        fn replace_tail(mut this, usize offset, const char_t* source, usize count) -> void | err_alloc {
+            const usize char_bytes = sizeof(char_t);
+            const usize max_bytes = (usize) 0 - 1;
+            const usize max_size = max_bytes / char_bytes - 1;
+            if (count > max_size - offset) {
+                // Saturate the requested byte count when it cannot fit in usize.
+                return make_alloc_error(max_bytes);
+            }
+            const usize new_length = offset + count;
+            mut char_t* no_heap;
+            mut char_t* destination = &this.inline_buffer[0];
+            usize new_capacity = 0;
+
+            if (new_length >= inline_slots) {
+                discard destination = this.heap;
+                discard new_capacity = this.heap_capacity;
+                if (new_length > new_capacity) {
+                    discard new_capacity = this.capacity();
+                    if (new_capacity <= max_size / 2) {
+                        discard new_capacity *= 2;
+                    }
+                    if (new_capacity < new_length) {
+                        discard new_capacity = new_length;
+                    }
+
+                    const usize bytes = (new_capacity + 1) * char_bytes;
+                    discard destination = (mut char_t*) malloc(bytes);
+                    if (destination == no_heap) {
+                        return make_alloc_error(bytes);
+                    }
+                    if (offset != 0) {
+                        discard memmove(@destination, this.data(), offset * char_bytes);
+                    }
+                }
+            }
+
+            if (count != 0) {
+                mut char_t* tail = &destination[offset];
+                discard memmove(@tail, source, count * char_bytes);
+            }
+            discard destination[new_length] = '\0';
+
+            if (this.heap_capacity != 0 && this.heap != destination) {
+                free(@this.heap);
+            }
+            if (new_capacity == 0) {
+                discard this.heap = no_heap;
+            } else {
+                discard this.heap = destination;
+            }
+            discard this.heap_capacity = new_capacity;
+            discard this.length = new_length;
+        }
+    }
+}
