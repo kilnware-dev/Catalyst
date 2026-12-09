@@ -1531,7 +1531,9 @@ namespace intermediate {
                     const auto class_entry = classes.find(declaration.type.name);
                     if (class_entry == classes.end() || !class_entry->second->is_definition) return;
                     const auto conversion_ranks = [&](Expr::ID argument,
-                                                      const TypeSyntax& target) -> std::optional<std::vector<int>> {
+                                                      const TypeSyntax& target,
+                                                      bool& requires_unsupported_element_lowering)
+                        -> std::optional<std::vector<int>> {
                         if (ast.template is<InitializerListExpr>(argument)) {
                             const IntrinsicTypeDescriptor* intrinsic = target.intrinsic_type
                                 ? find_intrinsic_type(*target.intrinsic_type) : nullptr;
@@ -1543,7 +1545,10 @@ namespace intermediate {
                             std::vector<int> element_ranks;
                             for (const Expr::ID element :
                                  ast.template get<InitializerListExpr>(argument).elements) {
-                                if (ast.template is<InitializerListExpr>(element)) return std::nullopt;
+                                if (ast.template is<InitializerListExpr>(element)) {
+                                    requires_unsupported_element_lowering = true;
+                                    return std::nullopt;
+                                }
                                 if (ast.template is<IntegerExpr>(element)) {
                                     const auto integer_type = core::find_integer_type(element_type.name);
                                     if (element_type.pointer_depth != 0 || !integer_type ||
@@ -1569,6 +1574,11 @@ namespace intermediate {
                                     const auto rank = implicit_conversion_rank(*source, element_type);
                                     if (!rank) {
                                         return std::nullopt;
+                                    }
+                                    if (source->pointer_depth == 0 &&
+                                        (source->is_slice || !source->array_extents.empty() ||
+                                         source->intrinsic_type || classes.contains(source->name))) {
+                                        requires_unsupported_element_lowering = true;
                                     }
                                     element_ranks.push_back(*rank);
                                 } else {
@@ -1611,6 +1621,7 @@ namespace intermediate {
                     struct ConstructorCandidate {
                         const FunctionDecl* function;
                         std::vector<std::vector<int>> ranks;
+                        bool requires_unsupported_element_lowering;
                     };
                     std::vector<ConstructorCandidate> candidates;
                     std::unordered_set<std::string> seen_candidates;
@@ -1621,6 +1632,7 @@ namespace intermediate {
                         if (candidate.parameters.size() - first != arguments.size()) continue;
                         if (!seen_candidates.insert(candidate.link_name(interner)).second) continue;
                         bool viable = true;
+                        bool candidate_requires_unsupported_element_lowering = false;
                         std::vector<std::vector<int>> ranks;
                         ranks.reserve(arguments.size());
                         for (usize index = 0; index < arguments.size(); ++index) {
@@ -1643,14 +1655,22 @@ namespace intermediate {
                                     continue;
                                 }
                             }
-                            auto argument_ranks = conversion_ranks(arguments[index], target);
+                            auto argument_ranks = conversion_ranks(
+                                arguments[index], target, candidate_requires_unsupported_element_lowering);
                             if (!argument_ranks) {
                                 viable = false;
                                 break;
                             }
                             ranks.push_back(std::move(*argument_ranks));
                         }
-                        if (viable) candidates.push_back(ConstructorCandidate{&candidate, std::move(ranks)});
+                        if (viable) {
+                            ConstructorCandidate selected_candidate = ConstructorCandidate();
+                            selected_candidate.function = &candidate;
+                            selected_candidate.ranks = std::move(ranks);
+                            selected_candidate.requires_unsupported_element_lowering =
+                                candidate_requires_unsupported_element_lowering;
+                            candidates.push_back(std::move(selected_candidate));
+                        }
                     }
                     if (candidates.empty()) {
                         add_semantic_error(diagnostics, declaration.name_span,
@@ -1673,7 +1693,7 @@ namespace intermediate {
                         }
                         return strictly_better;
                     };
-                    const FunctionDecl* selected = nullptr;
+                    const ConstructorCandidate* selected_candidate = nullptr;
                     for (const ConstructorCandidate& candidate : candidates) {
                         bool best = true;
                         for (const ConstructorCandidate& other : candidates) {
@@ -1683,18 +1703,24 @@ namespace intermediate {
                             }
                         }
                         if (best) {
-                            if (selected) {
-                                selected = nullptr;
+                            if (selected_candidate) {
+                                selected_candidate = nullptr;
                                 break;
                             }
-                            selected = candidate.function;
+                            selected_candidate = &candidate;
                         }
                     }
-                    if (!selected) {
+                    if (!selected_candidate) {
                         add_semantic_error(diagnostics, declaration.name_span,
                             "Constructor overload resolution is ambiguous");
                         return;
                     }
+                    if (selected_candidate->requires_unsupported_element_lowering) {
+                        add_semantic_error(diagnostics, declaration.name_span,
+                            "initializer_list elements that require aggregate or class construction are not supported yet");
+                        return;
+                    }
+                    const FunctionDecl* selected = selected_candidate->function;
                     const MemberAccess access = [&]() {
                         for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                             if (&ast.template get<FunctionDecl>(method.function) == selected) return method.access;
@@ -1736,11 +1762,6 @@ namespace intermediate {
                                 classes.contains(source_type->name)) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Class-valued constructor arguments for class array elements are not supported yet");
-                                return;
-                            }
-                            if (candidate.parameters[index + first].type.intrinsic_type) {
-                                add_semantic_error(diagnostics, declaration.name_span,
-                                    "Initializer-list constructor arguments for class array elements are not supported yet");
                                 return;
                             }
                         }

@@ -725,6 +725,85 @@ namespace backend {
                 return builder.CreateIntCast(*value, target_type, source_integer->is_signed,
                                              "integer.promote");
             };
+            auto create_entry_alloca = [&](llvm::Type* allocated_type, std::string_view name) {
+                llvm::BasicBlock& entry_block = llvm_function->getEntryBlock();
+                llvm::IRBuilder<> allocation_builder(context);
+                allocation_builder.SetInsertPoint(&entry_block, entry_block.getFirstInsertionPt());
+                return allocation_builder.CreateAlloca(allocated_type, nullptr, name);
+            };
+            std::function<core::Result<llvm::Value*>(intermediate::Expr::ID,
+                const intermediate::TypeSyntax&, llvm::Type*)> emit_braced_intrinsic_argument;
+            emit_braced_intrinsic_argument = [&](intermediate::Expr::ID initializer_id,
+                const intermediate::TypeSyntax& parameter_syntax,
+                llvm::Type* parameter_type) -> core::Result<llvm::Value*> {
+                const intermediate::IntrinsicTypeDescriptor* intrinsic = parameter_syntax.intrinsic_type
+                    ? intermediate::find_intrinsic_type(*parameter_syntax.intrinsic_type) : nullptr;
+                if (!ast.is<intermediate::InitializerListExpr>(initializer_id) || !intrinsic ||
+                    !intrinsic->accepts_braced_argument ||
+                    intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                    parameter_syntax.type_arguments.size() != 1 || !parameter_type ||
+                    !parameter_type->isStructTy()) {
+                    return std::unexpected(unsupported(
+                        "A braced constructor argument requires a compatible intrinsic parameter"));
+                }
+
+                const auto& list = ast.get<intermediate::InitializerListExpr>(initializer_id);
+                const intermediate::TypeSyntax& element_syntax = parameter_syntax.type_arguments.front();
+                llvm::Type* element_type = lower_type(element_syntax, context, class_types);
+                auto* descriptor_type = llvm::cast<llvm::StructType>(parameter_type);
+                if (!element_type || element_type->isVoidTy() || descriptor_type->getNumElements() != 2 ||
+                    !descriptor_type->getElementType(0)->isPointerTy() ||
+                    !descriptor_type->getElementType(1)->isIntegerTy()) {
+                    return std::unexpected(unsupported("Invalid initializer_list<T> parameter type"));
+                }
+                auto* count_type = llvm::cast<llvm::IntegerType>(descriptor_type->getElementType(1));
+                if (count_type->getBitWidth() < 64 &&
+                    list.elements.size() >= (static_cast<u64>(1) << count_type->getBitWidth())) {
+                    return std::unexpected(unsupported("initializer_list element count exceeds usize"));
+                }
+
+                llvm::Value* data = nullptr;
+                if (list.elements.empty()) {
+                    data = llvm::ConstantPointerNull::get(llvm::PointerType::get(context, 0));
+                } else {
+                    llvm::ArrayType* backing_type =
+                        llvm::ArrayType::get(element_type, list.elements.size());
+                    auto backing_is_addressable = validate_array_addressability(
+                        backing_type, static_cast<u64>(list.elements.size() - 1),
+                        "initializer_list backing storage");
+                    if (!backing_is_addressable) {
+                        return std::unexpected(backing_is_addressable.error());
+                    }
+                    llvm::Value* backing = create_entry_alloca(
+                        backing_type, "initializer_list.storage");
+                    for (usize element_index = 0; element_index < list.elements.size(); ++element_index) {
+                        if (ast.is<intermediate::InitializerListExpr>(list.elements[element_index])) {
+                            return std::unexpected(unsupported(
+                                "Nested initializer_list elements are not supported"));
+                        }
+                        auto value = emit_integer_conversion(
+                            list.elements[element_index], element_syntax, element_type);
+                        if (!value) return std::unexpected(value.error());
+                        llvm::Value* indices[2];
+                        indices[0] = pointer_index_constant(module, context, 0);
+                        indices[1] = pointer_index_constant(module, context, element_index);
+                        llvm::Value* element_address = builder.CreateInBoundsGEP(
+                            backing_type, backing, indices, "initializer_list.element");
+                        builder.CreateStore(*value, element_address);
+                    }
+                    llvm::Value* data_indices[2];
+                    data_indices[0] = pointer_index_constant(module, context, 0);
+                    data_indices[1] = pointer_index_constant(module, context, 0);
+                    data = builder.CreateInBoundsGEP(
+                        backing_type, backing, data_indices, "initializer_list.data");
+                }
+
+                llvm::Value* result = llvm::UndefValue::get(parameter_type);
+                result = builder.CreateInsertValue(result, data, 0, "initializer_list.with_data");
+                llvm::Value* count = llvm::ConstantInt::get(
+                    count_type, static_cast<u64>(list.elements.size()));
+                return builder.CreateInsertValue(result, count, 1, "initializer_list.with_count");
+            };
             std::function<core::Result<std::pair<llvm::Value*, intermediate::TypeSyntax>>(
                 intermediate::Expr::ID)> emit_lvalue;
             emit_lvalue = [&](intermediate::Expr::ID id)
@@ -1945,74 +2024,10 @@ namespace backend {
                             llvm::Type* llvm_parameter_type =
                                 target->getFunctionType()->getParamType(static_cast<unsigned>(index + 1));
                             if (ast.is<intermediate::InitializerListExpr>(initializer_argument)) {
-                                const intermediate::IntrinsicTypeDescriptor* intrinsic =
-                                    parameter_syntax.intrinsic_type
-                                        ? intermediate::find_intrinsic_type(*parameter_syntax.intrinsic_type)
-                                        : nullptr;
-                                if (!intrinsic || !intrinsic->accepts_braced_argument ||
-                                    intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
-                                    parameter_syntax.type_arguments.size() != 1 ||
-                                    !llvm_parameter_type->isStructTy()) {
-                                    return std::unexpected(unsupported(
-                                        "A braced constructor argument requires a compatible intrinsic parameter"));
-                                }
-                                const auto& list = ast.get<intermediate::InitializerListExpr>(initializer_argument);
-                                const intermediate::TypeSyntax& element_syntax =
-                                    parameter_syntax.type_arguments.front();
-                                llvm::Type* llvm_element_type = lower_type(element_syntax, context, class_types);
-                                auto* descriptor_type = llvm::cast<llvm::StructType>(llvm_parameter_type);
-                                if (!llvm_element_type || descriptor_type->getNumElements() != 2 ||
-                                    !descriptor_type->getElementType(0)->isPointerTy() ||
-                                    !descriptor_type->getElementType(1)->isIntegerTy()) {
-                                    return std::unexpected(unsupported("Invalid initializer_list<T> parameter type"));
-                                }
-
-                                llvm::Value* data = nullptr;
-                                if (list.elements.empty()) {
-                                    data = llvm::ConstantPointerNull::get(llvm::PointerType::get(context, 0));
-                                } else {
-                                    llvm::ArrayType* backing_type =
-                                        llvm::ArrayType::get(llvm_element_type, list.elements.size());
-                                    auto backing_is_addressable = validate_array_addressability(
-                                        backing_type, static_cast<u64>(list.elements.size() - 1),
-                                        "initializer_list backing storage");
-                                    if (!backing_is_addressable) {
-                                        return std::unexpected(backing_is_addressable.error());
-                                    }
-                                    llvm::Value* backing = builder.CreateAlloca(
-                                        backing_type, nullptr, "initializer_list.storage");
-                                    for (usize element_index = 0; element_index < list.elements.size();
-                                         ++element_index) {
-                                        if (ast.is<intermediate::InitializerListExpr>(list.elements[element_index])) {
-                                            return std::unexpected(unsupported(
-                                                "Nested initializer_list elements are not supported"));
-                                        }
-                                        auto element = emit_integer_conversion(
-                                            list.elements[element_index], element_syntax, llvm_element_type);
-                                        if (!element) return std::unexpected(element.error());
-                                        const std::array<llvm::Value*, 2> indices{
-                                            pointer_index_constant(module, context, 0),
-                                            pointer_index_constant(module, context, element_index)};
-                                        llvm::Value* element_address = builder.CreateInBoundsGEP(
-                                            backing_type, backing, indices, "initializer_list.element");
-                                        builder.CreateStore(*element, element_address);
-                                    }
-                                    const std::array<llvm::Value*, 2> data_indices{
-                                        pointer_index_constant(module, context, 0),
-                                        pointer_index_constant(module, context, 0)};
-                                    data = builder.CreateInBoundsGEP(
-                                        backing_type, backing, data_indices, "initializer_list.data");
-                                }
-
-                                llvm::Value* list_value = llvm::UndefValue::get(llvm_parameter_type);
-                                list_value = builder.CreateInsertValue(list_value, data, 0,
-                                                                      "initializer_list.with_data");
-                                auto* count_type = llvm::cast<llvm::IntegerType>(descriptor_type->getElementType(1));
-                                llvm::Value* count = llvm::ConstantInt::get(
-                                    count_type, static_cast<u64>(list.elements.size()));
-                                list_value = builder.CreateInsertValue(list_value, count, 1,
-                                                                       "initializer_list.with_count");
-                                arguments.push_back(list_value);
+                                auto value = emit_braced_intrinsic_argument(
+                                    initializer_argument, parameter_syntax, llvm_parameter_type);
+                                if (!value) return std::unexpected(value.error());
+                                arguments.push_back(*value);
                             } else {
                                 auto value = emit_integer_conversion(
                                     initializer_argument, parameter_syntax, llvm_parameter_type);
@@ -2122,9 +2137,20 @@ namespace backend {
                                     const usize parameter_index = argument_index + 1;
                                     const intermediate::TypeSyntax& parameter_syntax =
                                         constructor->parameters[parameter_index].type;
+                                    const intermediate::Expr::ID constructor_argument =
+                                        element_plan.arguments[argument_index];
+                                    if (ast.is<intermediate::InitializerListExpr>(constructor_argument)) {
+                                        auto value = emit_braced_intrinsic_argument(
+                                            constructor_argument, parameter_syntax,
+                                            target->getFunctionType()->getParamType(
+                                                static_cast<unsigned>(parameter_index)));
+                                        if (!value) return std::unexpected(value.error());
+                                        arguments.push_back(*value);
+                                        continue;
+                                    }
                                     if (parameter_syntax.intrinsic_type) {
                                         return std::unexpected(unsupported(
-                                            "Initializer-list constructor arguments for class array elements are not supported yet"));
+                                            "An intrinsic constructor parameter requires its braced argument"));
                                     }
                                     if (parameter_syntax.is_mutable_qualified && !parameter_syntax.is_slice) {
                                         if (!element_plan.mutable_arguments[argument_index]) {
@@ -2142,7 +2168,7 @@ namespace backend {
                                         llvm::Type* parameter_type = target->getFunctionType()->getParamType(
                                             static_cast<unsigned>(parameter_index));
                                         auto value = emit_integer_conversion(
-                                            element_plan.arguments[argument_index], parameter_syntax, parameter_type);
+                                            constructor_argument, parameter_syntax, parameter_type);
                                         if (!value) return std::unexpected(value.error());
                                         arguments.push_back(*value);
                                     }
