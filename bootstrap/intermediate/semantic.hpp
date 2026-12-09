@@ -1858,24 +1858,81 @@ namespace intermediate {
                         }
                         validate_value(target_type, initializer.elements.front());
                     };
-                    validate_list(declaration.type, *declaration.initializer);
+
                     if (declaration.type.pointer_depth == 0 &&
-                        declaration.type.array_extents.size() == 1 &&
+                        !declaration.type.array_extents.empty() &&
                         classes.contains(declaration.type.name)) {
-                        const usize count = declaration.type.array_extents.front();
-                        const usize explicit_count =
-                            ast.template get<InitializerListExpr>(*declaration.initializer).elements.size();
-                        if (explicit_count > count) {
+                        usize element_count = 1;
+                        for (const usize extent : declaration.type.array_extents) {
+                            if (extent > std::numeric_limits<usize>::max() / element_count) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                    "Class-array element count exceeds the implementation limit");
+                                return;
+                            }
+                            element_count *= extent;
+                        }
+                        declaration.array_element_initialization_plan.clear();
+                        if (element_count > declaration.array_element_initialization_plan.max_size()) {
                             add_semantic_error(diagnostics, declaration.name_span,
-                                "Too many class elements in fixed-array initializer");
+                                "Class-array element count exceeds the implementation limit");
                             return;
                         }
-                        for (usize index = explicit_count; index < count; ++index) {
-                            TypeSyntax element_type = declaration.type;
-                            element_type.array_extents.clear();
-                            select_array_element_constructor(declaration, element_type, {}, false);
+                        declaration.array_element_initialization_plan.reserve(element_count);
+
+                        std::function<void(const TypeSyntax&, std::optional<Expr::ID>)> plan_array;
+                        plan_array = [&](const TypeSyntax& array_type, std::optional<Expr::ID> initializer) {
+                            if (!array_type.array_extents.empty()) {
+                                const InitializerListExpr* list = nullptr;
+                                if (initializer) {
+                                    if (!ast.template is<InitializerListExpr>(*initializer)) {
+                                        add_semantic_error(diagnostics, declaration.name_span,
+                                            "A nested array element requires a braced initializer");
+                                        return;
+                                    }
+                                    list = &ast.template get<InitializerListExpr>(*initializer);
+                                }
+                                const usize extent = array_type.array_extents.front();
+                                if (list && list->elements.size() > extent) {
+                                    add_semantic_error(diagnostics, declaration.name_span,
+                                        "Too many elements in fixed-array initializer");
+                                    return;
+                                }
+                                TypeSyntax element_type = array_type;
+                                element_type.array_extents.erase(element_type.array_extents.begin());
+                                for (usize index = 0; index < extent; ++index) {
+                                    std::optional<Expr::ID> element_initializer;
+                                    if (list && index < list->elements.size()) {
+                                        element_initializer = list->elements[index];
+                                    }
+                                    plan_array(element_type, element_initializer);
+                                }
+                                return;
+                            }
+
+                            if (initializer) {
+                                std::vector<Expr::ID> arguments;
+                                if (ast.template is<InitializerListExpr>(*initializer)) {
+                                    arguments = ast.template get<InitializerListExpr>(*initializer).elements;
+                                } else {
+                                    arguments.push_back(*initializer);
+                                }
+                                select_array_element_constructor(
+                                    declaration, array_type, std::move(arguments), true);
+                            } else {
+                                select_array_element_constructor(declaration, array_type, {}, false);
+                            }
+                        };
+                        const usize errors_before_planning = diagnostics.errors.size();
+                        plan_array(declaration.type, declaration.initializer);
+                        if (declaration.array_element_initialization_plan.size() != element_count &&
+                            diagnostics.errors.size() == errors_before_planning) {
+                            add_semantic_error(diagnostics, declaration.name_span,
+                                "Class-array initialization did not produce a complete element plan");
                         }
+                        return;
                     }
+
+                    validate_list(declaration.type, *declaration.initializer);
                 };
                 auto validate_direct_initializer = [&](VariableDecl& declaration) {
                     if (!declaration.has_direct_initializer) return;

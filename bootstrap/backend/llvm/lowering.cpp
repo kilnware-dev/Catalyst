@@ -1817,75 +1817,111 @@ namespace backend {
                         return false;
                     }
                     if (!declaration.array_element_initialization_plan.empty()) {
-                        if (declaration.type.array_extents.size() != 1 || !type->isArrayTy() ||
-                            declaration.array_element_initialization_plan.size() !=
-                                declaration.type.array_extents.front()) {
+                        if (declaration.type.array_extents.empty() || !type->isArrayTy()) {
                             return std::unexpected(unsupported(
                                 "Invalid per-element constructor plan for fixed-array initialization"));
                         }
-                        auto* slot = builder.CreateAlloca(type, nullptr, name);
-                        llvm::Type* array_type = lower_type(declaration.type, context, class_types);
-                        if (!array_type || !array_type->isArrayTy()) {
-                            return std::unexpected(unsupported("Invalid class-array type during initialization"));
+                        usize element_count = 1;
+                        for (const usize extent : declaration.type.array_extents) {
+                            if (extent > std::numeric_limits<usize>::max() / element_count) {
+                                return std::unexpected(unsupported(
+                                    "Class-array element count exceeds the implementation limit"));
+                            }
+                            element_count *= extent;
                         }
-                        for (usize index = 0;
-                             index < declaration.array_element_initialization_plan.size(); ++index) {
-                            const intermediate::ArrayElementInitializationPlan& element_plan =
-                                declaration.array_element_initialization_plan[index];
-                            llvm::Function* target = module.getFunction(element_plan.constructor);
-                            if (!target || target->arg_size() != element_plan.arguments.size() + 1 ||
-                                element_plan.mutable_arguments.size() != element_plan.arguments.size()) {
-                                return std::unexpected(unsupported(
-                                    "Invalid selected constructor for class-array element"));
-                            }
-                            const intermediate::FunctionDecl* constructor = nullptr;
-                            for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
-                                if (candidate.link_name(interner) == element_plan.constructor) {
-                                    constructor = &candidate;
-                                    break;
-                                }
-                            }
-                            if (!constructor || constructor->parameters.size() != target->arg_size()) {
-                                return std::unexpected(unsupported(
-                                    "Selected class-array element constructor metadata is missing"));
-                            }
-                            const std::array<llvm::Value*, 2> indices{
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
-                                llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
-                            llvm::Value* element_address = builder.CreateInBoundsGEP(
-                                array_type, slot, indices, "array.class.element");
-                            std::vector<llvm::Value*> arguments{element_address};
-                            for (usize argument_index = 0;
-                                 argument_index < element_plan.arguments.size(); ++argument_index) {
-                                const usize parameter_index = argument_index + 1;
-                                const intermediate::TypeSyntax& parameter_syntax =
-                                    constructor->parameters[parameter_index].type;
-                                if (parameter_syntax.is_initializer_list) {
+                        if (declaration.array_element_initialization_plan.size() != element_count) {
+                            return std::unexpected(unsupported(
+                                "Class-array initialization plan has the wrong number of elements"));
+                        }
+                        auto* slot = builder.CreateAlloca(type, nullptr, name);
+                        usize plan_index = 0;
+                        std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*)>
+                            construct_array;
+                        construct_array = [&](const intermediate::TypeSyntax& array_syntax,
+                                              llvm::Value* array_address) -> core::Result<void> {
+                            if (array_syntax.array_extents.empty()) {
+                                if (plan_index >= declaration.array_element_initialization_plan.size()) {
                                     return std::unexpected(unsupported(
-                                        "Initializer-list constructor arguments for class array elements are not supported yet"));
+                                        "Class-array initialization consumed too many element plans"));
                                 }
-                                if (parameter_syntax.is_mutable_qualified && !parameter_syntax.is_slice) {
-                                    if (!element_plan.mutable_arguments[argument_index]) {
-                                        return std::unexpected(unsupported(
-                                            "A mutable class-array constructor argument was not marked mutable"));
-                                    }
-                                    auto location = emit_lvalue(element_plan.arguments[argument_index]);
-                                    if (!location) return std::unexpected(location.error());
-                                    arguments.push_back(location->first);
-                                } else {
-                                    if (element_plan.mutable_arguments[argument_index]) {
-                                        return std::unexpected(unsupported(
-                                            "A read-only class-array constructor argument was marked mutable"));
-                                    }
-                                    llvm::Type* parameter_type = target->getFunctionType()->getParamType(
-                                        static_cast<unsigned>(parameter_index));
-                                    auto value = emit_integer_conversion(
-                                        element_plan.arguments[argument_index], parameter_syntax, parameter_type);
-                                    if (!value) return std::unexpected(value.error());
-                                    arguments.push_back(*value);
+                                const intermediate::ArrayElementInitializationPlan& element_plan =
+                                    declaration.array_element_initialization_plan[plan_index++];
+                                llvm::Function* target = module.getFunction(element_plan.constructor);
+                                if (!target || target->arg_size() != element_plan.arguments.size() + 1 ||
+                                    element_plan.mutable_arguments.size() != element_plan.arguments.size()) {
+                                    return std::unexpected(unsupported(
+                                        "Invalid selected constructor for class-array element"));
                                 }
+                                const intermediate::FunctionDecl* constructor = nullptr;
+                                for (const intermediate::FunctionDecl& candidate : ast.pool<intermediate::FunctionDecl>()) {
+                                    if (candidate.link_name(interner) == element_plan.constructor) {
+                                        constructor = &candidate;
+                                        break;
+                                    }
+                                }
+                                if (!constructor || constructor->parameters.size() != target->arg_size()) {
+                                    return std::unexpected(unsupported(
+                                        "Selected class-array element constructor metadata is missing"));
+                                }
+                                std::vector<llvm::Value*> arguments{array_address};
+                                for (usize argument_index = 0;
+                                     argument_index < element_plan.arguments.size(); ++argument_index) {
+                                    const usize parameter_index = argument_index + 1;
+                                    const intermediate::TypeSyntax& parameter_syntax =
+                                        constructor->parameters[parameter_index].type;
+                                    if (parameter_syntax.is_initializer_list) {
+                                        return std::unexpected(unsupported(
+                                            "Initializer-list constructor arguments for class array elements are not supported yet"));
+                                    }
+                                    if (parameter_syntax.is_mutable_qualified && !parameter_syntax.is_slice) {
+                                        if (!element_plan.mutable_arguments[argument_index]) {
+                                            return std::unexpected(unsupported(
+                                                "A mutable class-array constructor argument was not marked mutable"));
+                                        }
+                                        auto location = emit_lvalue(element_plan.arguments[argument_index]);
+                                        if (!location) return std::unexpected(location.error());
+                                        arguments.push_back(location->first);
+                                    } else {
+                                        if (element_plan.mutable_arguments[argument_index]) {
+                                            return std::unexpected(unsupported(
+                                                "A read-only class-array constructor argument was marked mutable"));
+                                        }
+                                        llvm::Type* parameter_type = target->getFunctionType()->getParamType(
+                                            static_cast<unsigned>(parameter_index));
+                                        auto value = emit_integer_conversion(
+                                            element_plan.arguments[argument_index], parameter_syntax, parameter_type);
+                                        if (!value) return std::unexpected(value.error());
+                                        arguments.push_back(*value);
+                                    }
+                                }
+                                builder.CreateCall(target, arguments);
+                                return {};
                             }
-                            builder.CreateCall(target, arguments);
+
+                            llvm::Type* array_type = lower_type(array_syntax, context, class_types);
+                            if (!array_type || !array_type->isArrayTy()) {
+                                return std::unexpected(unsupported(
+                                    "Invalid fixed-array type during class-element initialization"));
+                            }
+                            intermediate::TypeSyntax element_syntax = array_syntax;
+                            const usize extent = element_syntax.array_extents.front();
+                            element_syntax.array_extents.erase(element_syntax.array_extents.begin());
+                            for (usize index = 0; index < extent; ++index) {
+                                const std::array<llvm::Value*, 2> indices{
+                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0),
+                                    llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), index)};
+                                llvm::Value* element_address = builder.CreateInBoundsGEP(
+                                    array_type, array_address, indices, "array.class.element");
+                                auto initialized = construct_array(element_syntax, element_address);
+                                if (!initialized) return std::unexpected(initialized.error());
+                            }
+                            return {};
+                        };
+                        auto initialized = construct_array(declaration.type, slot);
+                        if (!initialized) return std::unexpected(initialized.error());
+                        if (plan_index != declaration.array_element_initialization_plan.size()) {
+                            return std::unexpected(unsupported(
+                                "Class-array initialization did not consume every element plan"));
                         }
                         locals.emplace(name, LocalValue{slot, declaration.type});
                         register_cleanup(declaration.type, slot);
