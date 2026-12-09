@@ -1802,20 +1802,15 @@ namespace backend {
                     const auto& statement = ast.get<intermediate::IfStmt>(id);
                     auto condition = emit(statement.condition, nullptr);
                     if (!condition) return std::unexpected(condition.error());
-                    if (!(*condition)->getType()->isIntegerTy()) {
-                        return std::unexpected(unsupported("An if condition must be convertible to bool"));
-                    }
-                    llvm::Value* condition_value = *condition;
-                    if (!condition_value->getType()->isIntegerTy(1)) {
-                        auto* zero = llvm::ConstantInt::get(condition_value->getType(), 0);
-                        condition_value = builder.CreateICmpNE(condition_value, zero, "if.condition");
+                    if (!(*condition)->getType()->isIntegerTy(1)) {
+                        return std::unexpected(unsupported("An if condition must have bool type"));
                     }
 
                     llvm::Function* parent = builder.GetInsertBlock()->getParent();
                     auto* then_block = llvm::BasicBlock::Create(context, "if.then", parent);
                     auto* else_block = llvm::BasicBlock::Create(context, "if.else", parent);
                     auto* merge_block = llvm::BasicBlock::Create(context, "if.end", parent);
-                    builder.CreateCondBr(condition_value, then_block, else_block);
+                    builder.CreateCondBr(*condition, then_block, else_block);
 
                     const auto saved_locals = locals;
                     const auto saved_cleanups = cleanups;
@@ -1861,15 +1856,10 @@ namespace backend {
                     builder.SetInsertPoint(condition_block);
                     auto condition = emit(statement.condition, nullptr);
                     if (!condition) return std::unexpected(condition.error());
-                    if (!(*condition)->getType()->isIntegerTy()) {
-                        return std::unexpected(unsupported("A while condition must be convertible to bool"));
+                    if (!(*condition)->getType()->isIntegerTy(1)) {
+                        return std::unexpected(unsupported("A while condition must have bool type"));
                     }
-                    llvm::Value* condition_value = *condition;
-                    if (!condition_value->getType()->isIntegerTy(1)) {
-                        auto* zero = llvm::ConstantInt::get(condition_value->getType(), 0);
-                        condition_value = builder.CreateICmpNE(condition_value, zero, "while.condition.value");
-                    }
-                    builder.CreateCondBr(condition_value, body_block, exit_block);
+                    builder.CreateCondBr(*condition, body_block, exit_block);
 
                     const auto saved_locals = locals;
                     const auto saved_cleanups = cleanups;
@@ -1912,13 +1902,10 @@ namespace backend {
                     builder.SetInsertPoint(condition_block);
                     auto condition = emit(statement.condition, nullptr);
                     if (!condition) return std::unexpected(condition.error());
-                    if (!(*condition)->getType()->isIntegerTy()) return std::unexpected(unsupported("A do-while condition must be convertible to bool"));
-                    llvm::Value* condition_value = *condition;
-                    if (!condition_value->getType()->isIntegerTy(1)) {
-                        condition_value = builder.CreateICmpNE(condition_value,
-                            llvm::ConstantInt::get(condition_value->getType(), 0), "do.condition.value");
+                    if (!(*condition)->getType()->isIntegerTy(1)) {
+                        return std::unexpected(unsupported("A do-while condition must have bool type"));
                     }
-                    builder.CreateCondBr(condition_value, body_block, exit_block);
+                    builder.CreateCondBr(*condition, body_block, exit_block);
                     builder.SetInsertPoint(exit_block);
                     return false;
                 }
@@ -1949,13 +1936,10 @@ namespace backend {
                     if (statement.condition) {
                         auto condition = emit(*statement.condition, nullptr);
                         if (!condition) return std::unexpected(condition.error());
-                        if (!(*condition)->getType()->isIntegerTy()) return std::unexpected(unsupported("A for condition must be convertible to bool"));
-                        llvm::Value* condition_value = *condition;
-                        if (!condition_value->getType()->isIntegerTy(1)) {
-                            condition_value = builder.CreateICmpNE(condition_value,
-                                llvm::ConstantInt::get(condition_value->getType(), 0), "for.condition.value");
+                        if (!(*condition)->getType()->isIntegerTy(1)) {
+                            return std::unexpected(unsupported("A for condition must have bool type"));
                         }
-                        builder.CreateCondBr(condition_value, body_block, exit_block);
+                        builder.CreateCondBr(*condition, body_block, exit_block);
                     } else {
                         builder.CreateBr(body_block);
                     }

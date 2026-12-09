@@ -917,6 +917,11 @@ namespace intermediate {
                     return type && (type->pointer_depth != 0 || type->name == "bool" ||
                                     core::find_integer_type(type->name).has_value());
                 };
+                const auto is_boolean_condition = [&](Expr::ID expression) {
+                    if (ast.template is<BooleanExpr>(expression)) return true;
+                    const auto type = expression_type(expression);
+                    return type && same_type(*type, TypeSyntax("bool"));
+                };
                 const auto can_initialize_from = [&](Expr::ID expression, const TypeSyntax& target) -> bool {
                     if (ast.template is<IntegerExpr>(expression)) {
                         const auto integer_type = core::find_integer_type(target.name);
@@ -1418,7 +1423,7 @@ namespace intermediate {
                     }
                     if (ast.template is<IfStmt>(statement_id)) {
                         const IfStmt& conditional = ast.template get<IfStmt>(statement_id);
-                        if (!is_condition(conditional.condition)) {
+                        if (!is_boolean_condition(conditional.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "An if condition must be implicitly convertible to bool");
                         }
@@ -1433,7 +1438,7 @@ namespace intermediate {
                     }
                     if (ast.template is<WhileStmt>(statement_id)) {
                         const WhileStmt& loop = ast.template get<WhileStmt>(statement_id);
-                        if (!is_condition(loop.condition)) {
+                        if (!is_boolean_condition(loop.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A while condition must be implicitly convertible to bool");
                         }
@@ -1446,7 +1451,7 @@ namespace intermediate {
                     }
                     if (ast.template is<DoWhileStmt>(statement_id)) {
                         const DoWhileStmt& loop = ast.template get<DoWhileStmt>(statement_id);
-                        if (!is_condition(loop.condition)) {
+                        if (!is_boolean_condition(loop.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A do-while condition must be implicitly convertible to bool");
                         }
@@ -1461,7 +1466,7 @@ namespace intermediate {
                         const ForStmt& loop = ast.template get<ForStmt>(statement_id);
                         const auto saved_locals = locals;
                         if (loop.initializer) analyze_nested(*loop.initializer);
-                        if (loop.condition && !is_condition(*loop.condition)) {
+                        if (loop.condition && !is_boolean_condition(*loop.condition)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "A for condition must be implicitly convertible to bool");
                         }
