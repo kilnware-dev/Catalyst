@@ -10,12 +10,17 @@ namespace backend {
 
     llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context,
                            const std::unordered_map<std::string, llvm::StructType*>& class_types) {
-        if (type.is_initializer_list) {
-            if (!type.initializer_list_element_type) return nullptr;
+        if (type.intrinsic_type) {
+            const intermediate::IntrinsicTypeDescriptor* intrinsic =
+                intermediate::find_intrinsic_type(*type.intrinsic_type);
+            if (!intrinsic || type.type_arguments.size() != intrinsic->argument_count) return nullptr;
+            if (intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                type.type_arguments.empty()) return nullptr;
             const auto usize_type = core::find_integer_type("usize");
             if (!usize_type) return nullptr;
-            const intermediate::TypeSyntax& element = *type.initializer_list_element_type;
-            std::string list_name = "__cinnabar.initializer_list." + element.name + ".p" +
+            const intermediate::TypeSyntax& element = type.type_arguments.front();
+            std::string list_name = "__cinnabar.intrinsic." + std::string(intrinsic->name) + "." +
+                element.name + ".p" +
                 std::to_string(element.pointer_depth) + (element.is_const ? ".c" : ".m") +
                 (element.is_mutable_qualified ? ".mut" : ".const");
             for (const usize extent : element.array_extents) {

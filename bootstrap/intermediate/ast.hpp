@@ -3,9 +3,10 @@
 #include "core/identifier.hpp"
 #include "expr/new.hpp"
 #include "frontend/token.hpp"
+#include "intermediate/intrinsic_type.hpp"
 
 #include <limits>
-#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -23,8 +24,8 @@ namespace intermediate {
         std::vector<usize> array_extents;
         bool is_slice = false;
         bool is_binding_const = false;
-        bool is_initializer_list = false;
-        std::shared_ptr<TypeSyntax> initializer_list_element_type;
+        std::optional<IntrinsicTypeId> intrinsic_type;
+        std::vector<TypeSyntax> type_arguments;
     };
 
     struct Expr {

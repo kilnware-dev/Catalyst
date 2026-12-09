@@ -288,24 +288,29 @@ namespace intermediate {
             auto token = parser.consume();
             if (!token) return std::unexpected(token.error());
             type.name = std::string(parser.text(*token));
-            if (type.name == "initializer_list" &&
-                parser.match(frontend::Token::Kind::punc_lchevron)) {
-                auto element_type = parse_type_name(parser);
-                if (!element_type) return std::unexpected(element_type.error());
+            const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
+            if (intrinsic && parser.match(frontend::Token::Kind::punc_lchevron)) {
+                type.intrinsic_type = intrinsic->id;
+                do {
+                    auto argument = parse_type_name(parser);
+                    if (!argument) return std::unexpected(argument.error());
+                    type.type_arguments.push_back(std::move(*argument));
+                } while (parser.match(frontend::Token::Kind::punc_comma));
                 auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
                 if (!close) return std::unexpected(close.error());
-                type.is_initializer_list = true;
-                type.initializer_list_element_type =
-                    std::make_shared<TypeSyntax>(std::move(*element_type));
-                if (type.is_const || type.is_mutable_qualified) {
+                if (type.type_arguments.size() != intrinsic->argument_count) {
                     return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                        parser.current_span(), "An initializer_list descriptor cannot be qualified"));
+                        parser.current_span(), "Wrong number of type arguments for intrinsic type " + type.name));
+                }
+                if (!intrinsic->permits_qualifiers && (is_const || is_mutable)) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
+                        parser.current_span(), "This intrinsic type cannot be qualified"));
                 }
             }
             while (parser.match(frontend::Token::Kind::punc_star)) ++type.pointer_depth;
-            if (type.is_initializer_list && type.pointer_depth != 0) {
+            if (intrinsic && type.intrinsic_type && !intrinsic->permits_pointers && type.pointer_depth != 0) {
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken,
-                    parser.current_span(), "initializer_list parameters are passed by value"));
+                    parser.current_span(), "This intrinsic type cannot be used as a pointer"));
             }
             type.is_const = is_const || (!is_mutable && type.pointer_depth > 0);
             type.is_mutable_qualified = is_mutable;

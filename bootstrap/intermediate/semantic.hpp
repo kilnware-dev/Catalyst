@@ -43,8 +43,15 @@ namespace intermediate {
                 result += "[" + std::to_string(extent) + "]";
             }
             if (type.is_slice) result += "[]";
-            if (type.is_initializer_list && type.initializer_list_element_type) {
-                result = "initializer_list<" + describe_type(*type.initializer_list_element_type) + ">";
+            if (type.intrinsic_type) {
+                const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
+                if (!intrinsic) return "<unknown intrinsic type>";
+                result = std::string(intrinsic->name) + "<";
+                for (usize index = 0; index < type.type_arguments.size(); ++index) {
+                    if (index != 0) result += ", ";
+                    result += describe_type(type.type_arguments[index]);
+                }
+                result += ">";
             }
             return result;
         }
@@ -56,12 +63,15 @@ namespace intermediate {
                 element_type.array_extents.clear();
                 return supported_type(element_type, false, classes);
             }
-            if (type.is_initializer_list) {
-                return type.pointer_depth == 0 && !type.is_slice &&
-                       type.array_extents.empty() &&
-                       type.initializer_list_element_type &&
-                       !type.initializer_list_element_type->is_initializer_list &&
-                       supported_type(*type.initializer_list_element_type, false, classes);
+            if (type.intrinsic_type) {
+                const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
+                if (!intrinsic || type.type_arguments.size() != intrinsic->argument_count ||
+                    type.pointer_depth != 0 || type.is_slice || !type.array_extents.empty()) return false;
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    if ((!intrinsic->permits_intrinsic_arguments && argument.intrinsic_type) ||
+                        !supported_type(argument, false, classes)) return false;
+                }
+                return true;
             }
             if (type.is_slice) {
                 TypeSyntax element_type = type;
@@ -83,17 +93,17 @@ namespace intermediate {
         }
 
         inline bool same_type(const TypeSyntax& left, const TypeSyntax& right) {
-            const bool same_initializer_list_element =
-                (!left.initializer_list_element_type && !right.initializer_list_element_type) ||
-                (left.initializer_list_element_type && right.initializer_list_element_type &&
-                 same_type(*left.initializer_list_element_type, *right.initializer_list_element_type));
+            const bool same_type_arguments = left.type_arguments.size() == right.type_arguments.size() &&
+                std::equal(left.type_arguments.begin(), left.type_arguments.end(), right.type_arguments.begin(),
+                    [](const TypeSyntax& left_argument, const TypeSyntax& right_argument) {
+                        return same_type(left_argument, right_argument);
+                    });
             return left.name == right.name && left.pointer_depth == right.pointer_depth &&
                    ((left.pointer_depth == 0 && !left.is_slice) ||
                     left.is_const == right.is_const) &&
                    left.array_extents == right.array_extents &&
                    left.is_slice == right.is_slice &&
-                   left.is_initializer_list == right.is_initializer_list &&
-                   same_initializer_list_element;
+                   left.intrinsic_type == right.intrinsic_type && same_type_arguments;
         }
 
         inline bool is_const_object(const TypeSyntax& type) {
@@ -1119,10 +1129,13 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         TypeSyntax result = *object_type;
-                        if (result.is_initializer_list) {
-                            if (!result.initializer_list_element_type) return std::nullopt;
-                            result = *result.initializer_list_element_type;
-                            result.is_const = true;
+                        if (result.intrinsic_type) {
+                            const IntrinsicTypeDescriptor* intrinsic =
+                                find_intrinsic_type(*result.intrinsic_type);
+                            if (!intrinsic || intrinsic->lowering != IntrinsicTypeLowering::sequence_descriptor ||
+                                result.type_arguments.size() != 1) return std::nullopt;
+                            result = result.type_arguments.front();
+                            result.is_const = intrinsic->elements_are_const;
                             return result;
                         }
                         if (result.is_slice) {
@@ -1518,10 +1531,13 @@ namespace intermediate {
                     const auto conversion_ranks = [&](Expr::ID argument,
                                                       const TypeSyntax& target) -> std::optional<std::vector<int>> {
                         if (ast.template is<InitializerListExpr>(argument)) {
-                            if (!target.is_initializer_list || !target.initializer_list_element_type) {
+                            const IntrinsicTypeDescriptor* intrinsic = target.intrinsic_type
+                                ? find_intrinsic_type(*target.intrinsic_type) : nullptr;
+                            if (!intrinsic || !intrinsic->accepts_braced_argument ||
+                                target.type_arguments.size() != 1) {
                                 return std::nullopt;
                             }
-                            const TypeSyntax& element_type = *target.initializer_list_element_type;
+                            const TypeSyntax& element_type = target.type_arguments.front();
                             std::vector<int> element_ranks;
                             for (const Expr::ID element :
                                  ast.template get<InitializerListExpr>(argument).elements) {
@@ -1559,7 +1575,7 @@ namespace intermediate {
                             }
                             return element_ranks;
                         }
-                        if (target.is_initializer_list) return std::nullopt;
+                        if (target.intrinsic_type) return std::nullopt;
                         if (ast.template is<IntegerExpr>(argument)) {
                             const auto integer_type = core::find_integer_type(target.name);
                             if (target.pointer_depth != 0 || !integer_type ||
@@ -1720,7 +1736,7 @@ namespace intermediate {
                                     "Class-valued constructor arguments for class array elements are not supported yet");
                                 return;
                             }
-                            if (candidate.parameters[index + first].type.is_initializer_list) {
+                            if (candidate.parameters[index + first].type.intrinsic_type) {
                                 add_semantic_error(diagnostics, declaration.name_span,
                                     "Initializer-list constructor arguments for class array elements are not supported yet");
                                 return;

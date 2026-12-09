@@ -95,10 +95,15 @@ namespace intermediate {
             for (const usize extent : type.array_extents) {
                 result += "_" + std::to_string(extent);
             }
-            if (type.is_initializer_list) {
-                result += "_il";
-                if (type.initializer_list_element_type) {
-                    append_mangled_type(result, *type.initializer_list_element_type);
+            if (type.intrinsic_type) {
+                const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
+                if (intrinsic) {
+                    result += "_intrinsic_" + std::to_string(intrinsic->name.size()) + "_" +
+                        std::string(intrinsic->name);
+                }
+                result += "_ta" + std::to_string(type.type_arguments.size());
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    append_mangled_type(result, argument);
                 }
             }
         }
@@ -120,13 +125,7 @@ namespace intermediate {
                         result += "_a" + std::to_string(extent);
                     }
                     if (parameter.type.is_slice) result += "_s";
-                    if (parameter.type.is_initializer_list && parameter.type.initializer_list_element_type) {
-                        const TypeSyntax& element_type = *parameter.type.initializer_list_element_type;
-                        result += "_il_" + std::to_string(element_type.name.size()) + "_" + element_type.name;
-                        result.append(element_type.pointer_depth, 'p');
-                        if (element_type.is_const) result += "_c";
-                        if (element_type.is_mutable_qualified) result += "_m";
-                    }
+                    if (parameter.type.intrinsic_type) append_mangled_type(result, parameter.type);
                     if (parameter.type.is_const) result += "_c";
                     if (parameter.type.is_mutable_qualified) result += "_m";
                 }

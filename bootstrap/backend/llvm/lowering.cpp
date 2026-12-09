@@ -335,13 +335,16 @@ namespace backend {
                     const auto& subscript = ast.get<intermediate::SubscriptExpr>(id);
                     auto object_type = type_of(subscript.object);
                     if (!object_type) return std::unexpected(object_type.error());
-                    if (object_type->is_initializer_list) {
-                        if (!object_type->initializer_list_element_type) {
-                            return std::unexpected(unsupported("Missing initializer_list element type"));
+                    if (object_type->intrinsic_type) {
+                        const intermediate::IntrinsicTypeDescriptor* intrinsic =
+                            intermediate::find_intrinsic_type(*object_type->intrinsic_type);
+                        if (!intrinsic ||
+                            intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                            object_type->type_arguments.size() != 1) {
+                            return std::unexpected(unsupported("Invalid intrinsic sequence type"));
                         }
-                        intermediate::TypeSyntax element_type =
-                            *object_type->initializer_list_element_type;
-                        element_type.is_const = true;
+                        intermediate::TypeSyntax element_type = object_type->type_arguments.front();
+                        element_type.is_const = intrinsic->elements_are_const;
                         return element_type;
                     }
                     if (object_type->is_slice) {
@@ -523,13 +526,16 @@ namespace backend {
                     auto index = emit(subscript.index, nullptr);
                     if (!index) return std::unexpected(index.error());
                     llvm::Value* element_address = nullptr;
-                    if (object_type->is_initializer_list) {
-                        if (!object_type->initializer_list_element_type) {
-                            return std::unexpected(unsupported("Missing initializer_list element type"));
+                    if (object_type->intrinsic_type) {
+                        const intermediate::IntrinsicTypeDescriptor* intrinsic =
+                            intermediate::find_intrinsic_type(*object_type->intrinsic_type);
+                        if (!intrinsic ||
+                            intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                            object_type->type_arguments.size() != 1) {
+                            return std::unexpected(unsupported("Invalid intrinsic sequence type"));
                         }
-                        intermediate::TypeSyntax element_type =
-                            *object_type->initializer_list_element_type;
-                        element_type.is_const = true;
+                        intermediate::TypeSyntax element_type = object_type->type_arguments.front();
+                        element_type.is_const = intrinsic->elements_are_const;
                         llvm::Type* llvm_element_type = lower_type(element_type, context, class_types);
                         if (!llvm_element_type) {
                             return std::unexpected(unsupported("Invalid initializer_list element type"));
@@ -1703,15 +1709,20 @@ namespace backend {
                             llvm::Type* llvm_parameter_type =
                                 target->getFunctionType()->getParamType(static_cast<unsigned>(index + 1));
                             if (ast.is<intermediate::InitializerListExpr>(initializer_argument)) {
-                                if (!parameter_syntax.is_initializer_list ||
-                                    !parameter_syntax.initializer_list_element_type ||
+                                const intermediate::IntrinsicTypeDescriptor* intrinsic =
+                                    parameter_syntax.intrinsic_type
+                                        ? intermediate::find_intrinsic_type(*parameter_syntax.intrinsic_type)
+                                        : nullptr;
+                                if (!intrinsic || !intrinsic->accepts_braced_argument ||
+                                    intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
+                                    parameter_syntax.type_arguments.size() != 1 ||
                                     !llvm_parameter_type->isStructTy()) {
                                     return std::unexpected(unsupported(
-                                        "A braced constructor argument requires an initializer_list<T> parameter"));
+                                        "A braced constructor argument requires a compatible intrinsic parameter"));
                                 }
                                 const auto& list = ast.get<intermediate::InitializerListExpr>(initializer_argument);
                                 const intermediate::TypeSyntax& element_syntax =
-                                    *parameter_syntax.initializer_list_element_type;
+                                    parameter_syntax.type_arguments.front();
                                 llvm::Type* llvm_element_type = lower_type(element_syntax, context, class_types);
                                 auto* descriptor_type = llvm::cast<llvm::StructType>(llvm_parameter_type);
                                 if (!llvm_element_type || descriptor_type->getNumElements() != 2 ||
@@ -1869,7 +1880,7 @@ namespace backend {
                                     const usize parameter_index = argument_index + 1;
                                     const intermediate::TypeSyntax& parameter_syntax =
                                         constructor->parameters[parameter_index].type;
-                                    if (parameter_syntax.is_initializer_list) {
+                                    if (parameter_syntax.intrinsic_type) {
                                         return std::unexpected(unsupported(
                                             "Initializer-list constructor arguments for class array elements are not supported yet"));
                                     }
