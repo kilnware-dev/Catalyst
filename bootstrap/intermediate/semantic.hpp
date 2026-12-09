@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -35,6 +36,18 @@ namespace intermediate {
     namespace detail {
 
         enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
+
+        template <typename AST>
+        inline bool is_expression(const AST& ast, Expr::ID expression) {
+            return ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
+                   ast.template is<FalseExpr>(expression) || ast.template is<StringExpr>(expression) ||
+                   ast.template is<InitializerListExpr>(expression) || ast.template is<NameExpr>(expression) ||
+                   ast.template is<CallExpr>(expression) || ast.template is<OperatorCallExpr>(expression) ||
+                   ast.template is<BinaryExpr>(expression) || ast.template is<CastExpr>(expression) ||
+                   ast.template is<UnaryExpr>(expression) || ast.template is<AssignmentExpr>(expression) ||
+                   ast.template is<SubscriptExpr>(expression) || ast.template is<MemberExpr>(expression) ||
+                   ast.template is<MemberCallExpr>(expression) || ast.template is<ConditionalExpr>(expression);
+        }
 
         template <typename AST>
         inline ExpressionDiscardability expression_discardability(const AST& ast, Expr::ID expression) {
@@ -546,6 +559,7 @@ namespace intermediate {
                 std::unordered_set<u64> diagnosed_function_calls;
                 std::unordered_set<u64> diagnosed_operator_calls;
                 std::unordered_set<u64> diagnosed_operator_access;
+                std::unordered_set<u64> diagnosed_unknown_names;
                 const auto expression_key = [](Expr::ID expression) {
                     return (static_cast<u64>(expression.kind.index()) << 32) | static_cast<u64>(expression.index.index());
                 };
@@ -621,6 +635,10 @@ namespace intermediate {
                         const auto found = locals.find(name);
                         if (found != locals.end()) {
                             return found->second;
+                        }
+                        if (diagnosed_unknown_names.insert(expression_key(expression)).second) {
+                            add_semantic_error(diagnostics, ast.template get<NameExpr>(expression).span,
+                                               std::format("Unknown local variable: {}", name));
                         }
                         return std::nullopt;
                     }
@@ -2709,9 +2727,10 @@ namespace intermediate {
                                 }
                             } else if (relocated_locals.contains(name)) {
                                 report_relocated_use(name, ast.template get<NameExpr>(value).span);
-                            } else if (!locals.contains(name)) {
+                            } else if (!locals.contains(name) &&
+                                       diagnosed_unknown_names.insert(expression_key(value)).second) {
                                 add_semantic_error(diagnostics, ast.template get<NameExpr>(value).span,
-                                                   "Unknown local variable: " + name);
+                                                   std::format("Unknown local variable: {}", name));
                             }
                         }
                         return;
@@ -2946,10 +2965,7 @@ namespace intermediate {
                                 "A statement expression must have type void; use 'discard' to consume its value");
                         }
                     };
-                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
-                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
-                        ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id) ||
-                        ast.template is<AssignmentExpr>(statement_id)) {
+                    if (is_expression(ast, statement_id)) {
                         require_discarded_result(statement_id);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
@@ -3289,10 +3305,7 @@ namespace intermediate {
                                 "A statement expression must have type void; use 'discard' to consume its value");
                         }
                     };
-                    if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
-                        ast.template is<OperatorCallExpr>(statement_id) || ast.template is<BinaryExpr>(statement_id) ||
-                        ast.template is<UnaryExpr>(statement_id) || ast.template is<ConditionalExpr>(statement_id) ||
-                        ast.template is<AssignmentExpr>(statement_id)) {
+                    if (is_expression(ast, statement_id)) {
                         require_discarded_result(statement_id);
                     }
                     if (ast.template is<CallExpr>(statement_id) || ast.template is<MemberCallExpr>(statement_id) ||
