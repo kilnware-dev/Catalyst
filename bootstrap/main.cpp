@@ -41,7 +41,7 @@ namespace {
     };
 }
 
-int main(int argc, char** argv) {
+int run_compiler(int argc, char** argv) {
     if (argc != 2 && argc != 4) {
         std::cerr << "Usage: Catalyst <source.cb> [-o <output>]\n";
         return 2;
@@ -113,4 +113,13 @@ int main(int argc, char** argv) {
 
     std::cout << "Wrote " << output_path.string() << '\n';
     return 0;
+}
+
+int main(int argc, char** argv) {
+    try {
+        return run_compiler(argc, argv);
+    } catch (const std::exception& exception) {
+        std::cerr << "error: compiler failure: " << exception.what() << '\n';
+        return 1;
+    }
 }

@@ -319,6 +319,10 @@ namespace intermediate {
 
                 template<typename Node>
                 void add() {
+                    if constexpr (requires { Node::grammar; }) {
+                        if (is_disabled_grammar(Node::grammar)) return;
+                    }
+
                     const int handler_index = static_cast<int>(handlers.size());
                     handlers.push_back(&parse_node<Node, AST>);
                     int node = 0;
@@ -327,6 +331,14 @@ namespace intermediate {
                         throw std::logic_error("Ambiguous identical grammar productions");
                     nodes[static_cast<usize>(node)].handler = handler_index;
                 }
+
+                template<frontend::Token::Kind Kind>
+                static constexpr bool is_disabled_grammar(grammar::Token<Kind>) {
+                    return Kind == frontend::Token::Kind::none;
+                }
+
+                template<typename Rule>
+                static constexpr bool is_disabled_grammar(const Rule&) { return false; }
 
                 Registry() { (add<Exprs>(), ...); }
             };
