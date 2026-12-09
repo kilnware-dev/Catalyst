@@ -986,18 +986,6 @@ namespace intermediate {
                             return std::nullopt;
                         }
 
-                        const bool has_object_parameter =
-                            ast.template get<FunctionDecl>(named_methods.front()->function).has_object_parameter;
-                        const bool mixes_static_and_instance = std::any_of(
-                            named_methods.begin(), named_methods.end(), [&](const MemberFunctionDecl* method) {
-                                return ast.template get<FunctionDecl>(method->function).has_object_parameter !=
-                                       has_object_parameter;
-                            });
-                        if (mixes_static_and_instance) {
-                            report_call_error("Overloads mixing static and instance methods are not supported");
-                            return std::nullopt;
-                        }
-
                         const bool receiver_is_mutable = is_mutable_designator(call.object) &&
                             !is_const_object(object_type);
                         std::vector<Candidate> candidates;
