@@ -1645,6 +1645,11 @@ namespace intermediate {
                 return std::all_of(
                     concept_record->requirements.begin(), concept_record->requirements.end(),
                     [&](const ir::OperationRequirement& requirement) {
+                        if (requirement.kind == ir::OperationRequirement::Kind::operator_overload) {
+                            return requirement.operator_kind == frontend::Token::Kind::punc_plus &&
+                                   !requirement.member_owner && requirement.return_type &&
+                                   requirement.parameter_types.size() == 2;
+                        }
                         if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
                             !requirement.return_type || requirement.member_owner->pointer_depth != 0 ||
                             !requirement.member_owner->array_extents.empty() ||
@@ -3112,6 +3117,138 @@ namespace intermediate {
                         };
                         const auto evaluate_requirement =
                             [&](const ir::OperationRequirement& requirement) -> ConstraintEvaluation {
+                            if (requirement.kind == ir::OperationRequirement::Kind::operator_overload) {
+                                if (requirement.operator_kind != frontend::Token::Kind::punc_plus ||
+                                    requirement.member_owner || requirement.parameter_types.size() != 2 ||
+                                    !requirement.return_type) {
+                                    ConstraintEvaluation unsupported;
+                                    add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                              "this operator requirement form is not implemented");
+                                    return unsupported;
+                                }
+
+                                std::array<ir::TypeId, 2> required_parameters;
+                                for (usize index = 0; index < required_parameters.size(); ++index) {
+                                    const auto type =
+                                        program.substitute_type(requirement.parameter_types[index], concept_substitution);
+                                    if (!type) {
+                                        ConstraintEvaluation unsupported;
+                                        add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                                  "an operator operand type could not be substituted");
+                                        return unsupported;
+                                    }
+                                    required_parameters[index] = *type;
+                                }
+                                const auto required_return =
+                                    program.substitute_type(*requirement.return_type, concept_substitution);
+                                if (!required_return) {
+                                    ConstraintEvaluation unsupported;
+                                    add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                              "the operator result type could not be substituted");
+                                    return unsupported;
+                                }
+
+                                bool found_match = false;
+                                bool found_unsupported_candidate = false;
+                                std::unordered_set<FunctionSignature, FunctionSignatureHash> exact_signatures;
+                                for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
+                                    if (!candidate.operator_kind || *candidate.operator_kind != *requirement.operator_kind ||
+                                        candidate.name_span.offset >= declaration.name_span.offset ||
+                                        candidate.owner_class || candidate.has_object_parameter ||
+                                        candidate.parameters.size() != 2 || candidate.is_variadic) {
+                                        continue;
+                                    }
+                                    if (!candidate.template_parameters.empty() || candidate.constraint) {
+                                        ir::TypeSubstitution deduction;
+                                        bool potentially_matches = true;
+                                        for (usize index = 0; index < required_parameters.size(); ++index) {
+                                            const auto pattern = program.make_type_pattern(
+                                                type_identity.intern(candidate.parameters[index].type));
+                                            potentially_matches =
+                                                potentially_matches && pattern &&
+                                                program.deduce_type(*pattern, required_parameters[index], deduction);
+                                        }
+                                        template_detail::TypeSubstitution substitution;
+                                        for (const TemplateParameterDecl& parameter : candidate.template_parameters) {
+                                            TypeSyntax argument;
+                                            if (const auto binding = deduction.find(parameter.id);
+                                                binding != deduction.end()) {
+                                                const auto syntax = type_identity.syntax(binding->second);
+                                                if (!syntax) {
+                                                    potentially_matches = false;
+                                                    break;
+                                                }
+                                                argument = *syntax;
+                                            } else if (parameter.default_type) {
+                                                argument = *parameter.default_type;
+                                                potentially_matches =
+                                                    potentially_matches &&
+                                                    template_detail::substitute_type(argument, substitution) &&
+                                                    !contains_template_parameter(contains_template_parameter, argument) &&
+                                                    !type_syntax_has_unresolved_type(type_syntax_has_unresolved_type,
+                                                                                     argument);
+                                            } else {
+                                                potentially_matches = false;
+                                                break;
+                                            }
+                                            substitution.emplace(parameter.id, std::move(argument));
+                                        }
+                                        for (usize index = 0; index < required_parameters.size(); ++index) {
+                                            TypeSyntax parameter_type = candidate.parameters[index].type;
+                                            potentially_matches =
+                                                potentially_matches &&
+                                                template_detail::substitute_type(parameter_type, substitution) &&
+                                                type_identity.intern(parameter_type) == required_parameters[index];
+                                        }
+                                        TypeSyntax return_type = candidate.return_type;
+                                        potentially_matches = potentially_matches &&
+                                                              template_detail::substitute_type(return_type, substitution) &&
+                                                              type_identity.intern(return_type) == *required_return;
+                                        found_unsupported_candidate = found_unsupported_candidate || potentially_matches;
+                                        continue;
+                                    }
+                                    if (type_identity.intern(candidate.parameters[0].type) != required_parameters[0] ||
+                                        type_identity.intern(candidate.parameters[1].type) != required_parameters[1] ||
+                                        type_identity.intern(candidate.return_type) != *required_return) {
+                                        continue;
+                                    }
+                                    if (exact_signatures.insert(signature_of(candidate)).second) {
+                                        found_match = true;
+                                    }
+                                }
+
+                                const ir::Type* left_type = program.find_type(required_parameters[0]);
+                                const ir::Type* right_type = program.find_type(required_parameters[1]);
+                                const ir::Type* result_type = program.find_type(*required_return);
+                                const bool builtin_integer_addition =
+                                    left_type && right_type && result_type && ir::TypeEqual{}(*left_type, *right_type) &&
+                                    ir::TypeEqual{}(*left_type, *result_type) && left_type->kind == ir::TypeKind::builtin &&
+                                    left_type->pointer_depth == 0 && left_type->array_extents.empty() &&
+                                    !left_type->qualifiers.is_slice() && core::find_integer_type(left_type->builtin);
+                                if (builtin_integer_addition) {
+                                    found_match = true;
+                                }
+
+                                if (found_unsupported_candidate) {
+                                    ConstraintEvaluation unsupported;
+                                    add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                              "a matching generic or constrained operator candidate is not implemented");
+                                    return unsupported;
+                                }
+                                if (exact_signatures.size() > 1) {
+                                    ConstraintEvaluation unsatisfied;
+                                    add_cause(unsatisfied, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                              "the required operator is ambiguous");
+                                    return unsatisfied;
+                                }
+                                if (found_match) {
+                                    return {};
+                                }
+                                ConstraintEvaluation failure;
+                                add_cause(failure, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                          "requires an exact visible binary '+' operation with the declared result type");
+                                return failure;
+                            }
                             if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
                                 !requirement.return_type) {
                                 ConstraintEvaluation unsupported;
