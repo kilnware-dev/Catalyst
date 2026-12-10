@@ -1639,19 +1639,25 @@ namespace intermediate {
                 if (concept_record == nullptr || concept_record->requirements.empty()) {
                     return concept_record != nullptr;
                 }
-                if (concept_record->requirements.size() != 1 || concept_record->template_parameters.empty()) {
+                if (concept_record->template_parameters.empty()) {
                     return false;
                 }
-                const ir::OperationRequirement& requirement = concept_record->requirements.front();
-                if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
-                    !requirement.return_type || requirement.member_owner->pointer_depth != 0 ||
-                    !requirement.member_owner->array_extents.empty() || !requirement.member_owner->type_arguments.empty()) {
-                    return false;
-                }
-                const auto* owner_parameter = std::get_if<TemplateParameterId>(&requirement.member_owner->base);
-                return owner_parameter != nullptr &&
-                       std::find(concept_record->template_parameters.begin(), concept_record->template_parameters.end(),
-                                 *owner_parameter) != concept_record->template_parameters.end();
+                return std::all_of(
+                    concept_record->requirements.begin(), concept_record->requirements.end(),
+                    [&](const ir::OperationRequirement& requirement) {
+                        if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
+                            !requirement.return_type || requirement.member_owner->pointer_depth != 0 ||
+                            !requirement.member_owner->array_extents.empty() ||
+                            !requirement.member_owner->type_arguments.empty() ||
+                            requirement.member_owner->qualifiers.has_value()) {
+                            return false;
+                        }
+                        const auto* owner_parameter = std::get_if<TemplateParameterId>(&requirement.member_owner->base);
+                        return owner_parameter != nullptr &&
+                               std::find(concept_record->template_parameters.begin(),
+                                         concept_record->template_parameters.end(),
+                                         *owner_parameter) != concept_record->template_parameters.end();
+                    });
             };
             const auto constraint_has_supported_shape = [&](auto&& self, const ir::ConstraintFormula& formula) -> bool {
                 if (formula.kind == ir::ConstraintFormula::Kind::predicate) {
@@ -3052,16 +3058,12 @@ namespace intermediate {
                         if (concept_record->requirements.empty()) {
                             return {};
                         }
-                        if (concept_record->requirements.size() != 1) {
-                            return {ConstraintEvaluation::Status::unsupported,
-                                    {{"the concept does not have one supported member requirement", predicate.span, {}}}};
-                        }
-                        const ir::OperationRequirement& requirement = concept_record->requirements.front();
+                        const core::SourceSpan requirement_span = concept_record->requirements.front().span;
                         if (predicate.type_arguments.size() != concept_record->template_parameters.size()) {
                             ConstraintEvaluation unsupported;
                             unsupported.status = ConstraintEvaluation::Status::unsupported;
                             unsupported.causes.push_back(
-                                {"the concept argument list could not be resolved", predicate.span, requirement.span});
+                                {"the concept argument list could not be resolved", predicate.span, requirement_span});
                             return unsupported;
                         }
                         ir::TypeSubstitution concept_substitution;
@@ -3073,7 +3075,7 @@ namespace intermediate {
                                 ConstraintEvaluation unsupported;
                                 unsupported.status = ConstraintEvaluation::Status::unsupported;
                                 unsupported.causes.push_back(
-                                    {"a concept argument could not be substituted", predicate.span, requirement.span});
+                                    {"a concept argument could not be substituted", predicate.span, requirement_span});
                                 return unsupported;
                             }
                             concept_substitution.emplace(concept_record->template_parameters[index], *argument);
@@ -3101,119 +3103,205 @@ namespace intermediate {
                             }
                             concept_name += ">";
                         }
-                        const auto add_cause = [&](ConstraintEvaluation& evaluation, ConstraintEvaluation::Status status,
-                                                   std::string detail) {
+                        const auto add_cause = [&](ConstraintEvaluation& evaluation,
+                                                   const ir::OperationRequirement& requirement,
+                                                   ConstraintEvaluation::Status status, std::string detail) {
                             evaluation.status = status;
                             evaluation.causes.push_back(
                                 {std::format("Concept {}: {}", concept_name, detail), predicate.span, requirement.span});
                         };
-                        if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
-                            !requirement.return_type) {
-                            ConstraintEvaluation unsupported;
-                            add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                      "only qualified member function requirements are implemented");
-                            return unsupported;
-                        }
-
-                        const auto owner_type = program.substitute_type(*requirement.member_owner, concept_substitution);
-                        if (!owner_type) {
-                            ConstraintEvaluation unsupported;
-                            add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                      "the required member owner could not be substituted");
-                            return unsupported;
-                        }
-                        const ir::Type* owner = program.find_type(*owner_type);
-                        if (owner == nullptr || owner->kind != ir::TypeKind::class_type || owner->pointer_depth != 0 ||
-                            !owner->array_extents.empty() || owner->qualifiers.is_slice()) {
-                            ConstraintEvaluation unsatisfied;
-                            add_cause(unsatisfied, ConstraintEvaluation::Status::unsatisfied,
-                                      "the required member owner is not a class type");
-                            return unsatisfied;
-                        }
-                        const ir::Class* class_record = owner->class_type ? program.find_class(*owner->class_type) : nullptr;
-                        if (class_record == nullptr) {
-                            ConstraintEvaluation unsatisfied;
-                            add_cause(unsatisfied, ConstraintEvaluation::Status::unsatisfied,
-                                      "the required class type is unavailable");
-                            return unsatisfied;
-                        }
-                        if (class_record->template_parameter_count != 0 || class_record->primary_template) {
-                            ConstraintEvaluation unsupported;
-                            add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                      "class template members are not implemented in concept requirements");
-                            return unsupported;
-                        }
-                        if (!class_record->syntax_declaration ||
-                            !ast.template is<ClassDecl>(class_record->syntax_declaration)) {
-                            ConstraintEvaluation unsupported;
-                            add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                      "the required class declaration is unavailable");
-                            return unsupported;
-                        }
-                        const ClassDecl& class_declaration = ast.template get<ClassDecl>(class_record->syntax_declaration);
-
-                        std::vector<ir::TypeId> required_parameters;
-                        required_parameters.reserve(requirement.parameter_types.size());
-                        for (const ir::TypePattern& pattern : requirement.parameter_types) {
-                            const auto type = program.substitute_type(pattern, concept_substitution);
-                            if (!type) {
+                        const auto evaluate_requirement =
+                            [&](const ir::OperationRequirement& requirement) -> ConstraintEvaluation {
+                            if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
+                                !requirement.return_type) {
                                 ConstraintEvaluation unsupported;
-                                add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                          "a required parameter type could not be substituted");
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "only qualified member function requirements are implemented");
                                 return unsupported;
                             }
-                            required_parameters.push_back(*type);
-                        }
-                        const auto required_return = program.substitute_type(*requirement.return_type, concept_substitution);
-                        if (!required_return) {
-                            ConstraintEvaluation unsupported;
-                            add_cause(unsupported, ConstraintEvaluation::Status::unsupported,
-                                      "the required return type could not be substituted");
-                            return unsupported;
-                        }
 
-                        bool found_match = false;
-                        bool found_unsupported_candidate = false;
-                        for (const MemberFunctionDecl& method : class_declaration.member_functions) {
-                            if (method.access != MemberAccess::public_access) {
-                                continue;
+                            const auto owner_type = program.substitute_type(*requirement.member_owner, concept_substitution);
+                            if (!owner_type) {
+                                ConstraintEvaluation unsupported;
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "the required member owner could not be substituted");
+                                return unsupported;
                             }
-                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                            if (candidate.name != requirement.name) {
-                                continue;
+                            const ir::Type* owner = program.find_type(*owner_type);
+                            if (owner == nullptr || owner->kind != ir::TypeKind::class_type || owner->pointer_depth != 0 ||
+                                !owner->array_extents.empty() || owner->qualifiers.is_slice()) {
+                                ConstraintEvaluation unsatisfied;
+                                add_cause(unsatisfied, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                          "the required member owner is not a class type");
+                                return unsatisfied;
                             }
-                            if (!candidate.has_object_parameter || candidate.object_is_mutable || candidate.is_variadic ||
-                                candidate.parameters.size() != required_parameters.size() + 1) {
-                                continue;
+                            const ir::Class* class_record =
+                                owner->class_type ? program.find_class(*owner->class_type) : nullptr;
+                            if (class_record == nullptr) {
+                                ConstraintEvaluation unsatisfied;
+                                add_cause(unsatisfied, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                          "the required class type is unavailable");
+                                return unsatisfied;
                             }
-                            if (!candidate.template_parameters.empty() || candidate.constraint) {
-                                found_unsupported_candidate = true;
-                                continue;
+                            if (class_record->template_parameter_count != 0 || class_record->primary_template) {
+                                ConstraintEvaluation unsupported;
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "class template members are not implemented in concept requirements");
+                                return unsupported;
                             }
-                            bool parameters_match = true;
-                            for (usize index = 0; index < required_parameters.size(); ++index) {
-                                parameters_match =
-                                    parameters_match &&
-                                    type_identity.intern(candidate.parameters[index + 1].type) == required_parameters[index];
+                            if (!class_record->syntax_declaration ||
+                                !ast.template is<ClassDecl>(class_record->syntax_declaration)) {
+                                ConstraintEvaluation unsupported;
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "the required class declaration is unavailable");
+                                return unsupported;
                             }
-                            if (parameters_match && type_identity.intern(candidate.return_type) == *required_return) {
-                                found_match = true;
-                                break;
+                            const ClassDecl& class_declaration =
+                                ast.template get<ClassDecl>(class_record->syntax_declaration);
+
+                            std::vector<ir::TypeId> required_parameters;
+                            required_parameters.reserve(requirement.parameter_types.size());
+                            for (const ir::TypePattern& pattern : requirement.parameter_types) {
+                                const auto type = program.substitute_type(pattern, concept_substitution);
+                                if (!type) {
+                                    ConstraintEvaluation unsupported;
+                                    add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                              "a required parameter type could not be substituted");
+                                    return unsupported;
+                                }
+                                required_parameters.push_back(*type);
                             }
-                        }
-                        if (found_match) {
-                            return {};
-                        }
-                        ConstraintEvaluation failure;
-                        if (found_unsupported_candidate) {
-                            add_cause(failure, ConstraintEvaluation::Status::unsupported,
-                                      "a matching generic or constrained member candidate is not implemented");
-                        } else {
-                            add_cause(failure, ConstraintEvaluation::Status::unsatisfied,
+                            const auto required_return =
+                                program.substitute_type(*requirement.return_type, concept_substitution);
+                            if (!required_return) {
+                                ConstraintEvaluation unsupported;
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "the required return type could not be substituted");
+                                return unsupported;
+                            }
+
+                            bool found_match = false;
+                            bool found_unsupported_candidate = false;
+                            bool found_ambiguous_match = false;
+                            std::unordered_set<FunctionSignature, FunctionSignatureHash> exact_signatures;
+                            const auto candidate_matches_requirement = [&](const FunctionDecl& candidate) {
+                                ir::TypeSubstitution deduction;
+                                for (usize index = 0; index < required_parameters.size(); ++index) {
+                                    const auto pattern = program.make_type_pattern(
+                                        type_identity.intern(candidate.parameters[index + 1].type));
+                                    if (!pattern || !program.deduce_type(*pattern, required_parameters[index], deduction)) {
+                                        return false;
+                                    }
+                                }
+
+                                template_detail::TypeSubstitution substitution;
+                                for (const TemplateParameterDecl& parameter : candidate.template_parameters) {
+                                    TypeSyntax argument;
+                                    if (const auto binding = deduction.find(parameter.id); binding != deduction.end()) {
+                                        const auto syntax = type_identity.syntax(binding->second);
+                                        if (!syntax) {
+                                            return false;
+                                        }
+                                        argument = *syntax;
+                                    } else if (parameter.default_type) {
+                                        argument = *parameter.default_type;
+                                        if (!template_detail::substitute_type(argument, substitution) ||
+                                            contains_template_parameter(contains_template_parameter, argument) ||
+                                            type_syntax_has_unresolved_type(type_syntax_has_unresolved_type, argument)) {
+                                            return false;
+                                        }
+                                        deduction.emplace(parameter.id, type_identity.intern(argument));
+                                    } else {
+                                        return false;
+                                    }
+                                    substitution.emplace(parameter.id, std::move(argument));
+                                }
+
+                                for (usize index = 0; index < required_parameters.size(); ++index) {
+                                    TypeSyntax parameter_type = candidate.parameters[index + 1].type;
+                                    if (!template_detail::substitute_type(parameter_type, substitution) ||
+                                        type_identity.intern(parameter_type) != required_parameters[index]) {
+                                        return false;
+                                    }
+                                }
+                                TypeSyntax return_type = candidate.return_type;
+                                return template_detail::substitute_type(return_type, substitution) &&
+                                       type_identity.intern(return_type) == *required_return;
+                            };
+                            for (const MemberFunctionDecl& method : class_declaration.member_functions) {
+                                if (method.access != MemberAccess::public_access) {
+                                    continue;
+                                }
+                                const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                                if (candidate.name != requirement.name || !candidate.has_object_parameter ||
+                                    candidate.object_is_mutable || candidate.is_variadic ||
+                                    candidate.parameters.size() != required_parameters.size() + 1) {
+                                    continue;
+                                }
+                                if (!candidate.template_parameters.empty() || candidate.constraint) {
+                                    found_unsupported_candidate =
+                                        found_unsupported_candidate || candidate_matches_requirement(candidate);
+                                    continue;
+                                }
+                                bool parameters_match = true;
+                                for (usize index = 0; index < required_parameters.size(); ++index) {
+                                    parameters_match =
+                                        parameters_match && type_identity.intern(candidate.parameters[index + 1].type) ==
+                                                                required_parameters[index];
+                                }
+                                if (parameters_match && type_identity.intern(candidate.return_type) == *required_return) {
+                                    if (!exact_signatures.insert(signature_of(candidate)).second) {
+                                        continue;
+                                    }
+                                    if (found_match) {
+                                        found_ambiguous_match = true;
+                                    }
+                                    found_match = true;
+                                }
+                            }
+                            if (found_unsupported_candidate) {
+                                ConstraintEvaluation unsupported;
+                                add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                          "a matching generic or constrained member candidate is not implemented");
+                                return unsupported;
+                            }
+                            if (found_ambiguous_match) {
+                                ConstraintEvaluation unsatisfied;
+                                add_cause(unsatisfied, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                          "the required member operation is ambiguous");
+                                return unsatisfied;
+                            }
+                            if (found_match) {
+                                return {};
+                            }
+                            ConstraintEvaluation failure;
+                            add_cause(failure, requirement, ConstraintEvaluation::Status::unsatisfied,
                                       std::format("requires public member function '{}' with the declared signature",
                                                   interner.find(requirement.name)));
+                            return failure;
+                        };
+
+                        ConstraintEvaluation unsatisfied;
+                        unsatisfied.status = ConstraintEvaluation::Status::unsatisfied;
+                        ConstraintEvaluation unsupported;
+                        unsupported.status = ConstraintEvaluation::Status::unsupported;
+                        for (const ir::OperationRequirement& requirement : concept_record->requirements) {
+                            ConstraintEvaluation result = evaluate_requirement(requirement);
+                            if (result.status == ConstraintEvaluation::Status::unsatisfied) {
+                                unsatisfied.causes.insert(unsatisfied.causes.end(), result.causes.begin(),
+                                                          result.causes.end());
+                            } else if (result.status == ConstraintEvaluation::Status::unsupported) {
+                                unsupported.causes.insert(unsupported.causes.end(), result.causes.begin(),
+                                                          result.causes.end());
+                            }
                         }
-                        return failure;
+                        if (!unsatisfied.causes.empty()) {
+                            return unsatisfied;
+                        }
+                        if (!unsupported.causes.empty()) {
+                            return unsupported;
+                        }
+                        return {};
                     };
                     const auto evaluate_formula = [&](auto&& self,
                                                       const ir::ConstraintFormula& current) -> ConstraintEvaluation {
