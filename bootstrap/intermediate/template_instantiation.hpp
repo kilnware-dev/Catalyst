@@ -26,11 +26,27 @@ namespace intermediate::template_detail {
                 resolved.qualifiers = type.qualifiers;
             }
             resolved.binding_constness = type.binding_constness;
+            if (!type.alias_spelling.empty()) {
+                resolved.alias_spelling = type.alias_spelling;
+                resolved.alias_arguments = type.alias_arguments;
+                resolved.alias_provenance.insert(resolved.alias_provenance.end(), type.alias_provenance.begin(),
+                                                 type.alias_provenance.end());
+            }
+            for (TypeSyntax& argument : resolved.alias_arguments) {
+                if (!substitute_type(argument, substitution)) {
+                    return false;
+                }
+            }
             type = std::move(resolved);
             return true;
         }
 
         for (TypeSyntax& argument : type.type_arguments) {
+            if (!substitute_type(argument, substitution)) {
+                return false;
+            }
+        }
+        for (TypeSyntax& argument : type.alias_arguments) {
             if (!substitute_type(argument, substitution)) {
                 return false;
             }

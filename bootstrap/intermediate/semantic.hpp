@@ -328,9 +328,9 @@ namespace intermediate {
 
             std::unordered_map<frontend::Token::Symbol, TypeSyntax, frontend::Token::Symbol::Hash> resolved_aliases;
             std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active_aliases;
-            std::function<bool(TypeSyntax&, core::SourceSpan)> canonicalize_type;
-            std::function<std::optional<TypeSyntax>(frontend::Token::Symbol)> resolve_alias;
-            resolve_alias = [&](frontend::Token::Symbol symbol) -> std::optional<TypeSyntax> {
+            std::function<bool(TypeSyntax&, core::SourceSpan, usize)> canonicalize_type;
+            std::function<std::optional<TypeSyntax>(frontend::Token::Symbol, usize)> resolve_alias;
+            resolve_alias = [&](frontend::Token::Symbol symbol, usize depth) -> std::optional<TypeSyntax> {
                 if (const auto found = resolved_aliases.find(symbol); found != resolved_aliases.end()) {
                     return found->second;
                 }
@@ -343,7 +343,7 @@ namespace intermediate {
                 const usize index = aliases.at(symbol);
                 const TypeAliasDecl& declaration = alias_declarations[index];
                 TypeSyntax target = declaration.target;
-                if (!canonicalize_type(target, declaration.name_span)) {
+                if (!canonicalize_type(target, declaration.name_span, depth + 1)) {
                     active_aliases.erase(symbol);
                     return std::nullopt;
                 }
@@ -352,9 +352,14 @@ namespace intermediate {
                 resolved_aliases.emplace(symbol, target);
                 return target;
             };
-            canonicalize_type = [&](TypeSyntax& type, core::SourceSpan span) {
+            canonicalize_type = [&](TypeSyntax& type, core::SourceSpan span, usize depth) {
+                if (depth > 64) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span,
+                                                    "Type alias expansion depth exceeded");
+                    return false;
+                }
                 for (TypeSyntax& argument : type.type_arguments) {
-                    if (!canonicalize_type(argument, span)) {
+                    if (!canonicalize_type(argument, span, depth + 1)) {
                         return false;
                     }
                 }
@@ -365,17 +370,69 @@ namespace intermediate {
                 if (alias == aliases.end()) {
                     return true;
                 }
-                if (!type.type_arguments.empty()) {
-                    add_semantic_error(diagnostics, span, "A non-template type alias cannot have type arguments");
-                    return false;
-                }
                 const std::string alias_name = type.name;
                 const TypeSyntax usage = type;
-                auto resolved = resolve_alias(type.symbol);
-                if (!resolved) {
-                    return false;
+                const usize alias_index = alias->second;
+                const TypeAliasDecl& declaration = alias_declarations[alias_index];
+                TypeSyntax canonical;
+                std::vector<TypeSyntax> resolved_arguments;
+                if (declaration.template_parameters.empty()) {
+                    if (usage.has_template_argument_list || !usage.type_arguments.empty()) {
+                        add_semantic_error(diagnostics, span, "A non-template type alias cannot have type arguments");
+                        return false;
+                    }
+                    auto resolved = resolve_alias(type.symbol, depth);
+                    if (!resolved) {
+                        return false;
+                    }
+                    canonical = std::move(*resolved);
+                } else {
+                    if (usage.type_arguments.size() > declaration.template_parameters.size()) {
+                        add_semantic_error(diagnostics, span,
+                                           std::format("Alias template '{}' accepts at most {} type argument(s)", alias_name,
+                                                       declaration.template_parameters.size()));
+                        return false;
+                    }
+                    if (!active_aliases.insert(type.symbol).second) {
+                        add_semantic_error(diagnostics, span,
+                                           "Recursive type alias template involving '" + alias_name + "'");
+                        return false;
+                    }
+                    std::unordered_map<TemplateParameterId, TypeSyntax, TemplateParameterId::Hash> substitution;
+                    resolved_arguments = usage.type_arguments;
+                    for (usize index = 0; index < resolved_arguments.size(); ++index) {
+                        substitution.emplace(declaration.template_parameters[index].id, resolved_arguments[index]);
+                    }
+                    bool valid = true;
+                    for (usize index = resolved_arguments.size(); index < declaration.template_parameters.size(); ++index) {
+                        const auto& default_type = declaration.template_parameters[index].default_type;
+                        if (!default_type) {
+                            add_semantic_error(
+                                diagnostics, span,
+                                std::format("Alias template '{}' is missing type argument {}", alias_name, index + 1));
+                            valid = false;
+                            break;
+                        }
+                        TypeSyntax argument = *default_type;
+                        if (!template_detail::substitute_type(argument, substitution) ||
+                            !canonicalize_type(argument, span, depth + 1)) {
+                            valid = false;
+                            break;
+                        }
+                        substitution.emplace(declaration.template_parameters[index].id, argument);
+                        resolved_arguments.push_back(std::move(argument));
+                    }
+                    if (valid) {
+                        canonical = declaration.target;
+                        valid = template_detail::substitute_type(canonical, substitution) &&
+                                canonicalize_type(canonical, span, depth + 1);
+                    }
+                    active_aliases.erase(type.symbol);
+                    if (!valid) {
+                        return false;
+                    }
+                    canonical.alias_provenance.push_back(TypeAliasDeclId{static_cast<u32>(alias_index + 1)});
                 }
-                TypeSyntax canonical = std::move(*resolved);
                 canonical.pointer_depth += usage.pointer_depth;
                 canonical.array_extents.insert(canonical.array_extents.end(), usage.array_extents.begin(),
                                                usage.array_extents.end());
@@ -392,28 +449,37 @@ namespace intermediate {
                     canonical.binding_constness = BindingConstness::const_binding;
                 }
                 canonical.alias_spelling = alias_name;
+                canonical.alias_arguments = std::move(resolved_arguments);
                 type = std::move(canonical);
                 return true;
             };
 
             for (TypeAliasDecl& declaration : ast.template pool<TypeAliasDecl>()) {
-                if (!canonicalize_type(declaration.target, declaration.name_span)) {
+                if (!declaration.template_parameters.empty()) {
+                    continue;
+                }
+                for (TemplateParameterDecl& parameter : declaration.template_parameters) {
+                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span, 0)) {
+                        return diagnostics;
+                    }
+                }
+                if (!canonicalize_type(declaration.target, declaration.name_span, 0)) {
                     return diagnostics;
                 }
             }
             for (ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 for (TemplateParameterDecl& parameter : declaration.template_parameters) {
-                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span)) {
+                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span, 0)) {
                         return diagnostics;
                     }
                 }
                 for (TypeSyntax& argument : declaration.specialization_arguments) {
-                    if (!canonicalize_type(argument, declaration.name_span)) {
+                    if (!canonicalize_type(argument, declaration.name_span, 0)) {
                         return diagnostics;
                     }
                 }
                 for (DataMemberDecl& member : declaration.data_members) {
-                    if (!canonicalize_type(member.type, member.span)) {
+                    if (!canonicalize_type(member.type, member.span, 0)) {
                         return diagnostics;
                     }
                 }
@@ -421,7 +487,7 @@ namespace intermediate {
             const auto canonicalize_constraint = [&](auto&& self, ConstraintExpression& constraint,
                                                      core::SourceSpan span) -> bool {
                 for (TypeSyntax& argument : constraint.type_arguments) {
-                    if (!canonicalize_type(argument, span)) {
+                    if (!canonicalize_type(argument, span, 0)) {
                         return false;
                     }
                 }
@@ -430,7 +496,7 @@ namespace intermediate {
             };
             for (FunctionDecl& declaration : ast.template pool<FunctionDecl>()) {
                 for (TemplateParameterDecl& parameter : declaration.template_parameters) {
-                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span)) {
+                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span, 0)) {
                         return diagnostics;
                     }
                 }
@@ -439,45 +505,45 @@ namespace intermediate {
                     return diagnostics;
                 }
                 for (TypeSyntax& argument : declaration.template_arguments) {
-                    if (!canonicalize_type(argument, declaration.name_span)) {
+                    if (!canonicalize_type(argument, declaration.name_span, 0)) {
                         return diagnostics;
                     }
                 }
-                if (!canonicalize_type(declaration.return_type, declaration.name_span)) {
+                if (!canonicalize_type(declaration.return_type, declaration.name_span, 0)) {
                     return diagnostics;
                 }
                 for (FunctionParameter& parameter : declaration.parameters) {
-                    if (!canonicalize_type(parameter.type, parameter.span)) {
+                    if (!canonicalize_type(parameter.type, parameter.span, 0)) {
                         return diagnostics;
                     }
                 }
             }
             for (VariableDecl& declaration : ast.template pool<VariableDecl>()) {
-                if (!canonicalize_type(declaration.type, declaration.name_span)) {
+                if (!canonicalize_type(declaration.type, declaration.name_span, 0)) {
                     return diagnostics;
                 }
             }
             for (CastExpr& expression : ast.template pool<CastExpr>()) {
-                if (!canonicalize_type(expression.target_type, {})) {
+                if (!canonicalize_type(expression.target_type, {}, 0)) {
                     return diagnostics;
                 }
             }
             for (ConceptDecl& declaration : ast.template pool<ConceptDecl>()) {
                 for (TemplateParameterDecl& parameter : declaration.template_parameters) {
-                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span)) {
+                    if (parameter.default_type && !canonicalize_type(*parameter.default_type, parameter.span, 0)) {
                         return diagnostics;
                     }
                 }
                 for (OperationRequirement& requirement : declaration.requirements) {
-                    if (requirement.member_owner && !canonicalize_type(*requirement.member_owner, requirement.span)) {
+                    if (requirement.member_owner && !canonicalize_type(*requirement.member_owner, requirement.span, 0)) {
                         return diagnostics;
                     }
                     for (TypeSyntax& parameter : requirement.parameter_types) {
-                        if (!canonicalize_type(parameter, requirement.span)) {
+                        if (!canonicalize_type(parameter, requirement.span, 0)) {
                             return diagnostics;
                         }
                     }
-                    if (requirement.return_type && !canonicalize_type(*requirement.return_type, requirement.span)) {
+                    if (requirement.return_type && !canonicalize_type(*requirement.return_type, requirement.span, 0)) {
                         return diagnostics;
                     }
                 }
@@ -608,7 +674,8 @@ namespace intermediate {
                 }
                 const auto template_declaration = class_templates.find(type.symbol);
                 if (template_declaration == class_templates.end()) {
-                    if (!type.type_arguments.empty() && class_declarations.contains(type.symbol)) {
+                    if ((type.has_template_argument_list || !type.type_arguments.empty()) &&
+                        class_declarations.contains(type.symbol)) {
                         add_semantic_error(diagnostics, span, "Type is not a class template: " + type.name);
                         return false;
                     }
@@ -761,8 +828,15 @@ namespace intermediate {
                 return true;
             };
 
+            const auto contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
+                return type.template_parameter.has_value() ||
+                       std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                   [&](const TypeSyntax& argument) { return self(self, argument); });
+            };
             for (TypeAliasDecl& declaration : ast.template pool<TypeAliasDecl>()) {
-                specialize_type(declaration.target, declaration.name_span, 0);
+                if (!contains_template_parameter(contains_template_parameter, declaration.target)) {
+                    specialize_type(declaration.target, declaration.name_span, 0);
+                }
             }
             for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
                 const Expr::ID declaration_id{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
@@ -825,13 +899,14 @@ namespace intermediate {
         inline std::string describe_type(const TypeSyntax& type) {
             std::string result = type.qualifiers.object_is_const() ? "const " : "";
             result += type.alias_spelling.empty() ? type.name : type.alias_spelling;
-            if (type.alias_spelling.empty() && !type.intrinsic_type && !type.type_arguments.empty()) {
+            const auto& arguments = type.alias_spelling.empty() ? type.type_arguments : type.alias_arguments;
+            if (!arguments.empty()) {
                 result += "<";
-                for (usize index = 0; index < type.type_arguments.size(); ++index) {
+                for (usize index = 0; index < arguments.size(); ++index) {
                     if (index != 0) {
                         result += ", ";
                     }
-                    result += describe_type(type.type_arguments[index]);
+                    result += describe_type(arguments[index]);
                 }
                 result += ">";
             }
@@ -1014,6 +1089,10 @@ namespace intermediate {
             }
 
             TypeIdentity type_identity(program, class_ids, interner);
+            std::unordered_map<frontend::Token::Symbol, const TypeAliasDecl*, frontend::Token::Symbol::Hash> aliases;
+            for (const TypeAliasDecl& declaration : ast.template pool<TypeAliasDecl>()) {
+                aliases.emplace(declaration.symbol, &declaration);
+            }
             const auto contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
                 return type.template_parameter.has_value() ||
                        std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
@@ -1036,14 +1115,6 @@ namespace intermediate {
                 return std::all_of(type.type_arguments.begin(), type.type_arguments.end(),
                                    [&](const TypeSyntax& argument) { return self(self, argument, visible_parameters); });
             };
-            const std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> no_template_parameters;
-            for (const TypeAliasDecl& declaration : ast.template pool<TypeAliasDecl>()) {
-                if (!type_syntax_is_resolved(type_syntax_is_resolved, declaration.target, no_template_parameters)) {
-                    add_semantic_error(diagnostics, declaration.name_span,
-                                       "Unknown type in alias '" + std::string(interner.find(declaration.name)) +
-                                           "': " + describe_type(declaration.target));
-                }
-            }
             const auto class_default_type_is_valid =
                 [&](auto&& self, const TypeSyntax& type,
                     const std::unordered_set<TemplateParameterId, TemplateParameterId::Hash>& visible_parameters) -> bool {
@@ -1052,8 +1123,28 @@ namespace intermediate {
                         return false;
                     }
                 } else if (const auto declaration = classes.find(type.symbol);
-                           declaration != classes.end() && !declaration->second->template_parameters.empty()) {
+                           declaration != classes.end() &&
+                           (!declaration->second->template_parameters.empty() ||
+                            (type.has_template_argument_list && type.type_arguments.empty() &&
+                             !declaration->second->specialization_origin))) {
                     const auto& parameters = declaration->second->template_parameters;
+                    if (parameters.empty()) {
+                        return false;
+                    } else {
+                        if (type.type_arguments.size() > parameters.size()) {
+                            return false;
+                        }
+                        for (usize index = type.type_arguments.size(); index < parameters.size(); ++index) {
+                            if (!parameters[index].default_type) {
+                                return false;
+                            }
+                        }
+                    }
+                } else if (const auto alias = aliases.find(type.symbol); alias != aliases.end()) {
+                    const auto& parameters = alias->second->template_parameters;
+                    if (parameters.empty() && (type.has_template_argument_list || !type.type_arguments.empty())) {
+                        return false;
+                    }
                     if (type.type_arguments.size() > parameters.size()) {
                         return false;
                     }
@@ -1072,6 +1163,24 @@ namespace intermediate {
                 return std::all_of(type.type_arguments.begin(), type.type_arguments.end(),
                                    [&](const TypeSyntax& argument) { return self(self, argument, visible_parameters); });
             };
+            for (const TypeAliasDecl& declaration : ast.template pool<TypeAliasDecl>()) {
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> visible_parameters;
+                for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
+                    if (parameter.default_type &&
+                        !class_default_type_is_valid(class_default_type_is_valid, *parameter.default_type,
+                                                     visible_parameters)) {
+                        add_semantic_error(diagnostics, parameter.span,
+                                           "An alias template default may only use earlier parameters and known types");
+                    }
+                    visible_parameters.insert(parameter.id);
+                }
+                if (!class_default_type_is_valid(class_default_type_is_valid, declaration.target, visible_parameters)) {
+                    add_semantic_error(diagnostics, declaration.name_span,
+                                       "Unknown or out-of-scope type in alias '" +
+                                           std::string(interner.find(declaration.name)) +
+                                           "': " + describe_type(declaration.target));
+                }
+            }
             for (const auto& entry : classes) {
                 const ClassDecl* declaration = entry.second;
                 if (declaration->template_parameters.empty() || declaration->specialization_origin) {

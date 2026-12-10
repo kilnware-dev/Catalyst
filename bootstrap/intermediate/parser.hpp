@@ -251,6 +251,32 @@ namespace intermediate {
             }
             return false;
         }
+        inline std::optional<usize> skip_type_template_arguments(Parser& parser, usize offset) {
+            if (parser.peek_kind(offset) != frontend::Token::Kind::punc_lchevron) {
+                return offset;
+            }
+            usize depth = 0;
+            for (; parser.peek_kind(offset); ++offset) {
+                const auto kind = parser.peek_kind(offset);
+                if (*kind == frontend::Token::Kind::punc_lchevron) {
+                    ++depth;
+                } else if (*kind == frontend::Token::Kind::punc_rchevron) {
+                    if (depth == 0) {
+                        return std::nullopt;
+                    }
+                    --depth;
+                    if (depth == 0) {
+                        return offset + 1;
+                    }
+                } else if (*kind == frontend::Token::Kind::punc_rchevron_rchevron) {
+                    if (depth <= 2) {
+                        return offset + 1;
+                    }
+                    depth -= 2;
+                }
+            }
+            return std::nullopt;
+        }
         core::Result<TypeSyntax> parse_type_name(Parser&);
         template <typename... Exprs>
         struct Dispatch;
@@ -414,6 +440,7 @@ namespace intermediate {
             }
             const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
             if (parser.match(frontend::Token::Kind::punc_lchevron)) {
+                type.has_template_argument_list = true;
                 if (!parser.match(frontend::Token::Kind::punc_rchevron)) {
                     do {
                         auto argument = parse_type_name(parser);
@@ -866,6 +893,13 @@ namespace intermediate {
                 }
                 if (known_type) {
                     ++type_offset;
+                    if (const auto after_arguments = detail::skip_type_template_arguments(parser, type_offset)) {
+                        type_offset = *after_arguments;
+                    } else {
+                        known_type = false;
+                    }
+                }
+                if (known_type) {
                     while (parser.peek_kind(type_offset) == frontend::Token::Kind::punc_star) {
                         ++type_offset;
                     }

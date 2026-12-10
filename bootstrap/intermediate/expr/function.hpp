@@ -237,7 +237,8 @@ namespace intermediate {
                 if (*kind == Kind::kw_fn) {
                     return true;
                 }
-                if (*kind == Kind::kw_class) {
+                if (*kind == Kind::kw_using || *kind == Kind::kw_class || *kind == Kind::punc_semicolon ||
+                    *kind == Kind::punc_lbrace) {
                     return false;
                 }
                 ++offset;

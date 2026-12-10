@@ -7,9 +7,15 @@ fn use_later_alias() -> i32 {
     LaterStressIndex value = 1;
     return value;
 }
+fn use_later_template_alias() -> i32 {
+    LaterStressTemplate value = 2;
+    return value;
+}
 fn cast_later_alias_pointer(LaterStressPointer value) -> i32* { return (LaterStressPointer)value; }
 using LaterStressIndex = i32;
 using LaterStressPointer = i32*;
+template <typename T = i32>
+using LaterStressTemplate = T;
 
 template <typename T>
     requires Unconstrained<T>
@@ -1246,18 +1252,51 @@ using StressIndex = i32;
 using StressBox = Box<StressIndex>;
 using StressIndexPointer = StressIndex*;
 using StressArray = i32[4];
+template <typename T>
+using StressPointer = T*;
+template <typename T>
+using StressNestedPointer = StressPointer<StressPointer<T> >;
+template <typename T = i32>
+using StressDefault = T;
+template <typename T>
+using StressBoxAlias = Box<T>;
+template <typename T>
+class AliasPointerHolder {
+  public:
+    StressPointer<T> pointer;
+};
 using T = i32;
+template <typename T>
+using StressIdentity = T;
 template <typename T>
 class ShadowBox {
   public:
     T value;
 };
 fn read_shadow_box(ShadowBox<f64>* value) -> f64 { return value->value; }
+fn read_shadow_alias(StressIdentity<f64> value) -> f64 { return value; }
 fn cast_stress_index_pointer(StressIndexPointer value) -> StressIndex* { return (StressIndexPointer)value; }
 fn sum_alias_array(StressArray values) -> i32 { return values[0] + values[1] + values[2] + values[3]; }
 fn read_box(Box<i32>* box) -> i32 { return box->value; }
 fn read_alias_box(StressBox* box) -> StressIndex { return box->value; }
 fn pass_alias_box(Box<i32>* box) -> i32 { return read_alias_box(box); }
+fn read_alias_template_box(StressBoxAlias<i32>* box) -> i32 { return box->value; }
+fn pass_alias_template_box(Box<i32>* box) -> i32 { return read_alias_template_box(box); }
+fn read_alias_pointer_holder(AliasPointerHolder<i32>* value) -> i32* { return value->pointer; }
+fn read_alias_default(StressDefault value) -> StressDefault { return value; }
+fn read_alias_default_empty(StressDefault<> value) -> StressDefault<i32> { return value; }
+fn local_alias_template_variable() -> i32 {
+    StressDefault<> value = 3;
+    return value;
+}
+fn cast_alias_template_pointer(StressPointer<i32>* value) -> i32** { return (StressPointer<i32>*)value; }
+template <typename T>
+fn dereference_alias_pointer(StressPointer<T> value) -> T {
+    return *value;
+}
+fn dereference_nested_alias_pointer(StressNestedPointer<i32> value) -> i32 {
+    return **value;
+}
 fn read_box64(Box<i64>* box) -> i64 { return box->value; }
 fn read_outer(Outer<i32>* outer) -> i32 { return outer->inner.value; }
 
@@ -1291,7 +1330,9 @@ fn main() -> i32 {
     i32 fixed_total = sum_fixed(values);
     i32 alias_array_total = sum_alias_array(values);
     i32 slice_total = sum_slice(values);
-    i32 result = identity(stress_089(fixed_total + alias_array_total + slice_total));
+    i32 alias_pointer_total = dereference_alias_pointer(&values[0]);
+    i32 default_alias_total = read_alias_default(alias_pointer_total);
+    i32 result = identity(stress_089(fixed_total + alias_array_total + slice_total + default_alias_total));
     puts("compiler stress");
     if (result > 0) {
         return result - result;

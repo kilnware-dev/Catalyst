@@ -41,9 +41,11 @@ namespace intermediate {
         std::vector<usize> array_extents;
         std::optional<IntrinsicTypeId> intrinsic_type;
         std::vector<TypeSyntax> type_arguments;
+        bool has_template_argument_list = false;
         std::optional<TemplateParameterId> template_parameter;
         std::vector<TypeAliasDeclId> alias_provenance;
         std::string alias_spelling;
+        std::vector<TypeSyntax> alias_arguments;
 
         bool same_base_type(const TypeSyntax& other) const {
             return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&

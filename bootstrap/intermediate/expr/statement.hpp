@@ -392,6 +392,11 @@ namespace intermediate {
                 return false;
             }
             usize lookahead = offset + 1;
+            const auto after_template_arguments = skip_type_template_arguments(parser, lookahead);
+            if (!after_template_arguments) {
+                return false;
+            }
+            lookahead = *after_template_arguments;
             while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_star) {
                 ++lookahead;
             }
