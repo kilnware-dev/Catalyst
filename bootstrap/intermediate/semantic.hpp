@@ -855,6 +855,50 @@ namespace intermediate {
                 return std::all_of(type.type_arguments.begin(), type.type_arguments.end(),
                                    [&](const TypeSyntax& argument) { return self(self, argument, visible_parameters); });
             };
+            const auto class_default_type_is_valid =
+                [&](auto&& self, const TypeSyntax& type,
+                    const std::unordered_set<TemplateParameterId, TemplateParameterId::Hash>& visible_parameters) -> bool {
+                if (type.template_parameter) {
+                    if (!visible_parameters.contains(*type.template_parameter)) {
+                        return false;
+                    }
+                } else if (const auto declaration = classes.find(type.symbol);
+                           declaration != classes.end() && !declaration->second->template_parameters.empty()) {
+                    const auto& parameters = declaration->second->template_parameters;
+                    if (type.type_arguments.size() > parameters.size()) {
+                        return false;
+                    }
+                    for (usize index = type.type_arguments.size(); index < parameters.size(); ++index) {
+                        if (!parameters[index].default_type) {
+                            return false;
+                        }
+                    }
+                } else {
+                    const ir::TypeId id = type_identity.intern(type);
+                    const ir::Type* resolved = program.find_type(id);
+                    if (resolved == nullptr || resolved->kind == ir::TypeKind::unresolved) {
+                        return false;
+                    }
+                }
+                return std::all_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                   [&](const TypeSyntax& argument) { return self(self, argument, visible_parameters); });
+            };
+            for (const auto& entry : classes) {
+                const ClassDecl* declaration = entry.second;
+                if (declaration->template_parameters.empty() || declaration->specialization_origin) {
+                    continue;
+                }
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> visible_parameters;
+                for (const TemplateParameterDecl& parameter : declaration->template_parameters) {
+                    if (parameter.default_type &&
+                        !class_default_type_is_valid(class_default_type_is_valid, *parameter.default_type,
+                                                     visible_parameters)) {
+                        add_semantic_error(diagnostics, parameter.span,
+                                           "A class template default may only use earlier parameters and known types");
+                    }
+                    visible_parameters.insert(parameter.id);
+                }
+            }
             const auto type_syntax_has_unresolved_type = [&](auto&& self, const TypeSyntax& type) -> bool {
                 if (!type.template_parameter) {
                     const ir::TypeId id = type_identity.intern(type);

@@ -1239,6 +1239,8 @@ class DefaultBox { public: T value; Pointer pointer; };
 fn read_default_box(DefaultBox* value) -> i32 { return value->value; }
 fn read_empty_default_box(DefaultBox<>* value) -> i32 { return value->value; }
 fn read_explicit_default_box(DefaultBox<i32, i32*>* value) -> i32 { return value->value; }
+fn read_partial_default_box(DefaultBox<i64>* value) -> i64 { return value->value; }
+fn pass_explicit_default_box(DefaultBox<i32, i32*>* value) -> i32 { return read_default_box(value); }
 
 fn main() -> i32 {
     i32[4] values = {1, 2, 3, 4};
