@@ -1634,6 +1634,17 @@ namespace intermediate {
                 }
                 return formula.left && formula.right && self(self, *formula.left) && self(self, *formula.right);
             };
+            const auto is_supported_binary_operator_requirement = [](const ir::OperationRequirement& requirement) {
+                using Kind = frontend::Token::Kind;
+                const bool supported_operator =
+                    requirement.operator_kind == Kind::punc_plus || requirement.operator_kind == Kind::punc_equalequal ||
+                    requirement.operator_kind == Kind::punc_exclamationequal ||
+                    requirement.operator_kind == Kind::punc_lchevron || requirement.operator_kind == Kind::punc_rchevron ||
+                    requirement.operator_kind == Kind::punc_lchevron_equal ||
+                    requirement.operator_kind == Kind::punc_rchevron_equal;
+                return requirement.kind == ir::OperationRequirement::Kind::operator_overload && supported_operator &&
+                       !requirement.member_owner && requirement.return_type && requirement.parameter_types.size() == 2;
+            };
             const auto concept_has_supported_shape = [&](ir::ConceptId concept_id) {
                 const ir::Concept* concept_record = program.find_concept(concept_id);
                 if (concept_record == nullptr || concept_record->requirements.empty()) {
@@ -1646,9 +1657,7 @@ namespace intermediate {
                     concept_record->requirements.begin(), concept_record->requirements.end(),
                     [&](const ir::OperationRequirement& requirement) {
                         if (requirement.kind == ir::OperationRequirement::Kind::operator_overload) {
-                            return requirement.operator_kind == frontend::Token::Kind::punc_plus &&
-                                   !requirement.member_owner && requirement.return_type &&
-                                   requirement.parameter_types.size() == 2;
+                            return is_supported_binary_operator_requirement(requirement);
                         }
                         if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
                             !requirement.return_type || requirement.member_owner->pointer_depth != 0 ||
@@ -3118,9 +3127,7 @@ namespace intermediate {
                         const auto evaluate_requirement =
                             [&](const ir::OperationRequirement& requirement) -> ConstraintEvaluation {
                             if (requirement.kind == ir::OperationRequirement::Kind::operator_overload) {
-                                if (requirement.operator_kind != frontend::Token::Kind::punc_plus ||
-                                    requirement.member_owner || requirement.parameter_types.size() != 2 ||
-                                    !requirement.return_type) {
+                                if (!is_supported_binary_operator_requirement(requirement)) {
                                     ConstraintEvaluation unsupported;
                                     add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
                                               "this operator requirement form is not implemented");
@@ -3220,12 +3227,29 @@ namespace intermediate {
                                 const ir::Type* left_type = program.find_type(required_parameters[0]);
                                 const ir::Type* right_type = program.find_type(required_parameters[1]);
                                 const ir::Type* result_type = program.find_type(*required_return);
+                                const bool builtin_integer_operands =
+                                    left_type && right_type && left_type->kind == ir::TypeKind::builtin &&
+                                    right_type->kind == ir::TypeKind::builtin && left_type->pointer_depth == 0 &&
+                                    right_type->pointer_depth == 0 && left_type->array_extents.empty() &&
+                                    right_type->array_extents.empty() && !left_type->qualifiers.is_slice() &&
+                                    !right_type->qualifiers.is_slice() && core::find_integer_type(left_type->builtin) &&
+                                    core::find_integer_type(right_type->builtin);
                                 const bool builtin_integer_addition =
-                                    left_type && right_type && result_type && ir::TypeEqual{}(*left_type, *right_type) &&
-                                    ir::TypeEqual{}(*left_type, *result_type) && left_type->kind == ir::TypeKind::builtin &&
-                                    left_type->pointer_depth == 0 && left_type->array_extents.empty() &&
-                                    !left_type->qualifiers.is_slice() && core::find_integer_type(left_type->builtin);
-                                if (builtin_integer_addition) {
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_plus &&
+                                    builtin_integer_operands && ir::TypeEqual{}(*left_type, *right_type) && result_type &&
+                                    ir::TypeEqual{}(*left_type, *result_type);
+                                const bool is_integer_comparison =
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_equalequal ||
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_exclamationequal ||
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_lchevron ||
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_rchevron ||
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_lchevron_equal ||
+                                    *requirement.operator_kind == frontend::Token::Kind::punc_rchevron_equal;
+                                const ir::TypeId builtin_bool = type_identity.intern(TypeSyntax(BuiltinType::bool_type));
+                                const bool builtin_integer_comparison = is_integer_comparison && builtin_integer_operands &&
+                                                                        ir::TypeEqual{}(*left_type, *right_type) &&
+                                                                        *required_return == builtin_bool;
+                                if (builtin_integer_addition || builtin_integer_comparison) {
                                     found_match = true;
                                 }
 
