@@ -677,6 +677,17 @@ namespace intermediate {
                 resolved.right = std::make_shared<ir::ConstraintFormula>(*right);
                 return resolved;
             };
+            const auto constraint_contains_only_empty_concepts = [&](auto&& self,
+                                                                     const ir::ConstraintFormula& formula) -> bool {
+                if (formula.kind == ir::ConstraintFormula::Kind::predicate) {
+                    if (!formula.predicate) {
+                        return false;
+                    }
+                    const ir::Concept* concept_record = program.find_concept(formula.predicate->concept_id);
+                    return concept_record != nullptr && concept_record->requirements.empty();
+                }
+                return formula.left && formula.right && self(self, *formula.left) && self(self, *formula.right);
+            };
 
             const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
                 return type_identity.same_type(left, right);
@@ -898,10 +909,17 @@ namespace intermediate {
                 if (function.constraint) {
                     if (const auto resolved = resolve_constraint(resolve_constraint, *function.constraint)) {
                         program.resolved_function_constraints.emplace(function_id(function), *resolved);
-                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
-                                                        "Function constraints are not implemented yet");
+                        if (function.template_parameters.empty() ||
+                            !constraint_contains_only_empty_concepts(constraint_contains_only_empty_concepts, *resolved)) {
+                            diagnostics.errors.emplace_back(
+                                core::ErrorCode::UnsupportedFeature, function.name_span,
+                                "Only generic functions constrained by empty concepts are supported");
+                            continue;
+                        }
                     }
-                    continue;
+                    if (!program.resolved_function_constraints.contains(function_id(function))) {
+                        continue;
+                    }
                 }
                 const FunctionSignature signature = signature_of(function);
                 if (!function.template_parameters.empty()) {
