@@ -14,6 +14,7 @@ namespace intermediate {
 
         static bool matches_special_prefix(detail::Parser& parser) {
             using Kind = frontend::Token::Kind;
+            auto token_decomposition = parser.template_angle_token_scope();
             if (parser.peek_kind() == Kind::kw_concept) {
                 return true;
             }
@@ -32,23 +33,12 @@ namespace intermediate {
                     ++offset;
                     usize nested_angle_depth = 0;
                     bool found_default_type = false;
-                    bool enclosing_close_consumed = false;
                     while (const auto kind = parser.peek_kind(offset)) {
                         if (*kind == Kind::punc_rchevron) {
                             if (nested_angle_depth == 0) {
                                 break;
                             }
                             --nested_angle_depth;
-                        } else if (*kind == Kind::punc_rchevron_rchevron) {
-                            if (nested_angle_depth == 0) {
-                                break;
-                            }
-                            if (nested_angle_depth == 1) {
-                                enclosing_close_consumed = true;
-                                ++offset;
-                                break;
-                            }
-                            nested_angle_depth -= 2;
                         } else if (*kind == Kind::punc_lchevron) {
                             ++nested_angle_depth;
                         } else if (*kind == Kind::punc_comma && nested_angle_depth == 0) {
@@ -59,9 +49,6 @@ namespace intermediate {
                     }
                     if (!found_default_type) {
                         return false;
-                    }
-                    if (enclosing_close_consumed) {
-                        return parser.peek_kind(offset) == Kind::kw_concept;
                     }
                 }
                 if (parser.peek_kind(offset) != Kind::punc_comma) {

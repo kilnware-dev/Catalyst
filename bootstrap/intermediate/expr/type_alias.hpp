@@ -16,6 +16,7 @@ namespace intermediate {
 
         static bool matches_special_prefix(detail::Parser& parser) {
             using Kind = frontend::Token::Kind;
+            auto token_decomposition = parser.template_angle_token_scope();
             const auto requires_alias = [&](usize offset) {
                 for (; parser.peek_kind(offset); ++offset) {
                     const auto kind = parser.peek_kind(offset);
@@ -47,15 +48,6 @@ namespace intermediate {
                         return next_kind == Kind::kw_using || (next_kind == Kind::kw_requires && requires_alias(offset + 2));
                     }
                     --nested_angle_depth;
-                } else if (*kind == Kind::punc_rchevron_rchevron) {
-                    if (nested_angle_depth == 1) {
-                        const auto next_kind = parser.peek_kind(offset + 1);
-                        return next_kind == Kind::kw_using || (next_kind == Kind::kw_requires && requires_alias(offset + 2));
-                    }
-                    if (nested_angle_depth == 0) {
-                        return false;
-                    }
-                    nested_angle_depth -= 2;
                 }
                 ++offset;
             }

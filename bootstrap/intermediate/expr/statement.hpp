@@ -374,6 +374,7 @@ namespace intermediate {
 
         template <typename AST>
         bool starts_variable_declaration(Parser& parser, const AST& ast) {
+            auto token_decomposition = parser.template_angle_token_scope();
             usize offset = parser.peek_kind() == frontend::Token::Kind::kw_const ? 1 : 0;
             const auto kind = parser.peek_kind(offset);
             if (!kind) {

@@ -9,6 +9,7 @@
 #include <charconv>
 #include <expected>
 #include <format>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -70,6 +71,30 @@ namespace intermediate {
 
         class Parser {
           public:
+            struct TokenDecompositionPiece {
+                TokenKind kind;
+                usize length;
+            };
+
+            struct TokenDecompositionRule {
+                TokenKind source_kind;
+                std::vector<TokenDecompositionPiece> pieces;
+            };
+
+            struct TokenView {
+                frontend::Token token;
+                usize raw_index;
+                usize fragment_index;
+                bool decomposed;
+            };
+
+            struct Position {
+                usize raw_index;
+                usize fragment_index;
+                usize fragment_count;
+                bool operator==(const Position&) const = default;
+            };
+
             class TemplateParameterScope {
               public:
                 explicit TemplateParameterScope(Parser& parser)
@@ -90,47 +115,86 @@ namespace intermediate {
                 usize original_size;
             };
 
+            class TokenDecompositionScope {
+              public:
+                TokenDecompositionScope(Parser& parser, std::initializer_list<TokenDecompositionRule> rules)
+                    : parser(&parser), original_size(parser.token_decomposition_rules.size()) {
+                    parser.token_decomposition_rules.insert(parser.token_decomposition_rules.end(), rules.begin(),
+                                                            rules.end());
+                }
+                TokenDecompositionScope(const TokenDecompositionScope&) = delete;
+                TokenDecompositionScope& operator=(const TokenDecompositionScope&) = delete;
+                TokenDecompositionScope(TokenDecompositionScope&& other) noexcept
+                    : parser(std::exchange(other.parser, nullptr)), original_size(other.original_size) {}
+                ~TokenDecompositionScope() {
+                    if (parser != nullptr) {
+                        parser->token_decomposition_rules.resize(original_size);
+                    }
+                }
+
+              private:
+                Parser* parser;
+                usize original_size;
+            };
+
             explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics)
                 : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()) {}
 
-            bool eof() const { return current == end || current->kind == eof_kind; }
-
-            const frontend::Token& peek() const {
-                if (eof()) {
-                    throw std::runtime_error("Unexpected EOF");
-                }
-
-                return *current;
+            bool eof() const {
+                const auto token = peek_view(0);
+                return !token || token->token.kind == eof_kind;
             }
 
-            const frontend::Token& peek(usize lookahead) const {
-                auto token = current;
-                while (lookahead-- > 0 && token != end) {
-                    ++token;
-                }
-                if (token == end || token->kind == eof_kind) {
+            frontend::Token peek() const {
+                const auto token = peek_view(0);
+                if (!token || token->token.kind == eof_kind) {
                     throw std::runtime_error("Unexpected EOF");
                 }
-                return *token;
+                return token->token;
+            }
+
+            frontend::Token peek(usize lookahead) const {
+                const auto token = peek_view(lookahead);
+                if (!token || token->token.kind == eof_kind) {
+                    throw std::runtime_error("Unexpected EOF");
+                }
+                return token->token;
             }
 
             core::Result<frontend::Token> consume() {
-                if (eof()) {
+                auto view = peek_view(0);
+                if (!view || view->token.kind == eof_kind) {
                     return std::unexpected(core::Error(core::ErrorCode::UnexpectedEOF, current_span()));
                 }
-                auto token = *current;
-                ++current;
+                if (view->decomposed) {
+                    if (current_fragments.empty()) {
+                        current_fragments = decompose(*current);
+                        current_fragment_index = 0;
+                    }
+                    frontend::Token token = current_fragments[current_fragment_index++];
+                    last_consumed_end = token.offset + token.length;
+                    if (current_fragment_index == current_fragments.size()) {
+                        ++current;
+                        current_fragments.clear();
+                        current_fragment_index = 0;
+                    }
+                    return token;
+                }
+                frontend::Token token = *current++;
+                last_consumed_end = token.offset + token.length;
                 return token;
             }
 
-            bool check(TokenKind kind) const { return !eof() && peek().kind == kind; }
+            bool check(TokenKind kind) const { return peek_kind() == kind; }
 
             bool match(TokenKind kind) {
                 if (!check(kind)) {
                     return false;
                 }
-
-                ++current;
+                auto token = consume();
+                if (!token) {
+                    return false;
+                }
                 return true;
             }
 
@@ -140,8 +204,7 @@ namespace intermediate {
                         eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken, current_span(),
                         std::format("Expected {}{}", expected_token_name(kind), eof() ? " before end of file" : "")));
                 }
-                auto token = *current++;
-                return token;
+                return consume();
             }
 
             core::Result<void> terminate() {
@@ -155,27 +218,72 @@ namespace intermediate {
             std::string_view text(const frontend::Token& token) const { return tokens.string_interner().find(token.text); }
             const frontend::TokenBuffer& token_buffer() const { return tokens; }
 
-            auto position() const { return current; }
+            Position position() const {
+                return Position{static_cast<usize>(current - tokens.begin()), current_fragment_index,
+                                current_fragments.size()};
+            }
             std::optional<TokenKind> peek_kind(usize lookahead = 0) const {
-                auto token = current;
-                while (lookahead-- > 0 && token != end) {
-                    ++token;
-                }
-                if (token == end || token->kind == eof_kind) {
+                const auto token = peek_view(lookahead);
+                if (!token || token->token.kind == eof_kind) {
                     return std::nullopt;
                 }
-                return token->kind;
+                return token->token.kind;
+            }
+            std::optional<TokenView> peek_view(usize lookahead = 0) const {
+                const usize raw_index = static_cast<usize>(current - tokens.begin());
+                if (!current_fragments.empty()) {
+                    const usize remaining = current_fragments.size() - current_fragment_index;
+                    if (lookahead < remaining) {
+                        const usize fragment = current_fragment_index + lookahead;
+                        return TokenView{current_fragments[fragment], raw_index, fragment, true};
+                    }
+                    lookahead -= remaining;
+                    auto token = current + 1;
+                    usize index = raw_index + 1;
+                    for (; token != end && token->kind != eof_kind; ++token, ++index) {
+                        if (const TokenDecompositionRule* rule = find_decomposition(*token)) {
+                            if (lookahead < rule->pieces.size()) {
+                                return TokenView{decomposed_token(*token, *rule, lookahead), index, lookahead, true};
+                            }
+                            lookahead -= rule->pieces.size();
+                        } else {
+                            if (lookahead == 0) {
+                                return TokenView{*token, index, 0, false};
+                            }
+                            --lookahead;
+                        }
+                    }
+                    return std::nullopt;
+                }
+
+                auto token = current;
+                usize index = raw_index;
+                for (; token != end && token->kind != eof_kind; ++token, ++index) {
+                    if (const TokenDecompositionRule* rule = find_decomposition(*token)) {
+                        if (lookahead < rule->pieces.size()) {
+                            return TokenView{decomposed_token(*token, *rule, lookahead), index, lookahead, true};
+                        }
+                        lookahead -= rule->pieces.size();
+                    } else {
+                        if (lookahead == 0) {
+                            return TokenView{*token, index, 0, false};
+                        }
+                        --lookahead;
+                    }
+                }
+                return std::nullopt;
             }
             core::SourceSpan span(const frontend::Token& token) const { return {token.offset, token.length}; }
             core::SourceSpan current_span() const {
-                return current == end ? core::SourceSpan{} : core::SourceSpan{current->offset, current->length};
+                const auto token = peek_view(0);
+                return !token || token->token.kind == eof_kind ? core::SourceSpan{}
+                                                               : core::SourceSpan{token->token.offset, token->token.length};
             }
             core::SourceSpan span_from(usize offset) const {
-                if (current == tokens.begin()) {
+                if (!last_consumed_end) {
                     return {offset, 0};
                 }
-                const auto& last = *(current - 1);
-                return {offset, last.offset + last.length - offset};
+                return {offset, *last_consumed_end >= offset ? *last_consumed_end - offset : 0};
             }
             void synchronize() {
                 while (!eof()) {
@@ -185,11 +293,26 @@ namespace intermediate {
                     if (check(frontend::Token::Kind::kw_fn)) {
                         return;
                     }
-                    ++current;
+                    auto token = consume();
+                    if (!token) {
+                        return;
+                    }
                 }
             }
             void report(core::Error error) { diagnostics.errors.push_back(std::move(error)); }
             TemplateParameterScope template_parameter_scope() { return TemplateParameterScope(*this); }
+            TokenDecompositionScope token_decomposition_scope(std::initializer_list<TokenDecompositionRule> rules) {
+                return TokenDecompositionScope(*this, rules);
+            }
+            TokenDecompositionScope template_angle_token_scope() {
+                using Kind = frontend::Token::Kind;
+                return token_decomposition_scope({
+                    {Kind::punc_rchevron_rchevron, {{Kind::punc_rchevron, 1}, {Kind::punc_rchevron, 1}}},
+                    {Kind::punc_rchevron_equal, {{Kind::punc_rchevron, 1}, {Kind::punc_equal, 1}}},
+                    {Kind::punc_rchevron_rchevron_equal,
+                     {{Kind::punc_rchevron, 1}, {Kind::punc_rchevron, 1}, {Kind::punc_equal, 1}}},
+                });
+            }
             bool has_template_parameter_in_current_scope(frontend::Token::Symbol name, usize scope_start) const {
                 for (usize index = scope_start; index < template_parameters.size(); ++index) {
                     if (template_parameters[index].first == name) {
@@ -218,10 +341,53 @@ namespace intermediate {
             const frontend::TokenBuffer& tokens;
             core::Diagnostics& diagnostics;
             std::vector<std::pair<frontend::Token::Symbol, TemplateParameterId>> template_parameters;
+            std::vector<TokenDecompositionRule> token_decomposition_rules;
             u32 next_template_parameter_id = 1;
 
             Iterator current;
             Iterator end;
+            std::vector<frontend::Token> current_fragments;
+            usize current_fragment_index = 0;
+            std::optional<usize> last_consumed_end;
+
+            const TokenDecompositionRule* find_decomposition(const frontend::Token& token) const {
+                for (auto rule = token_decomposition_rules.rbegin(); rule != token_decomposition_rules.rend(); ++rule) {
+                    if (rule->source_kind != token.kind) {
+                        continue;
+                    }
+                    usize total_length = 0;
+                    for (const TokenDecompositionPiece& piece : rule->pieces) {
+                        total_length += piece.length;
+                    }
+                    if (!rule->pieces.empty() && total_length == token.length) {
+                        return &*rule;
+                    }
+                }
+                return nullptr;
+            }
+
+            static frontend::Token decomposed_token(const frontend::Token& token, const TokenDecompositionRule& rule,
+                                                    usize index) {
+                usize offset = token.offset;
+                for (usize piece_index = 0; piece_index < index; ++piece_index) {
+                    offset += rule.pieces[piece_index].length;
+                }
+                const TokenDecompositionPiece& piece = rule.pieces[index];
+                return frontend::Token{.text = token.text, .kind = piece.kind, .offset = offset, .length = piece.length};
+            }
+
+            std::vector<frontend::Token> decompose(const frontend::Token& token) const {
+                const TokenDecompositionRule* rule = find_decomposition(token);
+                if (!rule) {
+                    return {token};
+                }
+                std::vector<frontend::Token> result;
+                result.reserve(rule->pieces.size());
+                for (usize index = 0; index < rule->pieces.size(); ++index) {
+                    result.push_back(decomposed_token(token, *rule, index));
+                }
+                return result;
+            }
         };
 
         template <typename AST>
@@ -252,6 +418,7 @@ namespace intermediate {
             return false;
         }
         inline std::optional<usize> skip_type_template_arguments(Parser& parser, usize offset) {
+            auto token_decomposition = parser.template_angle_token_scope();
             if (parser.peek_kind(offset) != frontend::Token::Kind::punc_lchevron) {
                 return offset;
             }
@@ -268,11 +435,6 @@ namespace intermediate {
                     if (depth == 0) {
                         return offset + 1;
                     }
-                } else if (*kind == frontend::Token::Kind::punc_rchevron_rchevron) {
-                    if (depth <= 2) {
-                        return offset + 1;
-                    }
-                    depth -= 2;
                 }
             }
             return std::nullopt;
@@ -440,6 +602,7 @@ namespace intermediate {
             }
             const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
             if (parser.match(frontend::Token::Kind::punc_lchevron)) {
+                auto token_decomposition = parser.template_angle_token_scope();
                 type.has_template_argument_list = true;
                 if (!parser.match(frontend::Token::Kind::punc_rchevron)) {
                     do {
@@ -865,6 +1028,7 @@ namespace intermediate {
             const auto next_kind = parser.peek_kind();
             bool cast_expression = false;
             if (next_kind == frontend::Token::Kind::punc_lparen) {
+                auto token_decomposition = parser.template_angle_token_scope();
                 usize type_offset = 1;
                 while (parser.peek_kind(type_offset) == frontend::Token::Kind::kw_const ||
                        parser.peek_kind(type_offset) == frontend::Token::Kind::kw_mut) {
