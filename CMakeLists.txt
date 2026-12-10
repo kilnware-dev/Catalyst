@@ -28,6 +28,7 @@ separate_arguments(LLVM_DEFINITION_FLAGS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
 target_compile_options(Catalyst PRIVATE ${LLVM_DEFINITION_FLAGS})
 
 if(MSVC)
+    target_compile_options(Catalyst PRIVATE /bigobj)
     target_include_directories(Catalyst SYSTEM PRIVATE ${LLD_INCLUDE_DIRS})
     target_link_libraries(Catalyst PRIVATE ${CATALYST_LLVM_LIBS} lldCOFF lldCommon)
 else()

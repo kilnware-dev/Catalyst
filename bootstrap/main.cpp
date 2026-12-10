@@ -314,7 +314,7 @@ int main(int argc, char** argv) {
     }();
     const char* stage = "lexing";
     try {
-        const auto tokens = [&]() {
+        auto tokens = [&]() {
             StageTimer timer("lexing");
             return frontend::lex(source);
         }();

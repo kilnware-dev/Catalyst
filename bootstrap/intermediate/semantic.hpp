@@ -120,8 +120,24 @@ namespace intermediate {
                         type.type_arguments.push_back(intern(argument));
                     }
                 } else if (const auto class_type = class_ids.find(syntax.symbol); class_type != class_ids.end()) {
-                    type.kind = ir::TypeKind::class_type;
-                    type.class_type = class_type->second;
+                    const ir::Class* declaration = program.find_class(class_type->second);
+                    bool matching_specialization =
+                        declaration && declaration->template_parameter_count == 0 && syntax.type_arguments.empty();
+                    if (declaration && declaration->primary_template &&
+                        syntax.type_arguments.size() == declaration->template_arguments.size()) {
+                        matching_specialization = true;
+                        for (usize index = 0; index < syntax.type_arguments.size(); ++index) {
+                            matching_specialization = matching_specialization && intern(syntax.type_arguments[index]) ==
+                                                                                     declaration->template_arguments[index];
+                        }
+                    }
+                    if (matching_specialization) {
+                        type.kind = ir::TypeKind::class_type;
+                        type.class_type = class_type->second;
+                    } else {
+                        type.kind = ir::TypeKind::unresolved;
+                        type.unresolved_name = syntax.symbol;
+                    }
                 } else {
                     type.kind = syntax.builtin != BuiltinType::none ? ir::TypeKind::builtin : ir::TypeKind::unresolved;
                     type.builtin = syntax.builtin;
@@ -157,8 +173,17 @@ namespace intermediate {
                     if (class_type == nullptr) {
                         return std::nullopt;
                     }
-                    result.name = class_type->name;
+                    const ir::Class* primary =
+                        class_type->primary_template ? program.find_class(*class_type->primary_template) : nullptr;
+                    result.name = primary ? primary->name : class_type->name;
                     result.symbol = class_type->symbol;
+                    for (const ir::TypeId argument : class_type->template_arguments) {
+                        const auto converted = syntax(argument);
+                        if (!converted) {
+                            return std::nullopt;
+                        }
+                        result.type_arguments.push_back(*converted);
+                    }
                 } else if (type->kind == ir::TypeKind::intrinsic && type->intrinsic_type) {
                     const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type->intrinsic_type);
                     if (intrinsic == nullptr) {
@@ -199,7 +224,19 @@ namespace intermediate {
                                                  static_cast<unsigned>(type->qualifiers.shape), type->array_extents.size());
                 if (type->kind == ir::TypeKind::class_type && type->class_type) {
                     if (const ir::Class* class_type = program.find_class(*type->class_type)) {
-                        result += std::format("c{}_{}", class_type->name.size(), class_type->name);
+                        if (class_type->primary_template) {
+                            const ir::Class* primary = program.find_class(*class_type->primary_template);
+                            const std::string_view primary_name =
+                                primary ? std::string_view(primary->name) : std::string_view(class_type->name);
+                            result += std::format("c{}_{}g{}", primary_name.size(), primary_name,
+                                                  class_type->template_arguments.size());
+                            for (const ir::TypeId argument : class_type->template_arguments) {
+                                const std::string nested = linkage_encoding(argument);
+                                result += std::format("n{}_{}", nested.size(), nested);
+                            }
+                        } else {
+                            result += std::format("c{}_{}", class_type->name.size(), class_type->name);
+                        }
                     } else {
                         result += std::format("c{}", type->class_type->index() + 1);
                     }
@@ -262,6 +299,239 @@ namespace intermediate {
             diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span, std::move(message));
         }
 
+        template <typename AST>
+        core::Diagnostics specialize_class_template_types(AST& ast, frontend::TokenBuffer& tokens, ir::Program& program,
+                                                          ClassIds& class_ids, usize& specialization_count) {
+            using ClassKey = ir::ClassSpecializationKey;
+            core::Diagnostics diagnostics;
+            StringInterner& interner = tokens.string_interner();
+            std::unordered_map<frontend::Token::Symbol, Expr::ID, frontend::Token::Symbol::Hash> class_templates;
+            std::unordered_map<frontend::Token::Symbol, Expr::ID, frontend::Token::Symbol::Hash> class_declarations;
+            for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
+                const ClassDecl& declaration = ast.template pool<ClassDecl>()[index];
+                if (declaration.specialization_origin) {
+                    continue;
+                }
+                const Expr::ID id{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+                const auto existing = class_declarations.find(declaration.symbol);
+                if (existing != class_declarations.end()) {
+                    const ClassDecl& previous = ast.template get<ClassDecl>(existing->second);
+                    if (previous.template_parameters.size() != declaration.template_parameters.size()) {
+                        add_semantic_error(diagnostics, declaration.name_span, "Conflicting class template parameter lists");
+                    }
+                }
+                if (existing == class_declarations.end() ||
+                    (!ast.template get<ClassDecl>(existing->second).is_definition && declaration.is_definition)) {
+                    class_declarations[declaration.symbol] = id;
+                }
+                if (!declaration.template_parameters.empty()) {
+                    const auto template_existing = class_templates.find(declaration.symbol);
+                    if (template_existing == class_templates.end() ||
+                        (!ast.template get<ClassDecl>(template_existing->second).is_definition &&
+                         declaration.is_definition)) {
+                        class_templates[declaration.symbol] = id;
+                    }
+                }
+            }
+
+            TypeIdentity type_identity(program, class_ids, interner);
+            auto& specializations = program.class_specializations;
+            for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
+                const ClassDecl& declaration = ast.template pool<ClassDecl>()[index];
+                if (!declaration.specialization_origin) {
+                    continue;
+                }
+                const auto primary = class_ids.find(declaration.specialization_origin);
+                const auto instance = class_ids.find(declaration.symbol);
+                if (primary == class_ids.end() || instance == class_ids.end()) {
+                    add_semantic_error(diagnostics, declaration.name_span,
+                                       "Could not resolve the primary class template for this specialization");
+                    continue;
+                }
+                ClassKey key;
+                key.primary_template = primary->second;
+                for (const TypeSyntax& argument : declaration.specialization_arguments) {
+                    key.arguments.push_back(type_identity.intern(argument));
+                }
+                specializations.emplace(key, instance->second);
+                ir::Class& instance_record = program.classes[instance->second.index()];
+                instance_record.primary_template = primary->second;
+                instance_record.template_arguments = key.arguments;
+            }
+
+            usize next_synthetic_symbol = 1;
+            std::function<bool(TypeSyntax&, core::SourceSpan, usize)> specialize_type;
+            specialize_type = [&](TypeSyntax& type, core::SourceSpan span, usize depth) {
+                if (depth > 64) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span,
+                                                    "Class template instantiation depth exceeded");
+                    return false;
+                }
+                if (type.template_parameter) {
+                    return true;
+                }
+                for (TypeSyntax& argument : type.type_arguments) {
+                    if (!specialize_type(argument, span, depth + 1)) {
+                        return false;
+                    }
+                }
+                const auto template_declaration = class_templates.find(type.symbol);
+                if (template_declaration == class_templates.end()) {
+                    if (!type.type_arguments.empty() && class_declarations.contains(type.symbol)) {
+                        add_semantic_error(diagnostics, span, "Type is not a class template: " + type.name);
+                        return false;
+                    }
+                    return true;
+                }
+
+                const ClassDecl source = ast.template get<ClassDecl>(template_declaration->second);
+                if (type.type_arguments.size() != source.template_parameters.size()) {
+                    add_semantic_error(diagnostics, span,
+                                       std::format("Class template '{}' requires {} explicit type argument(s)", type.name,
+                                                   source.template_parameters.size()));
+                    return false;
+                }
+                if (!source.is_definition) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span,
+                                                    "Class template use requires a visible definition");
+                    return false;
+                }
+                if (!source.member_functions.empty()) {
+                    diagnostics.errors.emplace_back(
+                        core::ErrorCode::UnsupportedFeature, span,
+                        "Class template specializations with member functions are not supported yet");
+                    return false;
+                }
+
+                const auto primary = class_ids.find(type.symbol);
+                if (primary == class_ids.end()) {
+                    add_semantic_error(diagnostics, span, "Could not resolve the primary class template: " + type.name);
+                    return false;
+                }
+                ClassKey key;
+                key.primary_template = primary->second;
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    const ir::TypeId argument_id = type_identity.intern(argument);
+                    const ir::Type* argument_record = program.find_type(argument_id);
+                    if (argument_record == nullptr || argument_record->kind == ir::TypeKind::unresolved ||
+                        argument_record->kind == ir::TypeKind::template_parameter) {
+                        diagnostics.errors.emplace_back(
+                            core::ErrorCode::UnsupportedFeature, span,
+                            "Class template arguments must be fully resolved types in this compiler slice");
+                        return false;
+                    }
+                    key.arguments.push_back(argument_id);
+                }
+
+                ir::ClassId instance_id;
+                if (const auto found = specializations.find(key); found != specializations.end()) {
+                    instance_id = found->second;
+                } else {
+                    if (specialization_count >= 256) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span,
+                                                        "Class template instantiation limit exceeded");
+                        return false;
+                    }
+                    ++specialization_count;
+                    ClassDecl specialization = source;
+                    specialization.symbol = {};
+                    while (true) {
+                        const std::string internal_name =
+                            std::format("__cinnabar_class_specialization_{}", next_synthetic_symbol++);
+                        const usize previous_size = interner.size();
+                        const frontend::Token::Symbol synthetic = interner.intern(internal_name);
+                        if (interner.size() != previous_size && !class_ids.contains(synthetic)) {
+                            specialization.symbol = synthetic;
+                            break;
+                        }
+                    }
+                    specialization.specialization_origin = type.symbol;
+                    specialization.specialization_arguments = type.type_arguments;
+                    specialization.template_parameters.clear();
+                    std::unordered_map<TemplateParameterId, TypeSyntax, TemplateParameterId::Hash> substitution;
+                    for (usize index = 0; index < source.template_parameters.size(); ++index) {
+                        substitution.emplace(source.template_parameters[index].id, type.type_arguments[index]);
+                    }
+                    for (DataMemberDecl& member : specialization.data_members) {
+                        if (!template_detail::substitute_type(member.type, substitution)) {
+                            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, member.span,
+                                                            "Could not substitute this class template data member type");
+                            return false;
+                        }
+                    }
+                    const Expr::ID declaration_id = ast.template emplace<ClassDecl>(std::move(specialization));
+                    instance_id = ir::ClassId{static_cast<u32>(program.classes.size() + 1)};
+                    const ClassDecl& instance = ast.template get<ClassDecl>(declaration_id);
+                    ir::Class instance_record{
+                        instance_id, instance.symbol, std::string(interner.find(instance.name)), declaration_id, true, {}};
+                    instance_record.primary_template = primary->second;
+                    instance_record.template_arguments = key.arguments;
+                    program.classes.push_back(std::move(instance_record));
+                    class_ids.emplace(instance.symbol, instance_id);
+                    specializations.emplace(key, instance_id);
+
+                    for (usize member_index = 0;
+                         member_index < ast.template get<ClassDecl>(declaration_id).data_members.size(); ++member_index) {
+                        DataMemberDecl member = ast.template get<ClassDecl>(declaration_id).data_members[member_index];
+                        if (!specialize_type(member.type, member.span, depth + 1)) {
+                            return false;
+                        }
+                        ast.template get<ClassDecl>(declaration_id).data_members[member_index].type = std::move(member.type);
+                    }
+                }
+
+                const ir::Class* class_record = program.find_class(instance_id);
+                if (class_record == nullptr) {
+                    add_semantic_error(diagnostics, span, "Could not materialize this class template specialization");
+                    return false;
+                }
+                type.symbol = class_record->symbol;
+                type.name = class_record->name;
+                return true;
+            };
+
+            for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
+                const Expr::ID declaration_id{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+                const ClassDecl declaration = ast.template get<ClassDecl>(declaration_id);
+                if (!declaration.template_parameters.empty() && !declaration.specialization_origin) {
+                    continue;
+                }
+                for (usize member_index = 0; member_index < declaration.data_members.size(); ++member_index) {
+                    DataMemberDecl member = ast.template get<ClassDecl>(declaration_id).data_members[member_index];
+                    if (!specialize_type(member.type, member.span, 0)) {
+                        continue;
+                    }
+                    ast.template get<ClassDecl>(declaration_id).data_members[member_index].type = std::move(member.type);
+                }
+            }
+            for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
+                specialize_type(function.return_type, function.name_span, 0);
+                for (FunctionParameter& parameter : function.parameters) {
+                    specialize_type(parameter.type, parameter.span, 0);
+                }
+            }
+            for (VariableDecl& declaration : ast.template pool<VariableDecl>()) {
+                specialize_type(declaration.type, declaration.name_span, 0);
+            }
+            for (CastExpr& expression : ast.template pool<CastExpr>()) {
+                specialize_type(expression.target_type, {}, 0);
+            }
+            for (ConceptDecl& declaration : ast.template pool<ConceptDecl>()) {
+                for (OperationRequirement& requirement : declaration.requirements) {
+                    if (requirement.member_owner) {
+                        specialize_type(*requirement.member_owner, requirement.span, 0);
+                    }
+                    for (TypeSyntax& parameter : requirement.parameter_types) {
+                        specialize_type(parameter, requirement.span, 0);
+                    }
+                    if (requirement.return_type) {
+                        specialize_type(*requirement.return_type, requirement.span, 0);
+                    }
+                }
+            }
+            return diagnostics;
+        }
+
         template <typename AST, typename TypeResolver, typename DiscardabilityResolver>
         inline void validate_statement_expression_result(const AST& ast, Expr::ID expression, TypeResolver&& resolve_type,
                                                          DiscardabilityResolver&& resolve_discardability,
@@ -281,6 +551,16 @@ namespace intermediate {
         inline std::string describe_type(const TypeSyntax& type) {
             std::string result = type.qualifiers.object_is_const() ? "const " : "";
             result += type.name;
+            if (!type.intrinsic_type && !type.type_arguments.empty()) {
+                result += "<";
+                for (usize index = 0; index < type.type_arguments.size(); ++index) {
+                    if (index != 0) {
+                        result += ", ";
+                    }
+                    result += describe_type(type.type_arguments[index]);
+                }
+                result += ">";
+            }
             result.append(type.pointer_depth, '*');
             for (const usize extent : type.array_extents) {
                 result += "[" + std::to_string(extent) + "]";
@@ -334,13 +614,20 @@ namespace intermediate {
                 return type.builtin == BuiltinType::char_type || type.builtin == BuiltinType::wchar_type ||
                        type.builtin == BuiltinType::wwchar_type || type.builtin == BuiltinType::void_type ||
                        core::find_integer_type(type.builtin).has_value() || type.builtin == BuiltinType::f32 ||
-                       type.builtin == BuiltinType::f64 || classes.contains(type.symbol);
+                       type.builtin == BuiltinType::f64 ||
+                       (type.type_arguments.empty() && classes.contains(type.symbol) &&
+                        classes.at(type.symbol)->template_parameters.empty()) ||
+                       (classes.contains(type.symbol) && classes.at(type.symbol)->specialization_origin &&
+                        type.type_arguments.size() == classes.at(type.symbol)->specialization_arguments.size());
             }
             if (allow_void && type.builtin == BuiltinType::void_type) {
                 return true;
             }
             if (const auto found = classes.find(type.symbol); found != classes.end()) {
-                return found->second->is_definition;
+                return found->second->is_definition && found->second->template_parameters.empty() &&
+                       (type.type_arguments.empty() ||
+                        (found->second->specialization_origin &&
+                         type.type_arguments.size() == found->second->specialization_arguments.size()));
             }
             return type.builtin == BuiltinType::bool_type || type.builtin == BuiltinType::char_type ||
                    type.builtin == BuiltinType::wchar_type || type.builtin == BuiltinType::wwchar_type ||
@@ -445,9 +732,9 @@ namespace intermediate {
                 const std::string name(interner.find(declaration.name));
                 const auto existing = classes.find(declaration.symbol);
                 if (existing == classes.end() || (!existing->second->is_definition && declaration.is_definition)) {
-                    classes[declaration.name] = &declaration;
+                    classes[declaration.symbol] = &declaration;
                 }
-                if (declaration.is_definition && !defined_classes.insert(declaration.name).second) {
+                if (declaration.is_definition && !defined_classes.insert(declaration.symbol).second) {
                     add_semantic_error(diagnostics, declaration.name_span, "Duplicate class definition: " + name);
                 }
             }
@@ -877,6 +1164,9 @@ namespace intermediate {
                 if (!declaration.is_definition) {
                     continue;
                 }
+                if (!declaration.template_parameters.empty() && !declaration.specialization_origin) {
+                    continue;
+                }
 
                 std::unordered_set<std::string> member_names;
                 std::unordered_map<FunctionSignature, std::pair<const FunctionDecl*, MemberAccess>, FunctionSignatureHash>
@@ -960,7 +1250,7 @@ namespace intermediate {
 
             std::unordered_map<frontend::Token::Symbol, unsigned char, frontend::Token::Symbol::Hash> layout_states;
             std::function<void(const ClassDecl&)> visit_layout = [&](const ClassDecl& declaration) {
-                layout_states[declaration.name] = 1;
+                layout_states[declaration.symbol] = 1;
                 for (const DataMemberDecl& member : declaration.data_members) {
                     if (member.type.pointer_depth != 0) {
                         continue;
@@ -978,10 +1268,10 @@ namespace intermediate {
                         visit_layout(*dependency->second);
                     }
                 }
-                layout_states[declaration.name] = 2;
+                layout_states[declaration.symbol] = 2;
             };
             for (const auto& [name, declaration] : classes) {
-                if (declaration->is_definition && layout_states[name] == 0) {
+                if (declaration->is_definition && declaration->template_parameters.empty() && layout_states[name] == 0) {
                     visit_layout(*declaration);
                 }
             }
@@ -4586,7 +4876,7 @@ namespace intermediate {
     };
 
     template <typename AST>
-    AnalysisResult analyze(AST& ast, const frontend::TokenBuffer& tokens) {
+    AnalysisResult analyze(AST& ast, frontend::TokenBuffer& tokens) {
         AnalysisResult result;
         const auto& interner = tokens.string_interner();
         detail::ClassIds class_ids;
@@ -4623,31 +4913,40 @@ namespace intermediate {
         };
 
         usize instantiated_functions = 0;
+        usize instantiated_class_specializations = 0;
         while (true) {
             result.program = ir::Program{};
             class_ids.clear();
             for (usize index = 0; index < class_declarations.size(); ++index) {
                 const ClassDecl& declaration = class_declarations[index];
                 const std::string name(interner.find(declaration.name));
-                auto found = class_ids.find(declaration.name);
+                auto found = class_ids.find(declaration.symbol);
                 if (found == class_ids.end()) {
                     const ir::ClassId id{static_cast<u32>(result.program.classes.size() + 1)};
                     result.program.classes.push_back(
                         ir::Class{id,
-                                  declaration.name,
+                                  declaration.symbol,
                                   name,
                                   Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
                                   declaration.is_definition,
                                   {}});
-                    class_ids.emplace(declaration.name, id);
+                    result.program.classes.back().template_parameter_count = declaration.template_parameters.size();
+                    class_ids.emplace(declaration.symbol, id);
                 } else if (declaration.is_definition) {
                     ir::Class& class_type = result.program.classes[found->second.index()];
                     if (!class_type.is_complete) {
                         class_type.syntax_declaration =
                             Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
                         class_type.is_complete = true;
+                        class_type.template_parameter_count = declaration.template_parameters.size();
                     }
                 }
+            }
+
+            result.diagnostics = detail::specialize_class_template_types(ast, tokens, result.program, class_ids,
+                                                                         instantiated_class_specializations);
+            if (!result.diagnostics.errors.empty()) {
+                break;
             }
 
             std::vector<detail::TemplateInstantiationRequest> instantiations;
@@ -4684,7 +4983,7 @@ namespace intermediate {
         const auto intern_type = [&](const TypeSyntax& syntax) { return type_identity.intern(syntax); };
 
         for (ir::Class& class_type : result.program.classes) {
-            if (!class_type.is_complete) {
+            if (!class_type.is_complete || class_type.template_parameter_count != 0) {
                 continue;
             }
             const ClassDecl& declaration = ast.template get<ClassDecl>(class_type.syntax_declaration);

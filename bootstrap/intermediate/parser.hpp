@@ -401,18 +401,29 @@ namespace intermediate {
                 type.template_parameter = *parameter;
             }
             const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(type.name);
-            if (intrinsic && parser.match(frontend::Token::Kind::punc_lchevron)) {
-                type.intrinsic_type = intrinsic->id;
-                do {
-                    auto argument = parse_type_name(parser);
-                    if (!argument) {
-                        return std::unexpected(argument.error());
+            if (parser.match(frontend::Token::Kind::punc_lchevron)) {
+                if (!parser.match(frontend::Token::Kind::punc_rchevron)) {
+                    do {
+                        auto argument = parse_type_name(parser);
+                        if (!argument) {
+                            return std::unexpected(argument.error());
+                        }
+                        type.type_arguments.push_back(std::move(*argument));
+                    } while (parser.match(frontend::Token::Kind::punc_comma));
+                    auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
+                    if (!close) {
+                        return std::unexpected(close.error());
                     }
-                    type.type_arguments.push_back(std::move(*argument));
-                } while (parser.match(frontend::Token::Kind::punc_comma));
-                auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
-                if (!close) {
-                    return std::unexpected(close.error());
+                }
+                if (intrinsic) {
+                    type.intrinsic_type = intrinsic->id;
+                }
+            }
+            if (intrinsic) {
+                type.intrinsic_type = intrinsic->id;
+                if (type.type_arguments.empty()) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                       "An intrinsic type requires its type arguments"));
                 }
                 if (type.type_arguments.size() != intrinsic->argument_count) {
                     return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),

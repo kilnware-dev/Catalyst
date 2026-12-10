@@ -141,6 +141,26 @@ namespace intermediate::ir {
         Expr::ID syntax_declaration;
         bool is_complete = false;
         std::vector<ClassField> fields;
+        usize template_parameter_count = 0;
+        std::optional<ClassId> primary_template;
+        std::vector<TypeId> template_arguments;
+    };
+
+    struct ClassSpecializationKey {
+        ClassId primary_template;
+        std::vector<TypeId> arguments;
+
+        bool operator==(const ClassSpecializationKey&) const = default;
+    };
+
+    struct ClassSpecializationKeyHash {
+        usize operator()(const ClassSpecializationKey& key) const noexcept {
+            usize result = ClassId::Hash{}(key.primary_template);
+            for (const TypeId argument : key.arguments) {
+                result ^= TypeId::Hash{}(argument) + static_cast<usize>(0x9e3779b9) + (result << 6) + (result >> 2);
+            }
+            return result;
+        }
     };
 
     struct Parameter {
@@ -182,6 +202,7 @@ namespace intermediate::ir {
         // Type and expression IDs index these append-only vectors; do not erase or reorder entries.
         std::vector<Type> types;
         std::vector<Class> classes;
+        std::unordered_map<ClassSpecializationKey, ClassId, ClassSpecializationKeyHash> class_specializations;
         std::vector<Concept> concepts;
         std::vector<Function> functions;
         std::vector<TypedExpression> typed_expressions;

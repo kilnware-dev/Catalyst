@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <format>
 #include <functional>
 #include <limits>
 #include <string>
@@ -120,7 +121,7 @@ namespace backend {
         std::unordered_map<frontend::Token::Symbol, llvm::StructType*, frontend::Token::Symbol::Hash> class_types;
         std::vector<llvm::StructType*> class_layouts(program.classes.size(), nullptr);
         for (const intermediate::ir::Class& declaration : program.classes) {
-            const std::string& name = declaration.name;
+            const std::string name = std::format("{}.__cinnabar_{}", declaration.name, declaration.id.index() + 1);
             if (!class_types.contains(declaration.symbol)) {
                 llvm::StructType* class_type = llvm::StructType::create(context, name);
                 class_types.emplace(declaration.symbol, class_type);
@@ -412,7 +413,7 @@ namespace backend {
             bool has_return = false;
             auto class_declaration = [&](frontend::Token::Symbol symbol) -> const intermediate::ClassDecl* {
                 for (const intermediate::ClassDecl& declaration : ast.pool<intermediate::ClassDecl>()) {
-                    if (declaration.name == symbol && declaration.is_definition) {
+                    if (declaration.symbol == symbol && declaration.is_definition) {
                         return &declaration;
                     }
                 }

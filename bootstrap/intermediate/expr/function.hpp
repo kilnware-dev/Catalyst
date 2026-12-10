@@ -120,6 +120,8 @@ namespace intermediate {
                 if (intrinsic) {
                     result += "_intrinsic_" + std::to_string(intrinsic->name.size()) + "_" + std::string(intrinsic->name);
                 }
+            }
+            if (!type.type_arguments.empty()) {
                 result += "_ta" + std::to_string(type.type_arguments.size());
                 for (const TypeSyntax& argument : type.type_arguments) {
                     append_mangled_type(result, argument);
@@ -195,8 +197,52 @@ namespace intermediate {
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_fn>();
 
         static bool matches_special_prefix(detail::Parser& parser) {
-            return parser.peek_kind() == frontend::Token::Kind::kw_template ||
-                   parser.peek_kind() == frontend::Token::Kind::kw_requires;
+            using Kind = frontend::Token::Kind;
+            usize offset = 0;
+            if (parser.peek_kind() == Kind::kw_template && parser.peek_kind(1) == Kind::punc_lchevron) {
+                offset = 2;
+                usize nested_angle_depth = 0;
+                while (const auto kind = parser.peek_kind(offset)) {
+                    if (*kind == Kind::punc_lchevron) {
+                        ++nested_angle_depth;
+                    } else if (*kind == Kind::punc_rchevron) {
+                        if (nested_angle_depth == 0) {
+                            ++offset;
+                            break;
+                        }
+                        --nested_angle_depth;
+                    } else if (*kind == Kind::punc_rchevron_rchevron) {
+                        if (nested_angle_depth == 1) {
+                            ++offset;
+                            break;
+                        }
+                        if (nested_angle_depth == 0) {
+                            return false;
+                        }
+                        nested_angle_depth -= 2;
+                    }
+                    ++offset;
+                }
+            } else if (parser.peek_kind() != Kind::kw_requires) {
+                return false;
+            }
+
+            if (parser.peek_kind(offset) == Kind::kw_fn) {
+                return true;
+            }
+            if (parser.peek_kind(offset) != Kind::kw_requires && parser.peek_kind() != Kind::kw_requires) {
+                return false;
+            }
+            while (const auto kind = parser.peek_kind(offset)) {
+                if (*kind == Kind::kw_fn) {
+                    return true;
+                }
+                if (*kind == Kind::kw_class) {
+                    return false;
+                }
+                ++offset;
+            }
+            return false;
         }
 
         template <typename AST>
