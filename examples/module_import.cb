@@ -1,0 +1,11 @@
+include "math.cb";
+
+module arithmetic {
+    import "math.cb";
+}
+
+import <arithmetic>;
+
+fn main() -> i32 {
+    return add(20, 22) - 42;
+}

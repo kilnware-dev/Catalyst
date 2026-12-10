@@ -53,6 +53,13 @@ On Windows:
 .\.build\debug\Catalyst.exe .\examples\hello.cb
 ```
 
+To compile and run the module import example from the repository root:
+
+```powershell
+.\.build\debug\Catalyst.exe .\examples\module_import.cb -o .\.build\module_import.exe
+.\.build\module_import.exe
+```
+
 By default, the compiler writes an executable beside the source file (`hello.exe` on Windows and `hello` on macOS or Linux). Pass `-o` to choose another output path:
 
 ```sh
