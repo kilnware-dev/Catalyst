@@ -457,27 +457,151 @@ namespace intermediate {
             const auto& concept_declarations = ast.template pool<ConceptDecl>();
             concept_ids.reserve(concept_declarations.size());
             program.concepts.reserve(concept_declarations.size());
+            std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> declared_concepts;
             for (usize index = 0; index < concept_declarations.size(); ++index) {
                 const ConceptDecl& declaration = concept_declarations[index];
-                diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, declaration.name_span,
-                                                "Concept operation requirements are not implemented yet");
-                const ir::ConceptId id{static_cast<u32>(program.concepts.size() + 1)};
-                const auto [existing, inserted] = concept_ids.emplace(declaration.name, id);
-                if (!inserted) {
+                if (!declared_concepts.insert(declaration.name).second) {
                     add_semantic_error(diagnostics, declaration.name_span,
                                        "Duplicate concept declaration: " + std::string(interner.find(declaration.name)));
                     continue;
                 }
 
-                std::vector<TemplateParameterId> template_parameters;
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> template_parameters;
                 template_parameters.reserve(declaration.template_parameters.size());
                 for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
-                    template_parameters.push_back(parameter.id);
+                    template_parameters.insert(parameter.id);
                 }
+
+                const auto contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
+                    return type.template_parameter.has_value() ||
+                           std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                       [&](const TypeSyntax& argument) { return self(self, argument); });
+                };
+                const auto make_requirement_type_pattern = [&](const TypeSyntax& type, bool allow_void,
+                                                               core::SourceSpan span,
+                                                               bool member_owner) -> std::optional<ir::TypePattern> {
+                    const auto is_known = [&](auto&& self, const TypeSyntax& current) -> bool {
+                        if (current.template_parameter && !template_parameters.contains(*current.template_parameter)) {
+                            return false;
+                        }
+                        if (!current.template_parameter) {
+                            const ir::TypeId current_id = type_identity.intern(current);
+                            const ir::Type* record = program.find_type(current_id);
+                            if (record == nullptr || record->kind == ir::TypeKind::unresolved) {
+                                return false;
+                            }
+                        }
+                        return std::all_of(current.type_arguments.begin(), current.type_arguments.end(),
+                                           [&](const TypeSyntax& argument) { return self(self, argument); });
+                    };
+                    if (!is_known(is_known, type)) {
+                        if (member_owner && !type.template_parameter) {
+                            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span,
+                                                            "Namespace-qualified operation requirements are not supported");
+                        } else {
+                            add_semantic_error(diagnostics, span,
+                                               "Unknown or out-of-scope type in concept requirement: " +
+                                                   describe_type(type));
+                        }
+                        return std::nullopt;
+                    }
+                    if (!allow_void && type.is_void()) {
+                        add_semantic_error(diagnostics, span, "A concept operation parameter cannot have type void");
+                        return std::nullopt;
+                    }
+                    if (member_owner &&
+                        (type.pointer_depth != 0 || !type.array_extents.empty() || type.qualifiers.is_slice() ||
+                         (!type.template_parameter && !type.intrinsic_type && !classes.contains(type.symbol)))) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span,
+                                                        "Operation requirement owner must be a class or type parameter");
+                        return std::nullopt;
+                    }
+                    if (type.intrinsic_type) {
+                        const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type.intrinsic_type);
+                        if (!intrinsic ||
+                            !valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers,
+                                                              type.pointer_depth, type.array_extents)) {
+                            add_semantic_error(diagnostics, span,
+                                               "Invalid intrinsic type in concept requirement: " + describe_type(type));
+                            return std::nullopt;
+                        }
+                    }
+                    if (!member_owner && !contains_template_parameter(contains_template_parameter, type) &&
+                        !supported_type(type, allow_void, classes)) {
+                        add_semantic_error(diagnostics, span,
+                                           "Unsupported type in concept requirement: " + describe_type(type));
+                        return std::nullopt;
+                    }
+                    if (!type.intrinsic_type && !type.type_arguments.empty()) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span,
+                                                        "Templated class types in concept requirements are not supported");
+                        return std::nullopt;
+                    }
+                    const auto pattern = program.make_type_pattern(type_identity.intern(type));
+                    if (!pattern) {
+                        add_semantic_error(diagnostics, span,
+                                           "Could not resolve type in concept requirement: " + describe_type(type));
+                    }
+                    return pattern;
+                };
+
+                std::vector<ir::OperationRequirement> requirements;
+                requirements.reserve(declaration.requirements.size());
+                bool valid = true;
+                for (const intermediate::OperationRequirement& source : declaration.requirements) {
+                    ir::OperationRequirement requirement;
+                    requirement.kind = source.kind == intermediate::OperationRequirement::Kind::function
+                                           ? ir::OperationRequirement::Kind::function
+                                           : ir::OperationRequirement::Kind::operator_overload;
+                    requirement.name = source.name;
+                    requirement.operator_kind = source.operator_kind;
+                    requirement.span = source.span;
+                    if (source.member_owner) {
+                        requirement.source_member_owner = source.member_owner;
+                        requirement.member_owner =
+                            make_requirement_type_pattern(*source.member_owner, false, source.span, true);
+                        valid = valid && requirement.member_owner.has_value();
+                    }
+                    requirement.source_parameter_types = source.parameter_types;
+                    requirement.parameter_types.reserve(source.parameter_types.size());
+                    for (const TypeSyntax& parameter_type : source.parameter_types) {
+                        const auto pattern = make_requirement_type_pattern(parameter_type, false, source.span, false);
+                        if (!pattern) {
+                            valid = false;
+                        } else {
+                            requirement.parameter_types.push_back(*pattern);
+                        }
+                    }
+                    requirement.source_return_type = source.return_type;
+                    if (source.return_type) {
+                        requirement.return_type =
+                            make_requirement_type_pattern(*source.return_type, true, source.span, false);
+                        valid = valid && requirement.return_type.has_value();
+                    } else {
+                        add_semantic_error(diagnostics, source.span, "A concept operation requirement needs a return type");
+                        valid = false;
+                    }
+                    requirements.push_back(std::move(requirement));
+                }
+                if (!valid) {
+                    continue;
+                }
+
+                const ir::ConceptId id{static_cast<u32>(program.concepts.size() + 1)};
+                concept_ids.emplace(declaration.name, id);
                 program.concepts.push_back(
                     ir::Concept{id, declaration.name,
                                 Expr::ID{AST::template kind<ConceptDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
-                                declaration.name_span, std::move(template_parameters)});
+                                declaration.name_span,
+                                [&] {
+                                    std::vector<TemplateParameterId> parameters;
+                                    parameters.reserve(declaration.template_parameters.size());
+                                    for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
+                                        parameters.push_back(parameter.id);
+                                    }
+                                    return parameters;
+                                }(),
+                                std::move(requirements)});
             }
 
             const auto resolve_constraint =

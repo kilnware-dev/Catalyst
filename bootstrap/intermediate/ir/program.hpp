@@ -101,12 +101,28 @@ namespace intermediate::ir {
         core::SourceSpan span{};
     };
 
+    struct OperationRequirement {
+        enum class Kind { function, operator_overload };
+
+        Kind kind = Kind::function;
+        frontend::Token::Symbol name{};
+        std::optional<frontend::Token::Kind> operator_kind;
+        std::optional<TypePattern> member_owner;
+        std::optional<TypeSyntax> source_member_owner;
+        std::vector<TypePattern> parameter_types;
+        std::vector<TypeSyntax> source_parameter_types;
+        std::optional<TypePattern> return_type;
+        std::optional<TypeSyntax> source_return_type;
+        core::SourceSpan span{};
+    };
+
     struct Concept {
         ConceptId id;
         frontend::Token::Symbol name{};
         Expr::ID syntax_declaration;
         core::SourceSpan declaration_span{};
         std::vector<TemplateParameterId> template_parameters;
+        std::vector<OperationRequirement> requirements;
     };
 
     using TypeSubstitution = std::unordered_map<TemplateParameterId, TypeId, TemplateParameterId::Hash>;
