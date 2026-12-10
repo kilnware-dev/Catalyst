@@ -1,0 +1,121 @@
+namespace clib {
+    extern "C" fn aligned_alloc(usize bytes, usize alignment) -> mut void*;
+    extern "C" fn free(mut void* storage);
+}
+
+namespace std {
+    
+    class err_alloc {
+      public:
+        usize amount;
+        usize alignment;
+    }
+    fn malloc(usize bytes, usize alignment) -> mut void* | err_alloc {
+        mut void* storage = clib::aligned_malloc(bytes, alignment);
+        if (storage == nullptr) {
+            return err_alloc(bytes, alignment);
+        }
+        return storage;
+   }
+   fn free(mut void* storage) {
+        clib::free(storage);
+   }
+
+    class default_deleter {
+      public:
+
+        op ()(this, void* ptr) {
+            free(ptr);
+        }
+    }
+
+    template<typename ptr_t, typename deleter_t = default_deleter>
+    class unique {
+      public:
+
+        fn unique(mut this) {}
+
+        fn unique(mut this, ptr_t$ object, deleter_t$ deleter = deleter_t()) ! err_alloc {
+            this.ptr = mut deleter_t*(aligned_alloc(storage_alignment(), storage_size()));
+
+            if (this.ptr == nullptr) {
+                raise err_alloc("unique allocation failed");
+            }
+
+            new deleter_t($deleter) @ this.ptr;
+            new ptr_t($object) @ @this.object_ptr();
+        }
+
+        fn unique(mut this, unique& source) = delete;
+        op =(mut this, unique& source) = delete;
+
+        fn ~unique(this) {
+            @this.reset();
+        }
+
+        fn reset(mut this) {
+            if (this.ptr == nullptr) {
+                return;
+            }
+
+            var object = @this.object_ptr();
+            var storage = this.ptr;
+            this.ptr = nullptr;
+
+            discard $*object;
+
+            deleter_t deleter = $*storage;
+            deleter(void*(storage));
+        }
+
+        fn get(this) -> ptr_t* {
+            if (this.ptr == nullptr) {
+                return nullptr;
+            }
+
+            return this.object_ptr();
+        }
+
+        fn get(mut this) -> mut ptr_t* {
+            if (this.ptr == nullptr) {
+                return nullptr;
+            }
+
+            return @this.object_ptr();
+        }
+
+        fn empty(this) -> bool {
+            return this.ptr == nullptr;
+        }
+
+      private:
+
+        fn align_up(size_t size, size_t alignment) -> size_t {
+            return (size + alignment - 1) & ~(alignment - 1);
+        }
+
+        fn storage_alignment() -> size_t {
+            return alignof(deleter_t) > alignof(ptr_t)
+                ? alignof(deleter_t)
+                : alignof(ptr_t);
+        }
+
+        fn object_offset() -> size_t {
+            return align_up(sizeof(deleter_t), alignof(ptr_t));
+        }
+
+        fn storage_size() -> size_t {
+            return align_up(object_offset() + sizeof(ptr_t), storage_alignment());
+        }
+
+        fn object_ptr(this) -> ptr_t* {
+            return ptr_t*(u8*(this.ptr) + object_offset());
+        }
+
+        fn object_ptr(mut this) -> mut ptr_t* {
+            return mut ptr_t*(mut u8*(this.ptr) + object_offset());
+        }
+
+        mut deleter_t* ptr;
+    }
+}

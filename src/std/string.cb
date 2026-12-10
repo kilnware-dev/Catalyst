@@ -1,206 +1,48 @@
 import "error.cb";
 
+
+
+
 namespace std::detail {
-    extern "C" fn malloc(usize bytes) -> mut void*;
-    extern "C" fn free(mut void* storage);
-    extern "C" fn memmove(mut void* destination, const void* source, usize bytes) -> discard void*;
 
-    template<typename char_t, usize inline_slots>
-    class inline_string_buffer {
-    public:
-        char_t data[inline_slots] = {'\0'};
-    }
-
-    template<typename char_t>
-    class heap_string_buffer {
-    public:
-        mut char_t* data;
-        usize capacity;
-
-        fn heap_string_buffer(mut this, mut char_t* data, usize capacity)
-            : this.data = data, this.capacity = capacity {}
-    }
-
-    template<typename char_t, usize inline_slots>
-    union string_buffers {
-        inline_string_buffer<char_t, inline_slots> local;
-        heap_string_buffer<char_t> heap;
-
-        fn string_buffers(mut this) : this.local = inline_string_buffer<char_t, inline_slots>() {}
-    }
-
-    template<typename char_t, usize inline_slots>
-    class string_storage {
-    public:
-        fn string_storage(mut this) {}
-
-        fn ~string_storage(this) {
-            if (this.heap_active) {
-                free(@this.buffers.heap.data);
-                this.buffers.heap.~heap_string_buffer<char_t>();
-            } else {
-                this.buffers.local.~inline_string_buffer<char_t, inline_slots>();
-            }
-        }
-
-        fn data(this) -> const char_t* {
-            if (this.heap_active) {
-                return this.buffers.heap.data;
-            }
-            return &this.buffers.local.data[0];
-        }
-
-        fn writable_data(mut this) -> mut char_t* {
-            if (this.heap_active) {
-                return this.buffers.heap.data;
-            }
-            return &this.buffers.local.data[0];
-        }
-
-        fn capacity(this) -> usize {
-            if (this.heap_active) {
-                return this.buffers.heap.capacity;
-            }
-            return inline_slots - 1;
-        }
-
-        fn replace_heap(mut this, mut char_t* data, usize capacity) {
-            if (this.heap_active) {
-                free(@this.buffers.heap.data);
-                this.buffers.heap.data = data;
-                this.buffers.heap.capacity = capacity;
-                return;
-            }
-
-            this.buffers.local.~inline_string_buffer<char_t, inline_slots>();
-            discard new heap_string_buffer<char_t>(@data, capacity) @ &this.buffers.heap;
-            this.heap_active = true;
-        }
-
-    private:
-        string_buffers<char_t, inline_slots> buffers;
-        bool heap_active;
-    }
-
-    // inline_slots includes the terminator and must be positive.
-    template<typename char_t, usize inline_slots = 16>
+    template<typename char_t, usize slots>
     class basic_string {
-    public:
-        fn basic_string(mut this) {}
-
-        fn basic_string(mut this, const char_t* source, usize count) ! err_alloc | err_overflow {
-            @this.assign(source, count) ?? {
-                case void: yield;
-                case err_alloc error: raise error;
-                case err_overflow error: raise error;
-            };
+      public:
+        fn basic_string() : capacity = slots, size = 0 {
+            make_inline();
+        }
+        fn ~basic_string() {
+            reset();
         }
 
-        fn basic_string(mut this, const basic_string<char_t, inline_slots>& other) ! err_alloc | err_overflow {
-            @this.assign(other.data(), other.size()) ?? {
-                case void: yield;
-                case err_alloc error: raise error;
-                case err_overflow error: raise error;
-            };
-        }
 
-        // A nonempty source must point to count readable characters.
-        // An allocation failure leaves the string unchanged.
-        fn assign(mut this, const char_t* source, usize count) -> void | err_alloc | err_overflow {
-            @this.replace_tail(0, source, count) ?? void;
-        }
-
-        fn append(mut this, const char_t* source, usize count) -> void | err_alloc | err_overflow {
-            @this.replace_tail(this.length, source, count) ?? void;
-        }
-
-        fn reserve(mut this, usize requested) -> void | err_alloc | err_overflow {
-            if (requested <= this.capacity()) {
-                return;
-            }
-
-            mut char_t* destination = this.allocate(requested) ?? mut char_t*;
-            memmove(@destination, this.data(), (this.length + 1) * sizeof(char_t));
-            @(this.storage).replace_heap(@destination, requested);
-        }
-
-        op =(mut this, const basic_string<char_t, inline_slots>& other) -> void | err_alloc | err_overflow {
-            @this.assign(other.data(), other.size()) ?? void;
-        }
-
-        fn data(this) -> const char_t* {
-            return this.storage.data();
-        }
-
-        fn size(this) -> usize {
-            return this.length;
-        }
-
-        fn capacity(this) -> usize {
-            return this.storage.capacity();
-        }
-
-        fn max_size(this) -> usize {
-            const usize max_bytes = (usize) 0 - 1;
-            return max_bytes / sizeof(char_t) - 1;
-        }
-
-        fn empty(this) -> bool {
-            return this.length == 0;
-        }
-
-    private:
-        string_storage<char_t, inline_slots> storage;
-        usize length;
-
-        fn allocate(this, usize capacity) -> mut char_t* | err_alloc | err_overflow {
-            if (capacity > this.max_size()) {
-                return err_overflow();
-            }
-            const usize bytes = (capacity + 1) * sizeof(char_t);
-            mut char_t* destination = (mut char_t*) malloc(bytes);
-            mut char_t* no_storage;
-            if (destination == no_storage) {
-                return err_alloc(bytes);
-            }
-            return destination;
-        }
-
-        // Keep the old buffer alive until both copies finish. The source may
-        // point into the string, including during a storage transition.
-        fn replace_tail(mut this, usize offset, const char_t* source, usize count) -> void | err_alloc | err_overflow {
-            const usize char_bytes = sizeof(char_t);
-            const usize max_size = this.max_size();
-            if (count > max_size - offset) {
-                return err_overflow();
-            }
-            const usize new_length = offset + count;
-            usize new_capacity = this.capacity();
-            const bool grows = new_length > new_capacity;
-            mut char_t* destination = @(this.storage).writable_data();
-
-            if (grows) {
-                if (new_capacity <= max_size / 2) {
-                    new_capacity *= 2;
+        fn reset() {
+            if (is_inline()) {
+                for (usize i = 0; i < size; i + sizeof(char_t)) {
+                    discard $storage.inl[i];
                 }
-                if (new_capacity < new_length) {
-                    new_capacity = new_length;
-                }
-                destination = this.allocate(new_capacity) ?? mut char_t*;
-                if (offset != 0) {
-                    memmove(@destination, this.data(), offset * char_bytes);
-                }
+            } 
+            else {
+                free($storage.ptr);
             }
-
-            if (count != 0) {
-                mut char_t* tail = &destination[offset];
-                memmove(@tail, source, count * char_bytes);
-            }
-            destination[new_length] = '\0';
-            if (grows) {
-                @(this.storage).replace_heap(@destination, new_capacity);
-            }
-            this.length = new_length;
         }
+
+      private:
+        usize capacity;
+        usize size;
+        union Storage {
+            char_t* ptr;
+            char_t inl[slots];
+        }
+        Storage storage;
+
+        fn is_inline() bool { return capacity == (slots - 1); }
+
+
     }
+
+}
+
+namespace std {
+    using string = std::detail::basic_string<char, 24>;
 }

@@ -1,10 +1,61 @@
-namespace std {
-	export class err_alloc {
-      public:
-		usize amount;
+import "string.cb";
 
-		fn err_alloc(mut this, usize amount) : this.amount = amount {}
+namespace std {
+	export enum class errc {
+		none = 0,
+		out_of_memory = 1,
+		invalid_argument = 2,
+		index_out_of_bounds = 3,
 	}
 
-	export class err_overflow {}
+
+	export class error_code {
+	public:
+		fn error_code(mut this)
+			: this.value = 0
+
+		fn error_code(mut this, i32 value)
+			: this.value = value {}
+
+		fn value(this) -> i32 {
+			return this.value;
+		}
+
+		fn message(this) -> string& {
+			return this.category().message(this.value_);
+		}
+
+		op ==(this, error_code& other) -> bool {
+			return this.value == other.value;
+		}
+
+		fn assign(mut this, i32 value) {
+			this.value = value;
+		}
+
+		fn clear(mut this) {
+			this.value = 0;
+		}
+
+	private:
+		i32 value;
+	}
+
+	export class error {
+	public:
+		fn error(mut this, error_code code, string message) 
+			: this.code = code, this.message = message {}
+
+		fn code(this) -> error_code {
+			return this.code;
+		}
+
+		fn message(this) -> string& {
+			return this.message;
+		}
+
+	private:
+		string message;
+		error_code code;
+	}
 }
