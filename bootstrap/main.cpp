@@ -54,6 +54,48 @@ namespace {
         std::chrono::steady_clock::time_point start;
     };
 
+    void report_timing(std::string_view name, std::optional<double> milliseconds, std::string_view fallback) {
+        if (!timing_enabled) {
+            return;
+        }
+        std::cerr << "[timing] " << name << ": ";
+        if (milliseconds) {
+            std::cerr << std::fixed << std::setprecision(2) << *milliseconds << " ms\n";
+        } else {
+            std::cerr << fallback << '\n';
+        }
+    }
+
+    void report_compilation_timings(const backend::CompilationTimings& timings, bool bitcode_output) {
+        report_timing("LLVM initialization", timings.llvm_initialization_ms, "not reached");
+        report_timing("LLVM IR generation", timings.llvm_ir_generation_ms, "not reached");
+        report_timing("LLVM module verification", timings.llvm_module_verification_ms, "not reached");
+        report_timing("LLVM bitcode round trip", timings.llvm_bitcode_round_trip_ms, "not reached");
+        report_timing("Bitcode file emission", timings.bitcode_file_emission_ms,
+                      bitcode_output ? "not reached" : "not applicable");
+        report_timing("LLVM optimization passes", timings.llvm_optimization_passes_ms,
+                      "not configured (no LLVM IR optimization pipeline)");
+        report_timing("LLVM machine-code pipeline setup", timings.llvm_codegen_pipeline_setup_ms,
+                      bitcode_output ? "not applicable for bitcode output" : "not reached");
+        report_timing("LLVM machine code generation", timings.llvm_machine_code_generation_ms,
+                      bitcode_output ? "not applicable for bitcode output" : "not reached");
+        if (timing_enabled && timings.llvm_machine_code_generation_ms && timings.llvm_defined_function_count != 0) {
+            const double average =
+                *timings.llvm_machine_code_generation_ms / static_cast<double>(timings.llvm_defined_function_count);
+            std::cerr << "[timing] LLVM machine code generation average per defined function: " << std::fixed
+                      << std::setprecision(2) << average << " ms across " << timings.llvm_defined_function_count
+                      << " functions (module-level overhead included)\n";
+        }
+        report_timing("Object file emission", timings.object_file_emission_ms,
+                      bitcode_output ? "not applicable for bitcode output" : "not reached");
+        const std::string_view linker_startup_fallback =
+            !timings.linking_requested
+                ? "not applicable"
+                : (timings.linker_runs_in_process ? "not applicable (LLD runs in-process)" : "not reached");
+        report_timing("Linker process startup", timings.linker_process_startup_ms, linker_startup_fallback);
+        report_timing("Linking itself", timings.linking_ms, timings.linking_requested ? "not reached" : "not applicable");
+    }
+
     std::string ascii_argument(int index, int argc, char** argv) {
         if (index >= argc) {
             return {};
@@ -313,6 +355,9 @@ int main(int argc, char** argv) {
         return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     }();
     const char* stage = "lexing";
+    backend::CompilationTimings compilation_timings;
+    bool compilation_timing_reported = false;
+    bool bitcode_output = false;
     try {
         auto tokens = [&]() {
             StageTimer timer("lexing");
@@ -362,10 +407,13 @@ int main(int argc, char** argv) {
         }
 
         stage = "code generation";
+        bitcode_output = output_path.extension() == ".bc";
         auto compilation = [&]() {
-            StageTimer timer("code generation and linking");
-            return backend::compile(parsed.ast, analysis.program, tokens, output_path);
+            StageTimer timer("backend total");
+            return backend::compile(parsed.ast, analysis.program, tokens, output_path, compilation_timings);
         }();
+        report_compilation_timings(compilation_timings, bitcode_output);
+        compilation_timing_reported = true;
 
         if (!compilation) {
             if (json_mode) {
@@ -385,6 +433,9 @@ int main(int argc, char** argv) {
         }
         return 0;
     } catch (const std::exception& exception) {
+        if (stage == std::string_view("code generation") && !compilation_timing_reported) {
+            report_compilation_timings(compilation_timings, bitcode_output);
+        }
         if (json_mode) {
             const std::string failure = "compiler failure during " + std::string(stage) + ": " + exception.what();
             diagnostic_options.failure_message = failure;

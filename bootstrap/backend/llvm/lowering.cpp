@@ -3143,9 +3143,6 @@ namespace backend {
             }
         }
 
-        if (llvm::verifyModule(module, &llvm::errs())) {
-            return std::unexpected(unsupported("LLVM rejected the generated module"));
-        }
         return core::Result<void>();
     }
 
