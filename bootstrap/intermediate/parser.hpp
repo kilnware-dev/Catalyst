@@ -30,6 +30,11 @@ namespace intermediate {
     struct AssignmentExpr;
     struct ClassDecl;
     struct TypeAliasDecl;
+    struct ConceptDecl;
+    struct FunctionDecl;
+    struct OperatorDecl;
+    struct ExternalFunctionDecl;
+    struct VariableDeclGroup;
     struct CastExpr;
     struct NameExpr;
 
@@ -204,9 +209,14 @@ namespace intermediate {
 
             core::Result<frontend::Token> expect(TokenKind kind) {
                 if (!check(kind)) {
+                    const bool at_end = eof();
+                    const bool insertion = at_end || is_likely_missing_token(kind);
+                    const core::SourceSpan location = current_span();
                     return std::unexpected(core::Error(
-                        eof() ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken, current_span(),
-                        std::format("Expected {}{}", expected_token_name(kind), eof() ? " before end of file" : "")));
+                        at_end ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken,
+                        insertion ? core::SourceSpan{location.offset, 0} : location,
+                        std::format("Expected {}{}", expected_token_name(kind), at_end ? " before end of file" : ""),
+                        insertion ? core::SourceLabelStyle::insertion : core::SourceLabelStyle::primary));
                 }
                 return consume();
             }
@@ -280,8 +290,13 @@ namespace intermediate {
             core::SourceSpan span(const frontend::Token& token) const { return {token.offset, token.length}; }
             core::SourceSpan current_span() const {
                 const auto token = peek_view(0);
-                return !token || token->token.kind == eof_kind ? core::SourceSpan{}
-                                                               : core::SourceSpan{token->token.offset, token->token.length};
+                if (token && token->token.kind != eof_kind) {
+                    return {token->token.offset, token->token.length};
+                }
+                if (current != end) {
+                    return {current->offset, 0};
+                }
+                return last_consumed_end ? core::SourceSpan{*last_consumed_end, 0} : core::SourceSpan{};
             }
             core::SourceSpan span_from(usize offset) const {
                 if (!last_consumed_end) {
@@ -291,10 +306,27 @@ namespace intermediate {
             }
             void synchronize() {
                 while (!eof()) {
-                    if (match(semicolon_kind) || match(frontend::Token::Kind::punc_rbrace)) {
+                    if (match(semicolon_kind) || check(frontend::Token::Kind::punc_rbrace)) {
                         return;
                     }
-                    if (check(frontend::Token::Kind::kw_fn)) {
+                    using Kind = frontend::Token::Kind;
+                    const std::optional<Kind> kind = peek_kind();
+                    if (!kind) {
+                        return;
+                    }
+                    switch (*kind) {
+                    case Kind::kw_fn:
+                    case Kind::kw_return:
+                    case Kind::kw_if:
+                    case Kind::kw_for:
+                    case Kind::kw_while:
+                    case Kind::kw_break:
+                    case Kind::kw_continue:
+                        return;
+                    default:
+                        break;
+                    }
+                    if (check(Kind::kw_else)) {
                         return;
                     }
                     auto token = consume();
@@ -344,6 +376,34 @@ namespace intermediate {
             }
 
           private:
+            bool is_likely_missing_token(TokenKind expected) const {
+                using Kind = frontend::Token::Kind;
+                const std::optional<Kind> actual = peek_kind();
+                if (!actual) {
+                    return true;
+                }
+                switch (expected) {
+                case Kind::punc_semicolon:
+                    return true;
+                case Kind::punc_rparen:
+                    return *actual == Kind::punc_arrow || *actual == Kind::punc_lbrace || *actual == Kind::punc_semicolon ||
+                           *actual == Kind::punc_rbrace;
+                case Kind::punc_rbracket:
+                    return *actual == Kind::punc_equal || *actual == Kind::punc_comma || *actual == Kind::punc_semicolon ||
+                           *actual == Kind::punc_rparen || *actual == Kind::punc_rbrace;
+                case Kind::punc_rbrace:
+                    return *actual == Kind::kw_else || *actual == Kind::kw_fn || *actual == Kind::kw_class ||
+                           *actual == Kind::kw_concept || *actual == Kind::kw_extern || *actual == Kind::punc_semicolon;
+                case Kind::punc_rchevron:
+                    return *actual == Kind::punc_arrow || *actual == Kind::punc_star || *actual == Kind::punc_ampersand ||
+                           *actual == Kind::punc_comma || *actual == Kind::punc_rparen || *actual == Kind::punc_semicolon ||
+                           *actual == Kind::punc_lbrace || *actual == Kind::kw_fn || *actual == Kind::kw_class ||
+                           *actual == Kind::kw_concept;
+                default:
+                    return false;
+                }
+            }
+
             using Iterator = decltype(std::declval<const frontend::TokenBuffer&>().begin());
 
             const frontend::TokenBuffer& tokens;
@@ -1019,9 +1079,20 @@ namespace intermediate {
             }
 
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
+                const Parser::Position before = parser.position();
                 auto parsed = parse_statement(parser, ast);
                 if (!parsed) {
-                    return std::unexpected(parsed.error());
+                    parser.report(std::move(parsed.error()));
+                    const Parser::Position before_synchronize = parser.position();
+                    parser.synchronize();
+                    if (parser.position() == before_synchronize && parser.position() == before && !parser.eof() &&
+                        !parser.check(frontend::Token::Kind::punc_rbrace)) {
+                        auto consumed = parser.consume();
+                        if (!consumed) {
+                            parser.report(std::move(consumed.error()));
+                        }
+                    }
+                    continue;
                 }
                 body.push_back(*parsed);
             }
@@ -1287,11 +1358,29 @@ namespace intermediate {
         detail::Parser parser(tokens, result.diagnostics);
 
         while (!parser.eof()) {
+            const core::SourceSpan start_span = parser.current_span();
             auto before = parser.position();
             auto parsed = detail::Dispatch<Exprs...>::parse(parser, result.ast);
             if (!parsed) {
                 parser.report(std::move(parsed.error()));
                 parser.synchronize();
+            } else {
+                bool top_level_declaration = false;
+                (
+                    [&] {
+                        if constexpr (std::is_same_v<Exprs, VariableDecl> || std::is_same_v<Exprs, VariableDeclGroup> ||
+                                      std::is_same_v<Exprs, ClassDecl> || std::is_same_v<Exprs, TypeAliasDecl> ||
+                                      std::is_same_v<Exprs, ConceptDecl> || std::is_same_v<Exprs, FunctionDecl> ||
+                                      std::is_same_v<Exprs, OperatorDecl> || std::is_same_v<Exprs, ExternalFunctionDecl>) {
+                            top_level_declaration = top_level_declaration || result.ast.template is<Exprs>(*parsed);
+                        }
+                    }(),
+                    ...);
+                if (!top_level_declaration) {
+                    const core::SourceSpan span = parsed->span.length > 0 ? parsed->span : start_span;
+                    parser.report(
+                        core::Error(core::ErrorCode::UnexpectedToken, span, "Expected a declaration at file scope"));
+                }
             }
             if (!parser.eof() && parser.position() == before) {
                 auto consumed = parser.consume();

@@ -87,7 +87,7 @@ namespace core {
         usize length{};
     };
 
-    enum class SourceLabelStyle { primary, secondary, explanation };
+    enum class SourceLabelStyle { primary, secondary, explanation, insertion };
 
     struct SourceLabel {
         SourceSpan span;
@@ -123,14 +123,16 @@ namespace core {
 
     class Error {
       public:
-        Error(ErrorCode code, SourceSpan span, std::string message = {})
-            : code_(make_error_code(code)), span_(span), message_(std::move(message)) {
+        Error(ErrorCode code, SourceSpan span, std::string message = {},
+              SourceLabelStyle span_style = SourceLabelStyle::primary)
+            : code_(make_error_code(code)), span_(span), message_(std::move(message)), span_style_(span_style) {
             if (!code_) {
                 throw std::invalid_argument("Error requires a nonzero error code");
             }
         }
         const std::error_code& code() const noexcept { return code_; }
         SourceSpan span() const noexcept { return span_; }
+        SourceLabelStyle span_style() const noexcept { return span_style_; }
         const std::string& message() const noexcept { return message_; }
         const std::vector<SourceLabel>& labels() const noexcept { return labels_; }
         const std::vector<std::string>& notes() const noexcept { return notes_; }
@@ -161,6 +163,7 @@ namespace core {
         std::error_code code_;
         SourceSpan span_;
         std::string message_;
+        SourceLabelStyle span_style_;
         std::vector<SourceLabel> labels_;
         std::vector<std::string> notes_;
         std::vector<std::string> help_;
@@ -734,10 +737,12 @@ namespace core {
                     const usize marker_column_in_view =
                         static_cast<usize>(clipped_left) * omission_width + visible_start - view_start;
                     const usize visible_marker_width = visible_end - visible_start;
-                    const std::string marker = repeat(options.unicode ? "‾" : "~", visible_marker_width);
+                    const std::string marker = mark.style == SourceLabelStyle::insertion
+                                                   ? "^"
+                                                   : repeat(options.unicode ? "‾" : "~", visible_marker_width);
                     out << "  " << std::string(line_number_width, ' ') << "  " << vertical << ' '
                         << std::string(marker_column_in_view, ' ');
-                    if (mark.style == SourceLabelStyle::primary) {
+                    if (mark.style == SourceLabelStyle::primary || mark.style == SourceLabelStyle::insertion) {
                         out << paint(marker, 232, 93, 85);
                     } else {
                         out << marker;
@@ -832,7 +837,7 @@ namespace core {
                 return;
             }
             std::vector<RenderMark> marks;
-            marks.push_back(RenderMark{error.span(), SourceLabelStyle::primary, {}});
+            marks.push_back(RenderMark{error.span(), error.span_style(), {}});
             for (const SourceLabel& label : error.labels()) {
                 marks.push_back(RenderMark{label.span, label.style, label.message});
             }
