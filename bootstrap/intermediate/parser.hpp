@@ -212,9 +212,10 @@ namespace intermediate {
                     const bool at_end = eof();
                     const bool insertion = at_end || is_likely_missing_token(kind);
                     const core::SourceSpan location = current_span();
+                    const usize insertion_offset = last_consumed_end.value_or(location.offset);
                     return std::unexpected(core::Error(
                         at_end ? core::ErrorCode::UnexpectedEOF : core::ErrorCode::ExpectedToken,
-                        insertion ? core::SourceSpan{location.offset, 0} : location,
+                        insertion ? core::SourceSpan{insertion_offset, 0} : location,
                         std::format("Expected {}{}", expected_token_name(kind), at_end ? " before end of file" : ""),
                         insertion ? core::SourceLabelStyle::insertion : core::SourceLabelStyle::primary));
                 }
