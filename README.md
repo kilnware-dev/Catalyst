@@ -79,3 +79,11 @@ Catalyst lowers programs to LLVM bitcode in memory, reads that bitcode back thro
 ## Bootstrapping `cb`
 
 `src/` is the source tree for the compiler written in Cinnabar. It is intentionally separate from `bootstrap/`, which remains the C++ seed used to build the self-hosted compiler as the language gains the features needed for bootstrapping.
+
+Build the current Cinnabar entry point with the C++ seed using:
+
+```sh
+cmake --build .build/debug --target CinnabarBootstrap
+```
+
+This writes `.build/debug/cinnabar-bootstrap` (with the platform executable suffix). The current entry point is only a smoke program; the next bootstrap work is to add source-file input and a lexer in Cinnabar.

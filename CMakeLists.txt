@@ -22,6 +22,17 @@ add_executable(Catalyst
     "bootstrap/frontend/lexer.cpp"
     "bootstrap/intermediate/parser.cpp"
 )
+
+set(CINNABAR_BOOTSTRAP_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cinnabar-bootstrap${CMAKE_EXECUTABLE_SUFFIX}")
+add_custom_command(
+    OUTPUT "${CINNABAR_BOOTSTRAP_OUTPUT}"
+    COMMAND "$<TARGET_FILE:Catalyst>" "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cb" -o "${CINNABAR_BOOTSTRAP_OUTPUT}"
+    DEPENDS Catalyst "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cb"
+    VERBATIM
+    COMMENT "Compiling the Cinnabar bootstrap entry point"
+)
+add_custom_target(CinnabarBootstrap DEPENDS "${CINNABAR_BOOTSTRAP_OUTPUT}")
+
 target_compile_features(Catalyst PRIVATE cxx_std_23)
 target_include_directories(Catalyst PRIVATE "bootstrap")
 target_include_directories(Catalyst SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})

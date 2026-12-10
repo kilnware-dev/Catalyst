@@ -1,0 +1,6 @@
+extern "C" fn puts(const char* text) -> i32;
+
+fn main() -> i32 {
+    discard puts("Cinnabar compiler bootstrap is in progress.");
+    return 0;
+}
