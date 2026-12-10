@@ -122,6 +122,7 @@ namespace intermediate::ir {
         Expr::ID syntax_declaration;
         core::SourceSpan declaration_span{};
         std::vector<TemplateParameterId> template_parameters;
+        std::vector<std::optional<TypePattern>> default_type_arguments;
         std::vector<OperationRequirement> requirements;
     };
 
@@ -159,6 +160,7 @@ namespace intermediate::ir {
         std::vector<Parameter> parameters;
         std::vector<TypePattern> parameter_patterns;
         std::vector<TemplateParameterId> template_parameters;
+        std::vector<std::optional<TypePattern>> default_type_arguments;
         bool has_constraint = false;
         std::optional<ConstraintFormula> constraint;
         bool is_definition = false;

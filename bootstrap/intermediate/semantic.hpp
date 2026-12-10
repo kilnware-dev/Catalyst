@@ -453,6 +453,39 @@ namespace intermediate {
             }
 
             TypeIdentity type_identity(program, class_ids, interner);
+            const auto contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
+                return type.template_parameter.has_value() ||
+                       std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                   [&](const TypeSyntax& argument) { return self(self, argument); });
+            };
+            const auto type_syntax_is_resolved =
+                [&](auto&& self, const TypeSyntax& type,
+                    const std::unordered_set<TemplateParameterId, TemplateParameterId::Hash>& visible_parameters) -> bool {
+                if (type.template_parameter) {
+                    if (!visible_parameters.contains(*type.template_parameter)) {
+                        return false;
+                    }
+                } else {
+                    const ir::TypeId id = type_identity.intern(type);
+                    const ir::Type* resolved = program.find_type(id);
+                    if (resolved == nullptr || resolved->kind == ir::TypeKind::unresolved) {
+                        return false;
+                    }
+                }
+                return std::all_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                   [&](const TypeSyntax& argument) { return self(self, argument, visible_parameters); });
+            };
+            const auto type_syntax_has_unresolved_type = [&](auto&& self, const TypeSyntax& type) -> bool {
+                if (!type.template_parameter) {
+                    const ir::TypeId id = type_identity.intern(type);
+                    const ir::Type* resolved = program.find_type(id);
+                    if (resolved == nullptr || resolved->kind == ir::TypeKind::unresolved) {
+                        return true;
+                    }
+                }
+                return std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                   [&](const TypeSyntax& argument) { return self(self, argument); });
+            };
             std::unordered_map<frontend::Token::Symbol, ir::ConceptId, frontend::Token::Symbol::Hash> concept_ids;
             const auto& concept_declarations = ast.template pool<ConceptDecl>();
             concept_ids.reserve(concept_declarations.size());
@@ -468,15 +501,13 @@ namespace intermediate {
 
                 std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> template_parameters;
                 template_parameters.reserve(declaration.template_parameters.size());
+                std::vector<TemplateParameterId> template_parameter_ids;
+                template_parameter_ids.reserve(declaration.template_parameters.size());
                 for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
                     template_parameters.insert(parameter.id);
+                    template_parameter_ids.push_back(parameter.id);
                 }
 
-                const auto contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
-                    return type.template_parameter.has_value() ||
-                           std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
-                                       [&](const TypeSyntax& argument) { return self(self, argument); });
-                };
                 const auto make_requirement_type_pattern = [&](const TypeSyntax& type, bool allow_void,
                                                                core::SourceSpan span,
                                                                bool member_owner) -> std::optional<ir::TypePattern> {
@@ -545,9 +576,34 @@ namespace intermediate {
                     return pattern;
                 };
 
+                bool valid = true;
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> visible_parameters;
+                std::vector<std::optional<ir::TypePattern>> default_type_arguments;
+                default_type_arguments.reserve(declaration.template_parameters.size());
+                for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
+                    if (!parameter.default_type) {
+                        default_type_arguments.push_back(std::nullopt);
+                    } else if (!type_syntax_is_resolved(type_syntax_is_resolved, *parameter.default_type,
+                                                        visible_parameters)) {
+                        add_semantic_error(diagnostics, parameter.span,
+                                           "A concept default type may only use earlier parameters and known types");
+                        default_type_arguments.push_back(std::nullopt);
+                        valid = false;
+                    } else {
+                        const auto pattern = program.make_type_pattern(type_identity.intern(*parameter.default_type));
+                        default_type_arguments.push_back(pattern);
+                        if (!pattern) {
+                            add_semantic_error(diagnostics, parameter.span,
+                                               "Could not resolve concept default type: " +
+                                                   describe_type(*parameter.default_type));
+                            valid = false;
+                        }
+                    }
+                    visible_parameters.insert(parameter.id);
+                }
+
                 std::vector<ir::OperationRequirement> requirements;
                 requirements.reserve(declaration.requirements.size());
-                bool valid = true;
                 for (const intermediate::OperationRequirement& source : declaration.requirements) {
                     ir::OperationRequirement requirement;
                     requirement.kind = source.kind == intermediate::OperationRequirement::Kind::function
@@ -592,15 +648,7 @@ namespace intermediate {
                 program.concepts.push_back(
                     ir::Concept{id, declaration.name,
                                 Expr::ID{AST::template kind<ConceptDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
-                                declaration.name_span,
-                                [&] {
-                                    std::vector<TemplateParameterId> parameters;
-                                    parameters.reserve(declaration.template_parameters.size());
-                                    for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
-                                        parameters.push_back(parameter.id);
-                                    }
-                                    return parameters;
-                                }(),
+                                declaration.name_span, std::move(template_parameter_ids), std::move(default_type_arguments),
                                 std::move(requirements)});
             }
 
@@ -628,19 +676,55 @@ namespace intermediate {
                         return std::nullopt;
                     }
                     if (concept_record == nullptr ||
-                        concept_record->template_parameters.size() != expression.type_arguments.size()) {
+                        expression.type_arguments.size() > concept_record->template_parameters.size()) {
                         add_semantic_error(diagnostics, expression.span,
                                            "Wrong number of template arguments for concept " +
                                                std::string(interner.find(name)));
                         return std::nullopt;
                     }
 
+                    const ConceptDecl& concept_declaration =
+                        ast.template get<ConceptDecl>(concept_record->syntax_declaration);
+                    template_detail::TypeSubstitution default_substitution;
+                    std::vector<TypeSyntax> resolved_type_arguments;
+                    std::vector<TypeSyntax> source_type_arguments;
+                    resolved_type_arguments.reserve(concept_record->template_parameters.size());
+                    source_type_arguments.reserve(concept_record->template_parameters.size());
+                    for (usize index = 0; index < concept_record->template_parameters.size(); ++index) {
+                        TypeSyntax argument;
+                        TypeSyntax source_argument;
+                        if (index < expression.type_arguments.size()) {
+                            argument = expression.type_arguments[index];
+                            source_argument = argument;
+                        } else if (concept_declaration.template_parameters[index].default_type) {
+                            source_argument = *concept_declaration.template_parameters[index].default_type;
+                            argument = source_argument;
+                            if (!template_detail::substitute_type(argument, default_substitution)) {
+                                add_semantic_error(diagnostics, expression.span,
+                                                   "Could not substitute a concept default type argument");
+                                return std::nullopt;
+                            }
+                        } else {
+                            add_semantic_error(diagnostics, expression.span,
+                                               "Missing template argument for concept " + std::string(interner.find(name)));
+                            return std::nullopt;
+                        }
+                        if (type_syntax_has_unresolved_type(type_syntax_has_unresolved_type, argument)) {
+                            add_semantic_error(diagnostics, expression.span,
+                                               "Unknown type in concept argument: " + describe_type(argument));
+                            return std::nullopt;
+                        }
+                        default_substitution.emplace(concept_record->template_parameters[index], argument);
+                        resolved_type_arguments.push_back(std::move(argument));
+                        source_type_arguments.push_back(std::move(source_argument));
+                    }
+
                     ir::ConceptPredicate predicate;
                     predicate.concept_id = concept_record->id;
                     predicate.span = expression.span;
-                    predicate.type_arguments.reserve(expression.type_arguments.size());
-                    predicate.source_type_arguments.reserve(expression.type_arguments.size());
-                    for (const TypeSyntax& argument : expression.type_arguments) {
+                    predicate.type_arguments.reserve(resolved_type_arguments.size());
+                    predicate.source_type_arguments = std::move(source_type_arguments);
+                    for (const TypeSyntax& argument : resolved_type_arguments) {
                         const ir::TypeId type_id = type_identity.intern(argument);
                         const ir::Type* type = program.find_type(type_id);
                         if (type == nullptr || type->kind == ir::TypeKind::unresolved) {
@@ -655,7 +739,6 @@ namespace intermediate {
                             return std::nullopt;
                         }
                         predicate.type_arguments.push_back(*pattern);
-                        predicate.source_type_arguments.push_back(argument);
                     }
                     resolved.predicate = std::move(predicate);
                     return resolved;
@@ -773,6 +856,22 @@ namespace intermediate {
                 return ids;
             }();
             const auto function_id = [&](const FunctionDecl& function) { return function_ids.at(&function); };
+            const auto validate_template_defaults = [&](const FunctionDecl& function) {
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> visible_parameters;
+                bool valid = true;
+                for (const TemplateParameterDecl& parameter : function.template_parameters) {
+                    if (parameter.default_type) {
+                        if (!type_syntax_is_resolved(type_syntax_is_resolved, *parameter.default_type, visible_parameters)) {
+                            add_semantic_error(
+                                diagnostics, parameter.span,
+                                "A function template default may only use earlier parameters and known types");
+                            valid = false;
+                        }
+                    }
+                    visible_parameters.insert(parameter.id);
+                }
+                return valid;
+            };
 
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 if (!declaration.is_definition) {
@@ -906,6 +1005,9 @@ namespace intermediate {
                     }
                     continue;
                 }
+                if (!validate_template_defaults(function)) {
+                    continue;
+                }
                 if (function.constraint) {
                     if (const auto resolved = resolve_constraint(resolve_constraint, *function.constraint)) {
                         program.resolved_function_constraints.emplace(function_id(function), *resolved);
@@ -932,16 +1034,31 @@ namespace intermediate {
                     const auto [found, inserted] = function_signatures.emplace(signature, &function);
                     if (!inserted) {
                         const FunctionDecl& previous = *found->second;
-                        const bool compatible =
+                        bool defaults_match = previous.template_parameters.size() == function.template_parameters.size();
+                        if (defaults_match) {
+                            for (usize index = 0; index < function.template_parameters.size(); ++index) {
+                                const auto& previous_default = previous.template_parameters[index].default_type;
+                                const auto& current_default = function.template_parameters[index].default_type;
+                                defaults_match =
+                                    defaults_match && previous_default.has_value() == current_default.has_value();
+                                if (defaults_match && previous_default) {
+                                    defaults_match = same_type(canonicalize_template_parameters(previous, *previous_default),
+                                                               canonicalize_template_parameters(function, *current_default));
+                                }
+                            }
+                        }
+                        const bool compatible_without_defaults =
                             same_type(canonicalize_template_parameters(previous, previous.return_type),
                                       canonicalize_template_parameters(function, function.return_type)) &&
                             previous.return_discardability == function.return_discardability &&
                             previous.parameters.size() == function.parameters.size() &&
                             previous.is_implicit == function.is_implicit;
-                        if (!compatible) {
+                        if (!compatible_without_defaults || !defaults_match) {
+                            const std::string message = compatible_without_defaults
+                                                            ? "Conflicting default type arguments for function template: "
+                                                            : "Conflicting declarations for function template: ";
                             add_semantic_error(diagnostics, function.name_span,
-                                               "Conflicting declarations for function template: " +
-                                                   std::string(interner.find(function.name)));
+                                               message + std::string(interner.find(function.name)));
                         } else if (function.is_definition && previous.is_definition) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Duplicate function template definition: " +
@@ -1249,9 +1366,20 @@ namespace intermediate {
                     resolved.arguments.reserve(candidate.template_parameters.size());
                     resolved.canonical_arguments.reserve(candidate.template_parameters.size());
                     for (const TemplateParameterDecl& parameter : candidate.template_parameters) {
-                        const auto binding = deduction.find(parameter.id);
+                        auto binding = deduction.find(parameter.id);
                         if (binding == deduction.end()) {
-                            return std::nullopt;
+                            if (!parameter.default_type) {
+                                return std::nullopt;
+                            }
+                            TypeSyntax default_type = *parameter.default_type;
+                            if (!template_detail::substitute_type(default_type, resolved.substitution) ||
+                                contains_template_parameter(contains_template_parameter, default_type) ||
+                                type_syntax_has_unresolved_type(type_syntax_has_unresolved_type, default_type)) {
+                                return std::nullopt;
+                            }
+                            const ir::TypeId default_type_id = type_identity.intern(default_type);
+                            deduction.emplace(parameter.id, default_type_id);
+                            binding = deduction.find(parameter.id);
                         }
                         const auto argument_type = type_identity.syntax(binding->second);
                         if (!argument_type) {
@@ -4577,8 +4705,15 @@ namespace intermediate {
                 Expr::ID{AST::template kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
             function.is_template = !declaration.template_parameters.empty();
             function.template_parameters.reserve(declaration.template_parameters.size());
+            function.default_type_arguments.reserve(declaration.template_parameters.size());
             for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
                 function.template_parameters.push_back(parameter.id);
+                if (parameter.default_type) {
+                    function.default_type_arguments.push_back(
+                        result.program.make_type_pattern(intern_type(*parameter.default_type)));
+                } else {
+                    function.default_type_arguments.push_back(std::nullopt);
+                }
             }
             function.has_constraint = declaration.constraint.has_value();
             if (const auto constraint = result.program.resolved_function_constraints.find(function.id);

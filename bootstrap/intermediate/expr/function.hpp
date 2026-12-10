@@ -420,9 +420,17 @@ namespace intermediate {
                         return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*parameter_name),
                                                            "Duplicate template parameter name"));
                     }
+                    std::optional<TypeSyntax> default_type;
+                    if (parser.match(Kind::punc_equal)) {
+                        auto parsed_default = detail::parse_type_name(parser);
+                        if (!parsed_default) {
+                            return std::unexpected(parsed_default.error());
+                        }
+                        default_type = std::move(*parsed_default);
+                    }
                     const TemplateParameterId id = parser.declare_template_parameter(parameter_name->text);
-                    function.template_parameters.push_back(
-                        TemplateParameterDecl{id, parameter_name->text, parser.span(*parameter_name)});
+                    function.template_parameters.push_back(TemplateParameterDecl{
+                        id, parameter_name->text, parser.span(*parameter_name), std::move(default_type)});
                 } while (parser.match(Kind::punc_comma));
                 auto close_template_parameters = parser.expect(Kind::punc_rchevron);
                 if (!close_template_parameters) {

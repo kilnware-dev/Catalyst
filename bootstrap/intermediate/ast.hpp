@@ -26,12 +26,6 @@ namespace intermediate {
     using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
     using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
 
-    struct TemplateParameterDecl {
-        TemplateParameterId id;
-        frontend::Token::Symbol name;
-        core::SourceSpan span{};
-    };
-
     struct TypeSyntax {
         TypeSyntax() = default;
         explicit TypeSyntax(core::BuiltinType type) : name(core::builtin_type_name(type)), builtin(type) {}
@@ -57,6 +51,13 @@ namespace intermediate {
             return builtin == core::BuiltinType::void_type && pointer_depth == 0 && array_extents.empty() &&
                    !qualifiers.is_slice();
         }
+    };
+
+    struct TemplateParameterDecl {
+        TemplateParameterId id;
+        frontend::Token::Symbol name;
+        core::SourceSpan span{};
+        std::optional<TypeSyntax> default_type;
     };
 
     struct ConstraintExpression {

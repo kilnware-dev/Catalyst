@@ -28,6 +28,42 @@ namespace intermediate {
                     return false;
                 }
                 ++offset;
+                if (parser.peek_kind(offset) == Kind::punc_equal) {
+                    ++offset;
+                    usize nested_angle_depth = 0;
+                    bool found_default_type = false;
+                    bool enclosing_close_consumed = false;
+                    while (const auto kind = parser.peek_kind(offset)) {
+                        if (*kind == Kind::punc_rchevron) {
+                            if (nested_angle_depth == 0) {
+                                break;
+                            }
+                            --nested_angle_depth;
+                        } else if (*kind == Kind::punc_rchevron_rchevron) {
+                            if (nested_angle_depth == 0) {
+                                break;
+                            }
+                            if (nested_angle_depth == 1) {
+                                enclosing_close_consumed = true;
+                                ++offset;
+                                break;
+                            }
+                            nested_angle_depth -= 2;
+                        } else if (*kind == Kind::punc_lchevron) {
+                            ++nested_angle_depth;
+                        } else if (*kind == Kind::punc_comma && nested_angle_depth == 0) {
+                            break;
+                        }
+                        found_default_type = true;
+                        ++offset;
+                    }
+                    if (!found_default_type) {
+                        return false;
+                    }
+                    if (enclosing_close_consumed) {
+                        return parser.peek_kind(offset) == Kind::kw_concept;
+                    }
+                }
                 if (parser.peek_kind(offset) != Kind::punc_comma) {
                     break;
                 }
@@ -62,9 +98,17 @@ namespace intermediate {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*parameter_name),
                                                        "Duplicate template parameter name"));
                 }
+                std::optional<TypeSyntax> default_type;
+                if (parser.match(Kind::punc_equal)) {
+                    auto parsed_default = detail::parse_type_name(parser);
+                    if (!parsed_default) {
+                        return std::unexpected(parsed_default.error());
+                    }
+                    default_type = std::move(*parsed_default);
+                }
                 const TemplateParameterId id = parser.declare_template_parameter(parameter_name->text);
                 declaration.template_parameters.push_back(
-                    TemplateParameterDecl{id, parameter_name->text, parser.span(*parameter_name)});
+                    TemplateParameterDecl{id, parameter_name->text, parser.span(*parameter_name), std::move(default_type)});
             } while (parser.match(Kind::punc_comma));
             auto close_template_parameters = parser.expect(Kind::punc_rchevron);
             if (!close_template_parameters) {

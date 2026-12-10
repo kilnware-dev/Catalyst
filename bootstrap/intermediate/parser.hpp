@@ -468,18 +468,22 @@ namespace intermediate {
                 expression.span.length = component->offset + component->length - expression.span.offset;
             }
             if (parser.match(Kind::punc_lchevron)) {
-                do {
-                    auto argument = parse_type_name(parser);
-                    if (!argument) {
-                        return std::unexpected(argument.error());
+                if (!parser.match(Kind::punc_rchevron)) {
+                    do {
+                        auto argument = parse_type_name(parser);
+                        if (!argument) {
+                            return std::unexpected(argument.error());
+                        }
+                        expression.type_arguments.push_back(std::move(*argument));
+                    } while (parser.match(Kind::punc_comma));
+                    auto close = parser.expect(Kind::punc_rchevron);
+                    if (!close) {
+                        return std::unexpected(close.error());
                     }
-                    expression.type_arguments.push_back(std::move(*argument));
-                } while (parser.match(Kind::punc_comma));
-                auto close = parser.expect(Kind::punc_rchevron);
-                if (!close) {
-                    return std::unexpected(close.error());
+                    expression.span.length = close->offset + close->length - expression.span.offset;
+                } else {
+                    expression.span = parser.span_from(expression.span.offset);
                 }
-                expression.span.length = close->offset + close->length - expression.span.offset;
             }
             return expression;
         }
