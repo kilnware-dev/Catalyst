@@ -96,7 +96,7 @@ namespace std::detail {
             };
         }
 
-        implicit fn basic_string(mut this, const basic_string<char_t, inline_slots>& other) ! err_alloc | err_overflow {
+        fn basic_string(mut this, const basic_string<char_t, inline_slots>& other) ! err_alloc | err_overflow {
             @this.assign(other.data(), other.size()) ?? {
                 case void: yield;
                 case err_alloc error: raise error;
