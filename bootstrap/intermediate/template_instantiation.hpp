@@ -11,9 +11,14 @@
 namespace intermediate::template_detail {
 
     using TypeSubstitution = std::unordered_map<TemplateParameterId, TypeSyntax, TemplateParameterId::Hash>;
+    using TypePackSubstitution = std::unordered_map<TemplateParameterId, std::vector<TypeSyntax>, TemplateParameterId::Hash>;
 
-    inline bool substitute_type(TypeSyntax& type, const TypeSubstitution& substitution) {
+    inline bool substitute_type(TypeSyntax& type, const TypeSubstitution& substitution,
+                                const TypePackSubstitution& pack_substitution = {}) {
         if (type.template_parameter) {
+            if (pack_substitution.contains(*type.template_parameter)) {
+                return false;
+            }
             const auto binding = substitution.find(*type.template_parameter);
             if (binding == substitution.end()) {
                 return false;
@@ -33,7 +38,7 @@ namespace intermediate::template_detail {
                                                  type.alias_provenance.end());
             }
             for (TypeSyntax& argument : resolved.alias_arguments) {
-                if (!substitute_type(argument, substitution)) {
+                if (!substitute_type(argument, substitution, pack_substitution)) {
                     return false;
                 }
             }
@@ -41,13 +46,42 @@ namespace intermediate::template_detail {
             return true;
         }
 
-        for (TypeSyntax& argument : type.type_arguments) {
-            if (!substitute_type(argument, substitution)) {
-                return false;
+        const auto substitute_argument_list = [&](std::vector<TypeSyntax>& arguments) {
+            std::vector<TypeSyntax> expanded;
+            expanded.reserve(arguments.size());
+            for (TypeSyntax& argument : arguments) {
+                if (argument.template_pack_expansion) {
+                    if (!argument.template_parameter) {
+                        return false;
+                    }
+                    const auto pack = pack_substitution.find(*argument.template_parameter);
+                    if (pack == pack_substitution.end()) {
+                        return false;
+                    }
+                    for (TypeSyntax value : pack->second) {
+                        if (!substitute_type(value, substitution, pack_substitution)) {
+                            return false;
+                        }
+                        expanded.push_back(std::move(value));
+                    }
+                } else {
+                    if (!substitute_type(argument, substitution, pack_substitution)) {
+                        return false;
+                    }
+                    expanded.push_back(std::move(argument));
+                }
             }
+            arguments = std::move(expanded);
+            return true;
+        };
+        if (!substitute_argument_list(type.type_arguments) || !substitute_argument_list(type.alias_arguments)) {
+            return false;
         }
-        for (TypeSyntax& argument : type.alias_arguments) {
-            if (!substitute_type(argument, substitution)) {
+        if (type.template_pack_expansion) {
+            return false;
+        }
+        for (TypeSyntax& argument : type.type_arguments) {
+            if (argument.template_pack_expansion) {
                 return false;
             }
         }

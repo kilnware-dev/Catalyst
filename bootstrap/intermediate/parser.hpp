@@ -16,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -106,6 +107,9 @@ namespace intermediate {
                 usize start_index() const { return original_size; }
                 ~TemplateParameterScope() {
                     if (parser != nullptr) {
+                        for (usize index = original_size; index < parser->template_parameters.size(); ++index) {
+                            parser->template_parameter_packs.erase(parser->template_parameters[index].second);
+                        }
                         parser->template_parameters.resize(original_size);
                     }
                 }
@@ -321,11 +325,15 @@ namespace intermediate {
                 }
                 return false;
             }
-            TemplateParameterId declare_template_parameter(frontend::Token::Symbol name) {
+            TemplateParameterId declare_template_parameter(frontend::Token::Symbol name, bool is_pack = false) {
                 const TemplateParameterId id{next_template_parameter_id++};
                 template_parameters.emplace_back(name, id);
+                if (is_pack) {
+                    template_parameter_packs.insert(id);
+                }
                 return id;
             }
+            bool is_template_parameter_pack(TemplateParameterId id) const { return template_parameter_packs.contains(id); }
             std::optional<TemplateParameterId> find_template_parameter(frontend::Token::Symbol name) const {
                 for (auto parameter = template_parameters.rbegin(); parameter != template_parameters.rend(); ++parameter) {
                     if (parameter->first == name) {
@@ -341,6 +349,7 @@ namespace intermediate {
             const frontend::TokenBuffer& tokens;
             core::Diagnostics& diagnostics;
             std::vector<std::pair<frontend::Token::Symbol, TemplateParameterId>> template_parameters;
+            std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> template_parameter_packs;
             std::vector<TokenDecompositionRule> token_decomposition_rules;
             u32 next_template_parameter_id = 1;
 
@@ -610,6 +619,24 @@ namespace intermediate {
                         if (!argument) {
                             return std::unexpected(argument.error());
                         }
+                        if (parser.check(frontend::Token::Kind::punc_ellipsis)) {
+                            auto pack_expansion = parser.expect(frontend::Token::Kind::punc_ellipsis);
+                            if (!pack_expansion) {
+                                return std::unexpected(pack_expansion.error());
+                            }
+                            if (!argument->template_parameter ||
+                                !parser.is_template_parameter_pack(*argument->template_parameter) ||
+                                argument->pointer_depth != 0 || !argument->type_arguments.empty() ||
+                                !argument->array_extents.empty() || argument->qualifiers != TypeQualifiers{} ||
+                                argument->binding_constness != BindingConstness::mutable_binding ||
+                                !argument->alias_spelling.empty() || !argument->alias_arguments.empty() ||
+                                !argument->alias_provenance.empty()) {
+                                return std::unexpected(
+                                    core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*pack_expansion),
+                                                "Only standalone type parameter packs can be expanded in type arguments"));
+                            }
+                            argument->template_pack_expansion = true;
+                        }
                         type.type_arguments.push_back(std::move(*argument));
                     } while (parser.match(frontend::Token::Kind::punc_comma));
                     auto close = parser.expect(frontend::Token::Kind::punc_rchevron);
@@ -646,6 +673,42 @@ namespace intermediate {
                                                    "Invalid qualifiers or declarator for intrinsic type " + type.name));
             }
             return type;
+        }
+
+        inline core::Result<TemplateParameterDecl> parse_type_template_parameter(Parser& parser, usize scope_start,
+                                                                                 bool allow_pack) {
+            using Kind = frontend::Token::Kind;
+            if (!parser.match(Kind::kw_typename)) {
+                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
+                                                   "Value template parameters are not supported yet"));
+            }
+            const bool is_pack = parser.match(Kind::punc_ellipsis);
+            if (is_pack && !allow_pack) {
+                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
+                                                   "Template parameter packs are not supported in this declaration"));
+            }
+            auto name = parser.expect(Kind::identifier);
+            if (!name) {
+                return std::unexpected(name.error());
+            }
+            if (parser.has_template_parameter_in_current_scope(name->text, scope_start)) {
+                return std::unexpected(
+                    core::Error(core::ErrorCode::SemanticError, parser.span(*name), "Duplicate template parameter name"));
+            }
+            std::optional<TypeSyntax> default_type;
+            if (parser.match(Kind::punc_equal)) {
+                if (is_pack) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
+                                                       "Type parameter packs cannot have defaults"));
+                }
+                auto parsed_default = parse_type_name(parser);
+                if (!parsed_default) {
+                    return std::unexpected(parsed_default.error());
+                }
+                default_type = std::move(*parsed_default);
+            }
+            const TemplateParameterId id = parser.declare_template_parameter(name->text, is_pack);
+            return TemplateParameterDecl{id, name->text, parser.span(*name), std::move(default_type), is_pack};
         }
 
         inline core::Result<ConstraintExpression> parse_constraint_expression(Parser& parser);

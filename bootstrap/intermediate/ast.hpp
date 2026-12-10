@@ -39,6 +39,7 @@ namespace intermediate {
         TypeQualifiers qualifiers;
         BindingConstness binding_constness = BindingConstness::mutable_binding;
         std::vector<usize> array_extents;
+        bool template_pack_expansion = false;
         std::optional<IntrinsicTypeId> intrinsic_type;
         std::vector<TypeSyntax> type_arguments;
         bool has_template_argument_list = false;
@@ -63,6 +64,7 @@ namespace intermediate {
         frontend::Token::Symbol name;
         core::SourceSpan span{};
         std::optional<TypeSyntax> default_type;
+        bool is_pack = false;
     };
 
     struct ConstraintExpression {
