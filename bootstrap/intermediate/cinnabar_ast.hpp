@@ -29,12 +29,22 @@ namespace intermediate {
                                            ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
                                            FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>;
 
-    inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
+    inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens,
+                                                   core::SourceFileId source_file = {}) {
         return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                      OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                      ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
                      WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
-                     FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>(tokens);
+                     FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>(tokens, source_file);
+    }
+
+    inline void parse_cinnabar_into(const frontend::TokenBuffer& tokens, CinnabarAST& ast, core::Diagnostics& diagnostics,
+                                    core::SourceFileId source_file) {
+        parse_into<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
+                   OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
+                   ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
+                   WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
+                   FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>(tokens, ast, diagnostics, source_file);
     }
 
 } // namespace intermediate

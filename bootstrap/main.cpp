@@ -1,5 +1,6 @@
 #include "backend/llvm/backend.hpp"
 #include "frontend/lexer.hpp"
+#include "frontend/source_file.hpp"
 #include "intermediate/cinnabar_ast.hpp"
 #include "intermediate/semantic.hpp"
 
@@ -150,7 +151,8 @@ namespace {
 #endif
     }
 
-    std::vector<core::SyntaxHighlight> syntax_highlights(const frontend::TokenBuffer& tokens) {
+    std::vector<core::SyntaxHighlight> syntax_highlights(const frontend::TokenBuffer& tokens,
+                                                         core::SourceFileId source_file) {
         std::vector<core::SyntaxHighlight> highlights;
         for (const frontend::Token& token : tokens) {
             std::optional<core::SyntaxHighlightStyle> style;
@@ -189,7 +191,8 @@ namespace {
                 style = core::SyntaxHighlightStyle::identifier;
             }
             if (style) {
-                highlights.push_back(core::SyntaxHighlight{core::SourceSpan{token.offset, token.length}, *style});
+                highlights.push_back(
+                    core::SyntaxHighlight{core::SourceSpan{token.offset, token.length, source_file}, *style});
             }
         }
         return highlights;
@@ -317,7 +320,7 @@ int main(int argc, char** argv) {
     }
 #endif
     timing_enabled = diagnostic_options.format != core::DiagnosticFormat::json;
-    const std::string source_filename = path_to_utf8(std::filesystem::absolute(input_path));
+    std::string source_filename = path_to_utf8(std::filesystem::absolute(input_path));
     core::Diagnostics json_diagnostics;
     const bool json_mode = diagnostic_options.format == core::DiagnosticFormat::json;
     const auto collect_json_diagnostics = [&](core::Diagnostics& diagnostics) {
@@ -350,26 +353,33 @@ int main(int argc, char** argv) {
     }
 
     StageTimer total_timer("total");
-    const std::string source = [&]() {
+    std::string source = [&]() {
         StageTimer timer("source loading");
         return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     }();
+    frontend::SourceFileTable source_files;
+    core::SourceFileId source_file_id;
     const char* stage = "lexing";
     backend::CompilationTimings compilation_timings;
     bool compilation_timing_reported = false;
     bool bitcode_output = false;
     try {
-        auto tokens = [&]() {
+        source_file_id = [&]() {
             StageTimer timer("lexing");
-            return frontend::lex(source);
+            return source_files.add(input_path, source);
         }();
-        const std::vector<core::SyntaxHighlight> highlights = syntax_highlights(tokens);
+        frontend::SourceFile& source_file = source_files.get(source_file_id);
+        source_filename = path_to_utf8(source_file.canonical_path);
+        const std::string& source = source_file.contents;
+        frontend::TokenBuffer& tokens = source_file.tokens;
+        source_file.highlights = syntax_highlights(tokens, source_file_id);
+        const std::vector<core::SyntaxHighlight>& highlights = source_file.highlights;
         std::ostream& diagnostic_stream = diagnostic_options.format == core::DiagnosticFormat::json ? std::cout : std::cerr;
 
         stage = "parsing";
         auto parsed = [&]() {
             StageTimer timer("parsing");
-            return intermediate::parse_cinnabar(tokens);
+            return intermediate::parse_cinnabar(tokens, source_file_id);
         }();
         const bool parse_errors = parsed.diagnostics.has_errors();
         if (json_mode) {

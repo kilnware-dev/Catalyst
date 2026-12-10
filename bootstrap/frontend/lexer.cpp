@@ -645,4 +645,18 @@ namespace frontend {
             }
         }
     }
+
+    TokenBuffer lex(std::string_view source, std::shared_ptr<StringInterner> interner) {
+        TokenBuffer tokens(std::move(interner));
+        Lexer lexer(source, tokens.string_interner());
+
+        while (true) {
+            Token token = lexer.next_token();
+            const bool reached_end = token.kind == Token::Kind::end_of_file;
+            tokens.push_back(std::move(token));
+            if (reached_end) {
+                return tokens;
+            }
+        }
+    }
 } // namespace frontend

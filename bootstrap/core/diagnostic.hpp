@@ -1,5 +1,6 @@
 #pragma once
 
+#include "identifier.hpp"
 #include "types.hpp"
 
 #include <algorithm>
@@ -20,6 +21,8 @@
 #include <vector>
 
 namespace core {
+
+    using SourceFileId = identifier<struct SourceFileIdTag>;
 
     enum class ErrorCode {
         UnexpectedToken = 1,
@@ -85,6 +88,7 @@ namespace core {
     struct SourceSpan {
         usize offset{};
         usize length{};
+        SourceFileId file{};
     };
 
     enum class SourceLabelStyle { primary, secondary, explanation, insertion };

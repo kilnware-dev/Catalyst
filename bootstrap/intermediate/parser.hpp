@@ -146,8 +146,10 @@ namespace intermediate {
                 usize original_size;
             };
 
-            explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics)
-                : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()) {}
+            explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics,
+                            core::SourceFileId source_file = {})
+                : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()),
+                  source_file(source_file) {}
 
             bool eof() const {
                 const auto token = peek_view(0);
@@ -288,22 +290,23 @@ namespace intermediate {
                 }
                 return std::nullopt;
             }
-            core::SourceSpan span(const frontend::Token& token) const { return {token.offset, token.length}; }
+            core::SourceSpan span(const frontend::Token& token) const { return {token.offset, token.length, source_file}; }
             core::SourceSpan current_span() const {
                 const auto token = peek_view(0);
                 if (token && token->token.kind != eof_kind) {
-                    return {token->token.offset, token->token.length};
+                    return {token->token.offset, token->token.length, source_file};
                 }
                 if (current != end) {
-                    return {current->offset, 0};
+                    return {current->offset, 0, source_file};
                 }
-                return last_consumed_end ? core::SourceSpan{*last_consumed_end, 0} : core::SourceSpan{};
+                return last_consumed_end ? core::SourceSpan{*last_consumed_end, 0, source_file}
+                                         : core::SourceSpan{0, 0, source_file};
             }
             core::SourceSpan span_from(usize offset) const {
                 if (!last_consumed_end) {
-                    return {offset, 0};
+                    return {offset, 0, source_file};
                 }
-                return {offset, *last_consumed_end >= offset ? *last_consumed_end - offset : 0};
+                return {offset, *last_consumed_end >= offset ? *last_consumed_end - offset : 0, source_file};
             }
             void synchronize() {
                 while (!eof()) {
@@ -416,6 +419,7 @@ namespace intermediate {
 
             Iterator current;
             Iterator end;
+            core::SourceFileId source_file;
             std::vector<frontend::Token> current_fragments;
             usize current_fragment_index = 0;
             std::optional<usize> last_consumed_end;
@@ -1354,14 +1358,14 @@ namespace intermediate {
     };
 
     template <typename... Exprs>
-    ParseResult<AbstractSyntaxTree<Exprs...>> parse(const frontend::TokenBuffer& tokens) {
-        ParseResult<AbstractSyntaxTree<Exprs...>> result;
-        detail::Parser parser(tokens, result.diagnostics);
+    void parse_into(const frontend::TokenBuffer& tokens, AbstractSyntaxTree<Exprs...>& ast, core::Diagnostics& diagnostics,
+                    core::SourceFileId source_file = {}) {
+        detail::Parser parser(tokens, diagnostics, source_file);
 
         while (!parser.eof()) {
             const core::SourceSpan start_span = parser.current_span();
             auto before = parser.position();
-            auto parsed = detail::Dispatch<Exprs...>::parse(parser, result.ast);
+            auto parsed = detail::Dispatch<Exprs...>::parse(parser, ast);
             if (!parsed) {
                 parser.report(std::move(parsed.error()));
                 parser.synchronize();
@@ -1373,7 +1377,7 @@ namespace intermediate {
                                       std::is_same_v<Exprs, ClassDecl> || std::is_same_v<Exprs, TypeAliasDecl> ||
                                       std::is_same_v<Exprs, ConceptDecl> || std::is_same_v<Exprs, FunctionDecl> ||
                                       std::is_same_v<Exprs, OperatorDecl> || std::is_same_v<Exprs, ExternalFunctionDecl>) {
-                            top_level_declaration = top_level_declaration || result.ast.template is<Exprs>(*parsed);
+                            top_level_declaration = top_level_declaration || ast.template is<Exprs>(*parsed);
                         }
                     }(),
                     ...);
@@ -1390,7 +1394,13 @@ namespace intermediate {
                 }
             }
         }
+    }
 
+    template <typename... Exprs>
+    ParseResult<AbstractSyntaxTree<Exprs...>> parse(const frontend::TokenBuffer& tokens,
+                                                    core::SourceFileId source_file = {}) {
+        ParseResult<AbstractSyntaxTree<Exprs...>> result;
+        parse_into(tokens, result.ast, result.diagnostics, source_file);
         return result;
     }
 
