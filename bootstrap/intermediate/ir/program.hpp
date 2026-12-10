@@ -341,7 +341,7 @@ namespace intermediate::ir {
             return intern_type(std::move(resolved));
         }
 
-        // Deduction is exact and only updates the caller's bindings when the full pattern matches.
+        // Deduction only updates the caller's bindings when the full pattern matches.
         bool deduce_type(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) {
             TypeSubstitution candidate = substitution;
             if (!deduce_type_into(pattern, argument, candidate)) {
@@ -382,15 +382,17 @@ namespace intermediate::ir {
                     substitution.emplace(*parameter, argument);
                     return true;
                 }
-                if (actual.pointer_depth != pattern.pointer_depth || actual.array_extents != pattern.array_extents ||
+                if (actual.pointer_depth < pattern.pointer_depth ||
+                    (actual.pointer_depth > pattern.pointer_depth && pattern.pointer_depth == 0) ||
+                    actual.array_extents != pattern.array_extents ||
                     (pattern.qualifiers && actual.qualifiers != *pattern.qualifiers)) {
                     return false;
                 }
                 Type deduced = actual;
                 deduced.id = {};
-                deduced.pointer_depth = 0;
+                deduced.pointer_depth -= pattern.pointer_depth;
                 deduced.array_extents.clear();
-                if (pattern.qualifiers) {
+                if (pattern.qualifiers && deduced.pointer_depth == 0) {
                     deduced.qualifiers = {};
                 }
                 const TypeId deduced_id = intern_type(std::move(deduced));
