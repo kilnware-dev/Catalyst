@@ -91,6 +91,23 @@ namespace intermediate {
                     }
                 }
             }
+            for (const UnresolvedModuleImport& import : unresolved_module_imports) {
+                if (import.importer != source || import.module || import.span.offset > use_offset) {
+                    continue;
+                }
+                const std::string module_name(files.string_interner().find(import.name));
+                const auto exported = exported_functions_by_module.find(module_name);
+                if (exported == exported_functions_by_module.end()) {
+                    continue;
+                }
+                for (const FunctionDecl* declaration : entity_declarations) {
+                    const usize index = function_pool_index(declaration);
+                    if (index != std::numeric_limits<usize>::max() &&
+                        exported->second.contains(static_cast<u32>(index + 1))) {
+                        return true;
+                    }
+                }
+            }
             return false;
         }
 
@@ -108,6 +125,7 @@ namespace intermediate {
         std::unordered_set<u32> module_directives;
         std::unordered_set<u32> reexported_directives;
         std::unordered_map<usize, std::unordered_set<u32>> exported_functions_by_file;
+        std::unordered_map<std::string, std::unordered_set<u32>> exported_functions_by_module;
 
         usize function_pool_index(const FunctionDecl* function) const {
             const auto& declarations = ast.pool<FunctionDecl>();
@@ -411,6 +429,16 @@ namespace intermediate {
                         in_module ? module_for_directive(directive.span.file, static_cast<u32>(index + 1)) : std::nullopt});
                 }
             }
+            std::unordered_set<std::string> declared_modules;
+            for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
+                declared_modules.insert(std::string(files.string_interner().find(module.name)));
+            }
+            for (const UnresolvedModuleImport& imported : unresolved_module_imports) {
+                if (!imported.module &&
+                    !declared_modules.contains(std::string(files.string_interner().find(imported.name)))) {
+                    add_error(imported.span, "Imported module is not declared by a registered source in this target");
+                }
+            }
         }
 
         void compute_exported_functions() {
@@ -439,6 +467,30 @@ namespace intermediate {
                     for (const u32 declaration : from->second) {
                         changed = to.insert(declaration).second || changed;
                     }
+                }
+            }
+
+            // A module interface is the union of the interfaces explicitly imported
+            // in its body. Iterate to a fixed point so module cycles are harmless.
+            for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
+                exported_functions_by_module.try_emplace(std::string(files.string_interner().find(module.name)));
+            }
+            changed = true;
+            while (changed) {
+                changed = false;
+                for (const ResolvedFileImport& import : imports) {
+                    if (!import.module) continue;
+                    const auto from = exported_functions_by_file.find(import.imported.index());
+                    if (from == exported_functions_by_file.end()) continue;
+                    auto& to = exported_functions_by_module[std::string(files.string_interner().find(*import.module))];
+                    for (const u32 declaration : from->second) changed = to.insert(declaration).second || changed;
+                }
+                for (const UnresolvedModuleImport& import : unresolved_module_imports) {
+                    if (!import.module) continue;
+                    const auto from = exported_functions_by_module.find(std::string(files.string_interner().find(import.name)));
+                    if (from == exported_functions_by_module.end()) continue;
+                    auto& to = exported_functions_by_module[std::string(files.string_interner().find(*import.module))];
+                    for (const u32 declaration : from->second) changed = to.insert(declaration).second || changed;
                 }
             }
         }

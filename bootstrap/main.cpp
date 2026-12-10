@@ -199,6 +199,8 @@ template <typename CharT>
 int run_compiler(int argc, CharT** argv) {
     std::string input_argument;
     std::string output_argument;
+    std::vector<std::string> source_path_arguments;
+    std::vector<std::filesystem::path> source_paths;
     std::filesystem::path input_path;
     std::filesystem::path output_path;
     bool has_output_path = false;
@@ -215,6 +217,8 @@ int run_compiler(int argc, CharT** argv) {
     app.set_help_flag("-h,--help", "Print this help message and exit");
     app.add_option("source", input_argument, "Cinnabar source file")->required();
     app.add_option("-o,--output", output_argument, "Output artifact path");
+    app.add_option("-I,--source-path", source_path_arguments,
+                   "Add a directory searched by quoted include and import paths");
     app.add_option("--diagnostics", diagnostics_name, "Diagnostic format")
         ->check(CLI::IsMember(std::vector<std::string>{"rich", "compact", "plain", "json"}))
         ->default_val("rich");
@@ -235,6 +239,14 @@ int run_compiler(int argc, CharT** argv) {
     }
 
     input_path = std::filesystem::u8path(input_argument);
+    source_paths.reserve(source_path_arguments.size());
+    for (const std::string& path : source_path_arguments) {
+        std::filesystem::path resolved = std::filesystem::u8path(path);
+        if (resolved.is_relative()) {
+            resolved = std::filesystem::absolute(resolved);
+        }
+        source_paths.push_back(std::move(resolved));
+    }
     if (!output_argument.empty()) {
         output_path = std::filesystem::u8path(output_argument);
         has_output_path = true;
@@ -353,7 +365,7 @@ int run_compiler(int argc, CharT** argv) {
         stage = "parsing";
         intermediate::CinnabarAST ast;
         core::Diagnostics parse_diagnostics;
-        intermediate::SourceGraphBuilder source_graph(source_files, ast, parse_diagnostics);
+        intermediate::SourceGraphBuilder source_graph(source_files, ast, parse_diagnostics, source_paths);
         [&]() {
             StageTimer timer("source registration and parsing");
             source_graph.build(input_path);
@@ -391,17 +403,6 @@ int run_compiler(int argc, CharT** argv) {
         };
         for (const intermediate::RegisteredLibrary& library : source_graph.libraries()) {
             add_unsupported(library.span, "Library registration is parsed but library resolution is not implemented");
-        }
-        for (const intermediate::UnresolvedModuleImport& imported : source_graph.module_imports()) {
-            add_unsupported(imported.span, "Module import is parsed but module interface resolution is not implemented");
-        }
-        for (const intermediate::ModuleDecl& module : ast.pool<intermediate::ModuleDecl>()) {
-            add_unsupported(module.span, "Module declarations are parsed but module aggregation is not implemented");
-        }
-        for (const intermediate::ResolvedFileImport& imported : source_graph.file_imports()) {
-            if (imported.module) {
-                add_unsupported(imported.span, "Module-body file imports are not yet part of module visibility");
-            }
         }
         if (source_graph.registered_sources().size() > 1) {
             for (const intermediate::Expr::ID declaration : ast.top_level_declarations) {

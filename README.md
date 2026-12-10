@@ -39,6 +39,14 @@ Compile the included example on macOS or Linux:
 ./.build/debug/Catalyst ./examples/hello.cb
 ```
 
+`include "file.cb";` registers another source with the target, while
+`import "file.cb";` makes that registered file's exported declarations visible.
+Quoted paths are searched beside the containing source first, then in each
+`-I`/`--source-path` directory in command-line order. Module imports expose the
+interfaces assembled by imports in the module body. Library registration with
+`include <library>;` is parsed but library resolution and linking are not yet
+implemented.
+
 On Windows:
 
 ```powershell

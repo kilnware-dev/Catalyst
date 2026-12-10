@@ -39,17 +39,16 @@ else()
     target_link_libraries(Catalyst PRIVATE CLI11::CLI11 ${CATALYST_LLVM_LIBS})
 endif()
 
-if(NOT DEFINED ENV{KILNWARE_ROOT} OR "$ENV{KILNWARE_ROOT}" STREQUAL "")
-    message(FATAL_ERROR "KILNWARE_ROOT must be set before configuring Catalyst")
-endif()
-set(KILNWARE_BIN "$ENV{KILNWARE_ROOT}/bin")
+set(CATALYST_INSTALL_BINDIR "bin" CACHE STRING "Catalyst runtime install directory")
+install(TARGETS Catalyst RUNTIME DESTINATION "${CATALYST_INSTALL_BINDIR}")
 
-install(TARGETS Catalyst RUNTIME DESTINATION "${KILNWARE_BIN}")
-install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin/"
-    DESTINATION "${KILNWARE_BIN}"
-    CONFIGURATIONS Debug
-    FILES_MATCHING PATTERN "*.dll")
-install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/"
-    DESTINATION "${KILNWARE_BIN}"
-    CONFIGURATIONS Release RelWithDebInfo MinSizeRel
-    FILES_MATCHING PATTERN "*.dll")
+# Bundle vcpkg runtime DLLs when the install tree is available. This keeps
+# ordinary local builds and installs independent of Kilnware's deployment tree.
+if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
+    install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin/"
+        DESTINATION "${CATALYST_INSTALL_BINDIR}" CONFIGURATIONS Debug OPTIONAL
+        FILES_MATCHING PATTERN "*.dll")
+    install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/"
+        DESTINATION "${CATALYST_INSTALL_BINDIR}" CONFIGURATIONS Release RelWithDebInfo MinSizeRel OPTIONAL
+        FILES_MATCHING PATTERN "*.dll")
+endif()
