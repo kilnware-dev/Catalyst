@@ -27,6 +27,7 @@ namespace intermediate {
     struct UnaryExpr;
     struct AssignmentExpr;
     struct ClassDecl;
+    struct TypeAliasDecl;
     struct CastExpr;
     struct NameExpr;
 
@@ -239,6 +240,17 @@ namespace intermediate {
         core::Result<Expr::ID> parse_statement(Parser&, AST&);
         template <typename AST>
         bool is_declared_class_type(const AST&, const frontend::TokenBuffer&, std::string_view);
+        inline bool is_declared_type_alias(const frontend::TokenBuffer& tokens, std::string_view name) {
+            for (usize index = 0; index + 2 < tokens.size(); ++index) {
+                if (tokens[index].kind == frontend::Token::Kind::kw_using &&
+                    tokens[index + 1].kind == frontend::Token::Kind::identifier &&
+                    tokens[index + 2].kind == frontend::Token::Kind::punc_equal &&
+                    tokens.string_interner().find(tokens[index + 1].text) == name) {
+                    return true;
+                }
+            }
+            return false;
+        }
         core::Result<TypeSyntax> parse_type_name(Parser&);
         template <typename... Exprs>
         struct Dispatch;
@@ -849,6 +861,7 @@ namespace intermediate {
                                 break;
                             }
                         }
+                        known_type = known_type || detail::is_declared_type_alias(parser.token_buffer(), type_name);
                     }
                 }
                 if (known_type) {

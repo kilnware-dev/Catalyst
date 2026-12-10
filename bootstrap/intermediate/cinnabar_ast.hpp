@@ -16,24 +16,25 @@
 #include "expr/return.hpp"
 #include "expr/statement.hpp"
 #include "expr/string.hpp"
+#include "expr/type_alias.hpp"
 #include "expr/unary.hpp"
 #include "expr/variable.hpp"
 
 namespace intermediate {
 
-    using CinnabarAST =
-        AbstractSyntaxTree<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
-                           OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl,
-                           VariableDeclGroup, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr,
-                           ConditionalExpr, BlockStmt, IfStmt, WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt,
-                           DiscardStmt, AbandonStmt, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl>;
+    using CinnabarAST = AbstractSyntaxTree<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr,
+                                           CallExpr, OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr,
+                                           VariableDecl, VariableDeclGroup, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr,
+                                           MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt, WhileStmt, DoWhileStmt,
+                                           ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
+                                           FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens) {
         return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                      OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                      ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
                      WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
-                     FunctionDecl, OperatorDecl, ExternalFunctionDecl>(tokens);
+                     FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl>(tokens);
     }
 
 } // namespace intermediate

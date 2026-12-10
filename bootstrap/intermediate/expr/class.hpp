@@ -258,6 +258,9 @@ namespace intermediate {
     namespace detail {
         template <typename AST>
         bool is_declared_class_type(const AST& ast, const frontend::TokenBuffer& tokens, std::string_view name) {
+            if (is_declared_type_alias(tokens, name)) {
+                return true;
+            }
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
                 if (tokens.string_interner().find(declaration.name) == name) {
                     return true;

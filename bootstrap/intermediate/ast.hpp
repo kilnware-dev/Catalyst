@@ -25,6 +25,7 @@ namespace intermediate {
 
     using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
     using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
+    using TypeAliasDeclId = identifier<struct TypeAliasDeclIdTag>;
 
     struct TypeSyntax {
         TypeSyntax() = default;
@@ -41,6 +42,8 @@ namespace intermediate {
         std::optional<IntrinsicTypeId> intrinsic_type;
         std::vector<TypeSyntax> type_arguments;
         std::optional<TemplateParameterId> template_parameter;
+        std::vector<TypeAliasDeclId> alias_provenance;
+        std::string alias_spelling;
 
         bool same_base_type(const TypeSyntax& other) const {
             return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&

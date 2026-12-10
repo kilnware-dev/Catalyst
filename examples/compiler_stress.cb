@@ -1,9 +1,21 @@
 extern "C" fn puts(const char* text) -> discard i32;
 
-template<typename T> concept Unconstrained {}
+template <typename T>
+concept Unconstrained {}
 
-template<typename T> requires Unconstrained<T>
-fn identity(T value) -> T { return value; }
+fn use_later_alias() -> i32 {
+    LaterStressIndex value = 1;
+    return value;
+}
+fn cast_later_alias_pointer(LaterStressPointer value) -> i32* { return (LaterStressPointer)value; }
+using LaterStressIndex = i32;
+using LaterStressPointer = i32*;
+
+template <typename T>
+    requires Unconstrained<T>
+fn identity(T value) -> T {
+    return value;
+}
 
 fn sum_fixed(i32[4] values) -> i32 { return values[0] + values[1] + values[2] + values[3]; }
 fn sum_slice(i32[] values) -> i32 { return values[0] + values[1] + values[2] + values[3]; }
@@ -1220,22 +1232,54 @@ fn stress_089(i32 input) -> i32 {
     }
 }
 
-template<typename T> class Box { public: T value; };
-template<typename T> class Outer { public: Box<T> inner; };
+template <typename T>
+class Box {
+  public:
+    T value;
+};
+template <typename T>
+class Outer {
+  public:
+    Box<T> inner;
+};
+using StressIndex = i32;
+using StressBox = Box<StressIndex>;
+using StressIndexPointer = StressIndex*;
+using StressArray = i32[4];
+using T = i32;
+template <typename T>
+class ShadowBox {
+  public:
+    T value;
+};
+fn read_shadow_box(ShadowBox<f64>* value) -> f64 { return value->value; }
+fn cast_stress_index_pointer(StressIndexPointer value) -> StressIndex* { return (StressIndexPointer)value; }
+fn sum_alias_array(StressArray values) -> i32 { return values[0] + values[1] + values[2] + values[3]; }
 fn read_box(Box<i32>* box) -> i32 { return box->value; }
+fn read_alias_box(StressBox* box) -> StressIndex { return box->value; }
+fn pass_alias_box(Box<i32>* box) -> i32 { return read_alias_box(box); }
 fn read_box64(Box<i64>* box) -> i64 { return box->value; }
 fn read_outer(Outer<i32>* outer) -> i32 { return outer->inner.value; }
 
-template<typename T> class ForwardBox;
-template<typename U> class ForwardBox { public: U value; };
+template <typename T>
+class ForwardBox;
+template <typename U>
+class ForwardBox {
+  public:
+    U value;
+};
 fn read_forward(ForwardBox<i32>* value) -> i32 { return value->value; }
 fn select(Box<i32>* value) -> i32 { return value->value; }
 fn select(Box<i64>* value) -> i64 { return value->value; }
 fn forward_box32(Box<i32>* value) -> Box<i32>* { return identity(value); }
 fn forward_box64(Box<i64>* value) -> Box<i64>* { return identity(value); }
 
-template<typename T = i32, typename Pointer = T*>
-class DefaultBox { public: T value; Pointer pointer; };
+template <typename T = i32, typename Pointer = T*>
+class DefaultBox {
+  public:
+    T value;
+    Pointer pointer;
+};
 fn read_default_box(DefaultBox* value) -> i32 { return value->value; }
 fn read_empty_default_box(DefaultBox<>* value) -> i32 { return value->value; }
 fn read_explicit_default_box(DefaultBox<i32, i32*>* value) -> i32 { return value->value; }
@@ -1245,8 +1289,9 @@ fn pass_explicit_default_box(DefaultBox<i32, i32*>* value) -> i32 { return read_
 fn main() -> i32 {
     i32[4] values = {1, 2, 3, 4};
     i32 fixed_total = sum_fixed(values);
+    i32 alias_array_total = sum_alias_array(values);
     i32 slice_total = sum_slice(values);
-    i32 result = identity(stress_089(fixed_total + slice_total));
+    i32 result = identity(stress_089(fixed_total + alias_array_total + slice_total));
     puts("compiler stress");
     if (result > 0) {
         return result - result;
