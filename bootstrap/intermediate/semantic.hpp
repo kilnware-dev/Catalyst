@@ -19,6 +19,7 @@
 #include "expr/variable.hpp"
 #include "intermediate/constant_expression.hpp"
 #include "intermediate/ir/program.hpp"
+#include "intermediate/template_instantiation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -70,6 +71,7 @@ namespace intermediate {
             bool has_object_parameter = false;
             bool object_is_mutable = false;
             bool is_variadic = false;
+            usize template_parameter_count = 0;
             bool operator==(const FunctionSignature&) const = default;
         };
 
@@ -83,6 +85,7 @@ namespace intermediate {
                 combine(result, signature.has_object_parameter);
                 combine(result, signature.object_is_mutable);
                 combine(result, signature.is_variadic);
+                combine(result, signature.template_parameter_count);
                 for (const ParameterSignature& parameter : signature.parameters) {
                     combine(result, ir::TypeId::Hash{}(parameter.type));
                     for (const BindingConstness binding : parameter.binding_constness) {
@@ -101,7 +104,8 @@ namespace intermediate {
 
         class TypeIdentity {
           public:
-            TypeIdentity(ir::Program& program, const ClassIds& class_ids) : program(program), class_ids(class_ids) {}
+            TypeIdentity(ir::Program& program, const ClassIds& class_ids, const StringInterner& interner)
+                : program(program), class_ids(class_ids), interner(interner) {}
 
             ir::TypeId intern(const TypeSyntax& syntax) {
                 ir::Type type;
@@ -139,6 +143,85 @@ namespace intermediate {
                 return intern(normalize_base(left)) == intern(normalize_base(right));
             }
 
+            std::optional<TypeSyntax> syntax(ir::TypeId id) const {
+                const ir::Type* type = program.find_type(id);
+                if (type == nullptr) {
+                    return std::nullopt;
+                }
+
+                TypeSyntax result;
+                if (type->kind == ir::TypeKind::builtin) {
+                    result = TypeSyntax(type->builtin);
+                } else if (type->kind == ir::TypeKind::class_type && type->class_type) {
+                    const ir::Class* class_type = program.find_class(*type->class_type);
+                    if (class_type == nullptr) {
+                        return std::nullopt;
+                    }
+                    result.name = class_type->name;
+                    result.symbol = class_type->symbol;
+                } else if (type->kind == ir::TypeKind::intrinsic && type->intrinsic_type) {
+                    const IntrinsicTypeDescriptor* intrinsic = find_intrinsic_type(*type->intrinsic_type);
+                    if (intrinsic == nullptr) {
+                        return std::nullopt;
+                    }
+                    result.name = intrinsic->name;
+                    result.intrinsic_type = type->intrinsic_type;
+                } else if (type->kind == ir::TypeKind::unresolved) {
+                    result = TypeSyntax(interner.find(type->unresolved_name), type->unresolved_name);
+                } else {
+                    return std::nullopt;
+                }
+
+                result.pointer_depth = type->pointer_depth;
+                result.qualifiers = type->qualifiers;
+                result.array_extents = type->array_extents;
+                result.type_arguments.reserve(type->type_arguments.size());
+                for (const ir::TypeId argument : type->type_arguments) {
+                    const auto converted = syntax(argument);
+                    if (!converted) {
+                        return std::nullopt;
+                    }
+                    result.type_arguments.push_back(*converted);
+                }
+                return result;
+            }
+
+            std::string linkage_encoding(ir::TypeId id) const {
+                const ir::Type* type = program.find_type(id);
+                if (type == nullptr) {
+                    return "invalid";
+                }
+
+                std::string result = std::format("k{}b{}p{}q{}{}{}a{}", static_cast<unsigned>(type->kind),
+                                                 static_cast<unsigned>(type->builtin), type->pointer_depth,
+                                                 static_cast<unsigned>(type->qualifiers.object_constness),
+                                                 static_cast<unsigned>(type->qualifiers.access),
+                                                 static_cast<unsigned>(type->qualifiers.shape), type->array_extents.size());
+                if (type->kind == ir::TypeKind::class_type && type->class_type) {
+                    if (const ir::Class* class_type = program.find_class(*type->class_type)) {
+                        result += std::format("c{}_{}", class_type->name.size(), class_type->name);
+                    } else {
+                        result += std::format("c{}", type->class_type->index() + 1);
+                    }
+                } else if (type->kind == ir::TypeKind::intrinsic && type->intrinsic_type) {
+                    result += std::format("i{}", static_cast<unsigned>(*type->intrinsic_type));
+                } else if (type->kind == ir::TypeKind::template_parameter && type->template_parameter) {
+                    result += std::format("t{}", type->template_parameter->index() + 1);
+                } else if (type->kind == ir::TypeKind::unresolved) {
+                    const std::string_view name = interner.find(type->unresolved_name);
+                    result += std::format("u{}_{}", name.size(), name);
+                }
+                for (const usize extent : type->array_extents) {
+                    result += std::format("x{}", extent);
+                }
+                result += std::format("g{}", type->type_arguments.size());
+                for (const ir::TypeId argument : type->type_arguments) {
+                    const std::string nested = linkage_encoding(argument);
+                    result += std::format("n{}_{}", nested.size(), nested);
+                }
+                return result;
+            }
+
           private:
             static TypeSyntax normalize_for_comparison(TypeSyntax type) {
                 type.binding_constness = BindingConstness::mutable_binding;
@@ -163,6 +246,16 @@ namespace intermediate {
 
             ir::Program& program;
             const ClassIds& class_ids;
+            const StringInterner& interner;
+        };
+
+        struct TemplateInstantiationRequest {
+            FunctionDeclId origin;
+            Expr::ID source_declaration;
+            std::vector<ir::TypeId> canonical_arguments;
+            template_detail::TypeSubstitution substitution;
+            std::vector<TypeSyntax> arguments;
+            std::string link_name;
         };
 
         inline void add_semantic_error(core::Diagnostics& diagnostics, core::SourceSpan span, std::string message) {
@@ -341,7 +434,8 @@ namespace intermediate {
 
         template <typename AST>
         core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens, ir::Program& program,
-                                            const ClassIds& class_ids) {
+                                            const ClassIds& class_ids,
+                                            std::vector<TemplateInstantiationRequest>& instantiations) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
             for (const ConceptDecl& declaration : ast.template pool<ConceptDecl>()) {
@@ -362,7 +456,7 @@ namespace intermediate {
                 }
             }
 
-            TypeIdentity type_identity(program, class_ids);
+            TypeIdentity type_identity(program, class_ids, interner);
             const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
                 return type_identity.same_type(left, right);
             };
@@ -391,8 +485,29 @@ namespace intermediate {
                     self(self, argument, result);
                 }
             };
+            const auto canonicalize_template_parameters = [&](const FunctionDecl& function, TypeSyntax type) {
+                std::unordered_map<TemplateParameterId, TemplateParameterId, TemplateParameterId::Hash> canonical_parameters;
+                for (usize index = 0; index < function.template_parameters.size(); ++index) {
+                    canonical_parameters.emplace(function.template_parameters[index].id,
+                                                 TemplateParameterId{static_cast<u32>(index + 1)});
+                }
+                const auto canonicalize = [&](auto&& self, TypeSyntax current) -> TypeSyntax {
+                    if (current.template_parameter) {
+                        const auto found = canonical_parameters.find(*current.template_parameter);
+                        if (found != canonical_parameters.end()) {
+                            current.template_parameter = found->second;
+                        }
+                    }
+                    for (TypeSyntax& argument : current.type_arguments) {
+                        argument = self(self, std::move(argument));
+                    }
+                    return current;
+                };
+                return canonicalize(canonicalize, std::move(type));
+            };
             const auto signature_of = [&](const FunctionDecl& function) {
                 FunctionSignature signature;
+                signature.template_parameter_count = function.template_parameters.size();
                 if (function.owner_class) {
                     if (const auto owner = class_ids.find(*function.owner_class); owner != class_ids.end()) {
                         signature.owner = owner->second;
@@ -410,7 +525,8 @@ namespace intermediate {
                     std::vector<BindingConstness> binding_constness;
                     collect_binding_constness(collect_binding_constness, parameter.type, binding_constness);
                     signature.parameters.push_back(ParameterSignature{
-                        type_identity.intern(normalize_signature_type(normalize_signature_type, parameter.type)),
+                        type_identity.intern(normalize_signature_type(
+                            normalize_signature_type, canonicalize_template_parameters(function, parameter.type))),
                         std::move(binding_constness), requires_mutable_access(parameter.type)});
                 }
                 return signature;
@@ -545,13 +661,65 @@ namespace intermediate {
             std::unordered_set<FunctionSignature, FunctionSignatureHash> defined_functions;
 
             for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                if (!function.template_parameters.empty() || function.constraint) {
-                    diagnostics.errors.emplace_back(
-                        core::ErrorCode::UnsupportedFeature, function.name_span,
-                        "Function template instantiation and constraints are not implemented yet");
+                if (function.is_template_instance) {
+                    if (!supported_type(function.return_type, true, classes)) {
+                        add_semantic_error(diagnostics, function.name_span,
+                                           "Unsupported return type: " + describe_type(function.return_type));
+                    }
+                    for (const FunctionParameter& parameter : function.parameters) {
+                        if (!supported_type(parameter.type, false, classes)) {
+                            add_semantic_error(diagnostics, parameter.span,
+                                               "Unsupported parameter type: " + describe_type(parameter.type));
+                        }
+                    }
+                    continue;
+                }
+                if (function.constraint) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
+                                                    "Function constraints are not implemented yet");
                     continue;
                 }
                 const FunctionSignature signature = signature_of(function);
+                if (!function.template_parameters.empty()) {
+                    if (function.owner_class || function.operator_kind || function.is_constructor ||
+                        function.is_destructor || function.c_linkage || function.is_variadic) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
+                                                        "Only fixed-arity global function templates are supported");
+                        continue;
+                    }
+                    const auto [found, inserted] = function_signatures.emplace(signature, &function);
+                    if (!inserted) {
+                        const FunctionDecl& previous = *found->second;
+                        const bool compatible =
+                            same_type(canonicalize_template_parameters(previous, previous.return_type),
+                                      canonicalize_template_parameters(function, function.return_type)) &&
+                            previous.return_discardability == function.return_discardability &&
+                            previous.parameters.size() == function.parameters.size() &&
+                            previous.is_implicit == function.is_implicit;
+                        if (!compatible) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "Conflicting declarations for function template: " +
+                                                   std::string(interner.find(function.name)));
+                        } else if (function.is_definition && previous.is_definition) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "Duplicate function template definition: " +
+                                                   std::string(interner.find(function.name)));
+                        } else if (function.is_definition) {
+                            found->second = &function;
+                        }
+                    }
+                    auto& overloads = functions_by_name[function.name];
+                    const auto duplicate =
+                        std::find_if(overloads.begin(), overloads.end(),
+                                     [&](const FunctionDecl* existing) { return signature_of(*existing) == signature; });
+                    if (duplicate == overloads.end()) {
+                        overloads.push_back(&function);
+                    } else if (function.is_definition && !(*duplicate)->is_definition) {
+                        *duplicate = &function;
+                    }
+                    continue;
+                }
+
                 const auto [found, inserted] = function_signatures.emplace(signature, &function);
                 if (!inserted) {
                     const FunctionDecl& previous = *found->second;
@@ -744,6 +912,9 @@ namespace intermediate {
                                                           : selected.return_discardability;
                 };
                 const auto expression_discardability = [&](Expr::ID expression) {
+                    if (ast.template is<AssignmentExpr>(expression)) {
+                        return ExpressionDiscardability::may_be_discarded;
+                    }
                     if (ast.template is<CallExpr>(expression)) {
                         return discardability_for_function(ast.template get<CallExpr>(expression).selected_function);
                     }
@@ -786,6 +957,98 @@ namespace intermediate {
                 const auto resolved_expression_discardability = [&](Expr::ID expression) {
                     const ir::TypedExpression* typed = program.find_typed_expression(expression);
                     return typed ? typed->discardability : expression_discardability(expression);
+                };
+                const auto type_contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {
+                    if (type.template_parameter) {
+                        return true;
+                    }
+                    return std::any_of(type.type_arguments.begin(), type.type_arguments.end(),
+                                       [&](const TypeSyntax& argument) { return self(self, argument); });
+                };
+                struct CandidateTypes {
+                    std::vector<TypeSyntax> parameters;
+                    TypeSyntax return_type;
+                    template_detail::TypeSubstitution substitution;
+                    std::vector<TypeSyntax> arguments;
+                    std::vector<ir::TypeId> canonical_arguments;
+                };
+                const auto candidate_types = [&](const FunctionDecl& candidate,
+                                                 const CallExpr& call) -> std::optional<CandidateTypes> {
+                    CandidateTypes resolved;
+                    resolved.return_type = candidate.return_type;
+                    resolved.parameters.reserve(candidate.parameters.size());
+                    if (candidate.template_parameters.empty()) {
+                        for (const FunctionParameter& parameter : candidate.parameters) {
+                            resolved.parameters.push_back(parameter.type);
+                        }
+                        return resolved;
+                    }
+
+                    ir::TypeSubstitution deduction;
+                    for (usize index = 0; index < candidate.parameters.size(); ++index) {
+                        const TypeSyntax& parameter_type = candidate.parameters[index].type;
+                        if (!type_contains_template_parameter(type_contains_template_parameter, parameter_type)) {
+                            continue;
+                        }
+                        const auto source_type = expression_type(call.arguments[index]);
+                        if (!source_type) {
+                            return std::nullopt;
+                        }
+                        TypeSyntax deduction_pattern = parameter_type;
+                        if (requires_mutable_access(parameter_type)) {
+                            deduction_pattern.qualifiers.access = AccessQualification::read_only;
+                        }
+                        const auto pattern = program.make_type_pattern(type_identity.intern(deduction_pattern));
+                        if (!pattern || !program.deduce_type(*pattern, type_identity.intern(*source_type), deduction)) {
+                            return std::nullopt;
+                        }
+                    }
+
+                    resolved.arguments.reserve(candidate.template_parameters.size());
+                    resolved.canonical_arguments.reserve(candidate.template_parameters.size());
+                    for (const TemplateParameterDecl& parameter : candidate.template_parameters) {
+                        const auto binding = deduction.find(parameter.id);
+                        if (binding == deduction.end()) {
+                            return std::nullopt;
+                        }
+                        const auto argument_type = type_identity.syntax(binding->second);
+                        if (!argument_type) {
+                            return std::nullopt;
+                        }
+                        resolved.canonical_arguments.push_back(binding->second);
+                        resolved.arguments.push_back(*argument_type);
+                        resolved.substitution.emplace(parameter.id, *argument_type);
+                    }
+
+                    for (const FunctionParameter& parameter : candidate.parameters) {
+                        TypeSyntax type = parameter.type;
+                        if (!template_detail::substitute_type(type, resolved.substitution)) {
+                            return std::nullopt;
+                        }
+                        resolved.parameters.push_back(std::move(type));
+                    }
+                    if (!template_detail::substitute_type(resolved.return_type, resolved.substitution)) {
+                        return std::nullopt;
+                    }
+                    return resolved;
+                };
+                const auto find_template_instance = [&](FunctionDeclId origin,
+                                                        const std::vector<ir::TypeId>& arguments) -> const FunctionDecl* {
+                    for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
+                        if (!candidate.is_template_instance || candidate.template_origin != origin ||
+                            candidate.template_arguments.size() != arguments.size()) {
+                            continue;
+                        }
+                        bool matches = true;
+                        for (usize index = 0; index < arguments.size(); ++index) {
+                            matches =
+                                matches && type_identity.intern(candidate.template_arguments[index]) == arguments[index];
+                        }
+                        if (matches) {
+                            return &candidate;
+                        }
+                    }
+                    return nullptr;
                 };
                 auto is_mutable_designator = [&](Expr::ID operand) {
                     return ast.template is<NameExpr>(operand) || ast.template is<MemberExpr>(operand) ||
@@ -907,6 +1170,9 @@ namespace intermediate {
                             }
                         };
                         if (call.selected_function) {
+                            if (call.resolved_return_type) {
+                                return call.resolved_return_type;
+                            }
                             return ast.template pool<FunctionDecl>().at(call.selected_function->index()).return_type;
                         }
 
@@ -999,6 +1265,7 @@ namespace intermediate {
                         struct Candidate {
                             const FunctionDecl* function;
                             std::vector<int> ranks;
+                            CandidateTypes types;
                         };
                         std::vector<Candidate> candidates;
                         if (call.mutable_arguments.size() != call.arguments.size()) {
@@ -1010,12 +1277,16 @@ namespace intermediate {
                                 function->parameters.size() != call.arguments.size()) {
                                 continue;
                             }
+                            auto resolved_types = candidate_types(*function, call);
+                            if (!resolved_types) {
+                                continue;
+                            }
                             bool viable = true;
                             std::vector<int> ranks;
                             ranks.reserve(call.arguments.size());
                             for (usize index = 0; index < call.arguments.size(); ++index) {
                                 const Expr::ID argument = call.arguments[index];
-                                const TypeSyntax& parameter_type = function->parameters[index].type;
+                                const TypeSyntax& parameter_type = resolved_types->parameters[index];
                                 const bool requires_mutable = requires_mutable_access(parameter_type);
                                 const bool marked_mutable = call.mutable_arguments[index];
                                 if (requires_mutable != marked_mutable) {
@@ -1061,7 +1332,7 @@ namespace intermediate {
                                 }
                             }
                             if (viable) {
-                                candidates.push_back(Candidate{function, std::move(ranks)});
+                                candidates.push_back(Candidate{function, std::move(ranks), std::move(*resolved_types)});
                             }
                         }
 
@@ -1101,8 +1372,43 @@ namespace intermediate {
                                                   : "Call to overloaded function '" + name + "' is ambiguous");
                             return std::nullopt;
                         }
-                        call.selected_function = function_id(*selected->function);
-                        return selected->function->return_type;
+                        FunctionDeclId selected_id = function_id(*selected->function);
+                        if (!selected->function->template_parameters.empty()) {
+                            const FunctionDecl* instance =
+                                find_template_instance(selected_id, selected->types.canonical_arguments);
+                            if (instance != nullptr) {
+                                selected_id = function_id(*instance);
+                            } else {
+                                if (!selected->function->is_definition) {
+                                    report_call_error("A function template must have a visible definition to instantiate");
+                                    return std::nullopt;
+                                }
+                                const auto existing_request =
+                                    std::find_if(instantiations.begin(), instantiations.end(),
+                                                 [&](const TemplateInstantiationRequest& item) {
+                                                     return item.origin == selected_id &&
+                                                            item.canonical_arguments == selected->types.canonical_arguments;
+                                                 });
+                                if (existing_request == instantiations.end()) {
+                                    const Expr::ID source_declaration{AST::template kind<FunctionDecl>(),
+                                                                      Expr::Index{static_cast<u32>(selected_id.index() + 1)},
+                                                                      selected->function->name_span};
+                                    std::string link_name =
+                                        std::format("__cinnabar_template_{}_{}_decl_{}_arity_{}", name.size(), name,
+                                                    selected_id.index() + 1, selected->types.canonical_arguments.size());
+                                    for (const ir::TypeId argument : selected->types.canonical_arguments) {
+                                        const std::string encoding = type_identity.linkage_encoding(argument);
+                                        link_name += std::format("_n{}_{}", encoding.size(), encoding);
+                                    }
+                                    instantiations.push_back(TemplateInstantiationRequest{
+                                        selected_id, source_declaration, selected->types.canonical_arguments,
+                                        selected->types.substitution, selected->types.arguments, std::move(link_name)});
+                                }
+                            }
+                        }
+                        call.selected_function = selected_id;
+                        call.resolved_return_type = selected->types.return_type;
+                        return selected->types.return_type;
                     }
                     if (ast.template is<OperatorCallExpr>(expression)) {
                         OperatorCallExpr& call = ast.template get<OperatorCallExpr>(expression);
@@ -3915,33 +4221,96 @@ namespace intermediate {
         const auto& interner = tokens.string_interner();
         detail::ClassIds class_ids;
         const auto& class_declarations = ast.template pool<ClassDecl>();
-        for (usize index = 0; index < class_declarations.size(); ++index) {
-            const ClassDecl& declaration = class_declarations[index];
-            const std::string name(interner.find(declaration.name));
-            auto found = class_ids.find(declaration.name);
-            if (found == class_ids.end()) {
-                const ir::ClassId id{static_cast<u32>(result.program.classes.size() + 1)};
-                result.program.classes.push_back(
-                    ir::Class{id,
-                              declaration.name,
-                              name,
-                              Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
-                              declaration.is_definition,
-                              {}});
-                class_ids.emplace(declaration.name, id);
-            } else if (declaration.is_definition) {
-                ir::Class& class_type = result.program.classes[found->second.index()];
-                if (!class_type.is_complete) {
-                    class_type.syntax_declaration =
-                        Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
-                    class_type.is_complete = true;
+        const auto reset_semantic_annotations = [&] {
+            for (CallExpr& call : ast.template pool<CallExpr>()) {
+                call.selected_function.reset();
+                call.resolved_return_type.reset();
+            }
+            for (MemberCallExpr& call : ast.template pool<MemberCallExpr>()) {
+                call.selected_function.reset();
+            }
+            for (OperatorCallExpr& call : ast.template pool<OperatorCallExpr>()) {
+                call.selected_function.reset();
+            }
+            for (BinaryExpr& binary : ast.template pool<BinaryExpr>()) {
+                binary.selected_function.reset();
+            }
+            for (UnaryExpr& unary : ast.template pool<UnaryExpr>()) {
+                unary.selected_function.reset();
+                unary.member_relocation.reset();
+            }
+            for (VariableDecl& declaration : ast.template pool<VariableDecl>()) {
+                declaration.selected_constructor_id.reset();
+                declaration.selected_array_element_constructor_id.reset();
+                declaration.array_element_initialization_plan.clear();
+            }
+            for (DiscardStmt& statement : ast.template pool<DiscardStmt>()) {
+                statement.relocated_local.reset();
+            }
+            for (FunctionDecl& declaration : ast.template pool<FunctionDecl>()) {
+                declaration.member_initialization_plan.clear();
+            }
+        };
+
+        usize instantiated_functions = 0;
+        while (true) {
+            result.program = ir::Program{};
+            class_ids.clear();
+            for (usize index = 0; index < class_declarations.size(); ++index) {
+                const ClassDecl& declaration = class_declarations[index];
+                const std::string name(interner.find(declaration.name));
+                auto found = class_ids.find(declaration.name);
+                if (found == class_ids.end()) {
+                    const ir::ClassId id{static_cast<u32>(result.program.classes.size() + 1)};
+                    result.program.classes.push_back(
+                        ir::Class{id,
+                                  declaration.name,
+                                  name,
+                                  Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
+                                  declaration.is_definition,
+                                  {}});
+                    class_ids.emplace(declaration.name, id);
+                } else if (declaration.is_definition) {
+                    ir::Class& class_type = result.program.classes[found->second.index()];
+                    if (!class_type.is_complete) {
+                        class_type.syntax_declaration =
+                            Expr::ID{AST::template kind<ClassDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
+                        class_type.is_complete = true;
+                    }
                 }
             }
+
+            std::vector<detail::TemplateInstantiationRequest> instantiations;
+            result.diagnostics = detail::analyze_semantics(ast, tokens, result.program, class_ids, instantiations);
+            if (instantiations.empty()) {
+                break;
+            }
+            if (instantiated_functions + instantiations.size() > 256) {
+                result.diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, core::SourceSpan(),
+                                                       "Template instantiation limit exceeded");
+                break;
+            }
+            instantiated_functions += instantiations.size();
+            bool failed_instantiation = false;
+            for (detail::TemplateInstantiationRequest& instantiation : instantiations) {
+                const auto generated = template_detail::instantiate_function(
+                    ast, instantiation.source_declaration, instantiation.origin, instantiation.substitution,
+                    std::move(instantiation.arguments), std::move(instantiation.link_name));
+                if (!generated) {
+                    const FunctionDecl& source = ast.template get<FunctionDecl>(instantiation.source_declaration);
+                    result.diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, source.name_span,
+                                                           "Could not substitute every type in this function template");
+                    failed_instantiation = true;
+                    break;
+                }
+            }
+            if (failed_instantiation) {
+                break;
+            }
+            reset_semantic_annotations();
         }
 
-        result.diagnostics = detail::analyze_semantics(ast, tokens, result.program, class_ids);
-
-        detail::TypeIdentity type_identity(result.program, class_ids);
+        detail::TypeIdentity type_identity(result.program, class_ids, interner);
         const auto intern_type = [&](const TypeSyntax& syntax) { return type_identity.intern(syntax); };
 
         for (ir::Class& class_type : result.program.classes) {

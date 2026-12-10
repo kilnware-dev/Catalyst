@@ -73,6 +73,10 @@ namespace intermediate {
         Name name{};
         std::optional<Name> owner_class;
         core::SourceSpan name_span{};
+        bool is_template_instance = false;
+        std::optional<FunctionDeclId> template_origin;
+        std::vector<TypeSyntax> template_arguments;
+        std::string template_instance_link_name;
         std::vector<TemplateParameterDecl> template_parameters;
         std::optional<ConstraintExpression> constraint;
         TypeSyntax return_type{core::BuiltinType::void_type};
@@ -124,6 +128,9 @@ namespace intermediate {
         }
 
         std::string link_name(const StringInterner& interner) const {
+            if (is_template_instance && template_origin) {
+                return template_instance_link_name;
+            }
             if (operator_kind) {
                 return operator_link_name;
             }

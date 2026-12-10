@@ -89,6 +89,7 @@ namespace intermediate {
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
         std::optional<FunctionDeclId> selected_function;
+        std::optional<TypeSyntax> resolved_return_type;
 
         static constexpr auto grammar = grammar::sequence(
             grammar::capture<&CallExpr::callee>(grammar::token<Kind::identifier>()), grammar::token<Kind::punc_lparen>(),

@@ -282,10 +282,11 @@ namespace intermediate::ir {
 
       private:
         bool deduce_type_into(const TypePattern& pattern, TypeId argument, TypeSubstitution& substitution) {
-            const Type* actual = find_type(argument);
-            if (actual == nullptr) {
+            const Type* actual_pointer = find_type(argument);
+            if (actual_pointer == nullptr) {
                 return false;
             }
+            const Type actual = *actual_pointer;
 
             if (const auto* parameter = std::get_if<TemplateParameterId>(&pattern.base)) {
                 if (!pattern.type_arguments.empty()) {
@@ -299,11 +300,11 @@ namespace intermediate::ir {
                     substitution.emplace(*parameter, argument);
                     return true;
                 }
-                if (actual->pointer_depth != pattern.pointer_depth || actual->array_extents != pattern.array_extents ||
-                    (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+                if (actual.pointer_depth != pattern.pointer_depth || actual.array_extents != pattern.array_extents ||
+                    (pattern.qualifiers && actual.qualifiers != *pattern.qualifiers)) {
                     return false;
                 }
-                Type deduced = *actual;
+                Type deduced = actual;
                 deduced.id = {};
                 deduced.pointer_depth = 0;
                 deduced.array_extents.clear();
@@ -319,21 +320,21 @@ namespace intermediate::ir {
                 return true;
             }
 
-            if (actual->pointer_depth != pattern.pointer_depth || actual->array_extents != pattern.array_extents ||
-                (pattern.qualifiers && actual->qualifiers != *pattern.qualifiers)) {
+            if (actual.pointer_depth != pattern.pointer_depth || actual.array_extents != pattern.array_extents ||
+                (pattern.qualifiers && actual.qualifiers != *pattern.qualifiers)) {
                 return false;
             }
 
             const Type* expected = find_type(std::get<TypeId>(pattern.base));
-            if (expected == nullptr || expected->kind != actual->kind || expected->builtin != actual->builtin ||
-                expected->unresolved_name != actual->unresolved_name || expected->class_type != actual->class_type ||
-                expected->intrinsic_type != actual->intrinsic_type ||
-                expected->template_parameter != actual->template_parameter ||
-                actual->type_arguments.size() != pattern.type_arguments.size()) {
+            if (expected == nullptr || expected->kind != actual.kind || expected->builtin != actual.builtin ||
+                expected->unresolved_name != actual.unresolved_name || expected->class_type != actual.class_type ||
+                expected->intrinsic_type != actual.intrinsic_type ||
+                expected->template_parameter != actual.template_parameter ||
+                actual.type_arguments.size() != pattern.type_arguments.size()) {
                 return false;
             }
 
-            Type base = *actual;
+            Type base = actual;
             base.pointer_depth = 0;
             base.array_extents.clear();
             base.qualifiers = {};
@@ -344,7 +345,7 @@ namespace intermediate::ir {
             }
 
             for (usize index = 0; index < pattern.type_arguments.size(); ++index) {
-                if (!deduce_type_into(pattern.type_arguments[index], actual->type_arguments[index], substitution)) {
+                if (!deduce_type_into(pattern.type_arguments[index], actual.type_arguments[index], substitution)) {
                     return false;
                 }
             }
