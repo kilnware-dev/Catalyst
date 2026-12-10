@@ -209,7 +209,7 @@ namespace backend {
             }
         }
         for (const intermediate::ir::Function& declaration : program.functions) {
-            if (declaration.is_template || declaration.has_constraint) {
+            if (declaration.is_template) {
                 continue;
             }
             const intermediate::ir::Type* return_type = program.find_type(declaration.return_type);
@@ -324,7 +324,7 @@ namespace backend {
         std::unordered_map<usize, llvm::Function*> function_targets;
         function_targets.reserve(program.functions.size());
         for (const intermediate::ir::Function& declaration : program.functions) {
-            if (declaration.is_template || declaration.has_constraint) {
+            if (declaration.is_template) {
                 continue;
             }
             const std::string& name = declaration.link_name;
@@ -369,7 +369,7 @@ namespace backend {
         }
 
         for (const intermediate::ir::Function& signature : program.functions) {
-            if (!signature.is_definition || signature.is_template || signature.has_constraint) {
+            if (!signature.is_definition || signature.is_template) {
                 continue;
             }
             const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(signature.syntax_declaration);
@@ -2295,8 +2295,7 @@ namespace backend {
                         std::vector<llvm::Value*> arguments{slot};
                         std::vector<intermediate::Expr::ID> initializer_arguments;
                         if (declaration.initializer && ast.is<intermediate::InitializerListExpr>(*declaration.initializer)) {
-                            initializer_arguments =
-                                ast.get<intermediate::InitializerListExpr>(*declaration.initializer).elements;
+                            initializer_arguments.push_back(*declaration.initializer);
                         } else if (declaration.initializer) {
                             initializer_arguments.push_back(*declaration.initializer);
                         } else {

@@ -3,6 +3,7 @@
 #include "intermediate/constant_expression.hpp"
 #include "intermediate/parser.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <vector>
@@ -95,9 +96,23 @@ namespace intermediate {
         bool is_implicit = false;
         std::optional<frontend::Token::Kind> operator_kind;
         std::string operator_link_name;
+        std::string constraint_link_suffix;
 
-        static void append_mangled_type(std::string& result, const TypeSyntax& type) {
-            result += "_t" + std::to_string(type.name.size()) + "_" + type.name;
+        static void append_mangled_type(std::string& result, const TypeSyntax& type,
+                                        const std::vector<TemplateParameterDecl>* template_parameters = nullptr) {
+            if (type.template_parameter && template_parameters != nullptr) {
+                const auto parameter = std::find_if(
+                    template_parameters->begin(), template_parameters->end(),
+                    [&](const TemplateParameterDecl& candidate) { return candidate.id == *type.template_parameter; });
+                if (parameter == template_parameters->end()) {
+                    result += "_invalid_template_parameter";
+                } else {
+                    result +=
+                        "_tp" + std::to_string(static_cast<usize>(std::distance(template_parameters->begin(), parameter)));
+                }
+            } else {
+                result += "_t" + std::to_string(type.name.size()) + "_" + type.name;
+            }
             result += "_p" + std::to_string(type.pointer_depth);
             if ((type.pointer_depth != 0 || type.qualifiers.is_slice()) && type.qualifiers.object_is_const()) {
                 result += "_c";
@@ -124,7 +139,7 @@ namespace intermediate {
             if (!type.type_arguments.empty()) {
                 result += "_ta" + std::to_string(type.type_arguments.size());
                 for (const TypeSyntax& argument : type.type_arguments) {
-                    append_mangled_type(result, argument);
+                    append_mangled_type(result, argument, template_parameters);
                 }
             }
         }
@@ -174,7 +189,8 @@ namespace intermediate {
                                      "_arity_" + std::to_string(parameters.size());
                 result += is_variadic ? "_variadic" : "_fixed";
                 for (const FunctionParameter& parameter : parameters) {
-                    append_mangled_type(result, parameter.type);
+                    append_mangled_type(result, parameter.type,
+                                        template_parameters.empty() ? nullptr : &template_parameters);
                 }
                 return result;
             }

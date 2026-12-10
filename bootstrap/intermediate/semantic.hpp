@@ -1659,6 +1659,22 @@ namespace intermediate {
                 }
                 return formula.left && formula.right && self(self, *formula.left) && self(self, *formula.right);
             };
+            const auto constraint_has_template_parameter = [&](auto&& self, const ir::ConstraintFormula& formula) -> bool {
+                const auto pattern_has_parameter = [&](auto&& pattern_self, const ir::TypePattern& pattern) -> bool {
+                    return std::holds_alternative<TemplateParameterId>(pattern.base) ||
+                           std::any_of(
+                               pattern.type_arguments.begin(), pattern.type_arguments.end(),
+                               [&](const ir::TypePattern& argument) { return pattern_self(pattern_self, argument); });
+                };
+                if (formula.kind == ir::ConstraintFormula::Kind::predicate) {
+                    return !formula.predicate ||
+                           std::any_of(formula.predicate->type_arguments.begin(), formula.predicate->type_arguments.end(),
+                                       [&](const ir::TypePattern& argument) {
+                                           return pattern_has_parameter(pattern_has_parameter, argument);
+                                       });
+                }
+                return !formula.left || !formula.right || self(self, *formula.left) || self(self, *formula.right);
+            };
 
             const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
                 return type_identity.same_type(left, right);
@@ -1708,7 +1724,156 @@ namespace intermediate {
                 };
                 return canonicalize(canonicalize, std::move(type));
             };
-            const auto same_template_constraint = [&](const FunctionDecl& left, const FunctionDecl& right) {
+            struct ConstraintAtomReference {
+                const ir::ConceptPredicate* predicate;
+                const void* context;
+            };
+            enum class PartialTruth { false_value, true_value, unknown };
+            const auto constraint_implies = [&](const ir::ConstraintFormula* antecedent, const void* antecedent_context,
+                                                const ir::ConstraintFormula* consequent, const void* consequent_context,
+                                                const auto& same_atom) -> std::optional<bool> {
+                const auto is_always_true = [&](const ir::ConceptPredicate& predicate) {
+                    const ir::Concept* concept_record = program.find_concept(predicate.concept_id);
+                    return concept_record != nullptr && concept_record->requirements.empty();
+                };
+                std::vector<ConstraintAtomReference> atoms;
+                const auto collect_atoms = [&](auto&& self, const ir::ConstraintFormula* formula,
+                                               const void* context) -> std::optional<bool> {
+                    if (formula == nullptr) {
+                        return true;
+                    }
+                    if (formula->kind == ir::ConstraintFormula::Kind::predicate) {
+                        if (!formula->predicate) {
+                            return false;
+                        }
+                        if (is_always_true(*formula->predicate)) {
+                            return true;
+                        }
+                        const ConstraintAtomReference candidate{&*formula->predicate, context};
+                        for (const ConstraintAtomReference& atom : atoms) {
+                            const auto equivalent = same_atom(atom, candidate);
+                            if (!equivalent) {
+                                return std::nullopt;
+                            }
+                            if (*equivalent) {
+                                return true;
+                            }
+                        }
+                        if (atoms.size() >= 64) {
+                            return false;
+                        }
+                        atoms.push_back(candidate);
+                        return true;
+                    }
+                    if (!formula->left || !formula->right) {
+                        return false;
+                    }
+                    const auto left = self(self, formula->left.get(), context);
+                    const auto right = self(self, formula->right.get(), context);
+                    if (!left || !right) {
+                        return std::nullopt;
+                    }
+                    return *left && *right;
+                };
+                const auto antecedent_atoms = collect_atoms(collect_atoms, antecedent, antecedent_context);
+                const auto consequent_atoms = collect_atoms(collect_atoms, consequent, consequent_context);
+                if (!antecedent_atoms || !*antecedent_atoms || !consequent_atoms || !*consequent_atoms) {
+                    return std::nullopt;
+                }
+                std::vector<std::int8_t> assignment(atoms.size(), -1);
+                const auto evaluate = [&](auto&& self, const ir::ConstraintFormula* formula,
+                                          const void* context) -> std::optional<PartialTruth> {
+                    if (formula == nullptr) {
+                        return PartialTruth::true_value;
+                    }
+                    if (formula->kind == ir::ConstraintFormula::Kind::predicate) {
+                        if (!formula->predicate) {
+                            return std::nullopt;
+                        }
+                        if (is_always_true(*formula->predicate)) {
+                            return PartialTruth::true_value;
+                        }
+                        const ConstraintAtomReference sought{&*formula->predicate, context};
+                        for (usize index = 0; index < atoms.size(); ++index) {
+                            const auto equivalent = same_atom(atoms[index], sought);
+                            if (!equivalent) {
+                                return std::nullopt;
+                            }
+                            if (*equivalent) {
+                                if (assignment[index] < 0) {
+                                    return PartialTruth::unknown;
+                                }
+                                return assignment[index] == 0 ? PartialTruth::false_value : PartialTruth::true_value;
+                            }
+                        }
+                        return std::nullopt;
+                    }
+                    if (!formula->left || !formula->right) {
+                        return std::nullopt;
+                    }
+                    const auto left = self(self, formula->left.get(), context);
+                    const auto right = self(self, formula->right.get(), context);
+                    if (!left || !right) {
+                        return std::nullopt;
+                    }
+                    if (formula->kind == ir::ConstraintFormula::Kind::conjunction) {
+                        if (*left == PartialTruth::false_value || *right == PartialTruth::false_value) {
+                            return PartialTruth::false_value;
+                        }
+                        return *left == PartialTruth::true_value && *right == PartialTruth::true_value
+                                   ? PartialTruth::true_value
+                                   : PartialTruth::unknown;
+                    }
+                    if (*left == PartialTruth::true_value || *right == PartialTruth::true_value) {
+                        return PartialTruth::true_value;
+                    }
+                    return *left == PartialTruth::false_value && *right == PartialTruth::false_value
+                               ? PartialTruth::false_value
+                               : PartialTruth::unknown;
+                };
+                usize visited_nodes = 0;
+                const auto find_counterexample = [&](auto&& self) -> std::optional<bool> {
+                    if (++visited_nodes > 4096) {
+                        return std::nullopt;
+                    }
+                    const auto left = evaluate(evaluate, antecedent, antecedent_context);
+                    const auto right = evaluate(evaluate, consequent, consequent_context);
+                    if (!left || !right) {
+                        return std::nullopt;
+                    }
+                    if (*left == PartialTruth::false_value || *right == PartialTruth::true_value) {
+                        return false;
+                    }
+                    if (*left == PartialTruth::true_value && *right == PartialTruth::false_value) {
+                        return true;
+                    }
+                    const auto unassigned = std::find(assignment.begin(), assignment.end(), std::int8_t{-1});
+                    if (unassigned == assignment.end()) {
+                        return std::nullopt;
+                    }
+                    const usize index = static_cast<usize>(std::distance(assignment.begin(), unassigned));
+                    assignment[index] = 0;
+                    const auto with_false = self(self);
+                    if (with_false && *with_false) {
+                        assignment[index] = -1;
+                        return true;
+                    }
+                    assignment[index] = 1;
+                    const auto with_true = self(self);
+                    assignment[index] = -1;
+                    if (with_true && *with_true) {
+                        return true;
+                    }
+                    if (!with_false || !with_true) {
+                        return std::nullopt;
+                    }
+                    return false;
+                };
+                const auto counterexample = find_counterexample(find_counterexample);
+                return counterexample ? std::optional<bool>(!*counterexample) : std::nullopt;
+            };
+            const auto same_template_constraint = [&](const FunctionDecl& left,
+                                                      const FunctionDecl& right) -> std::optional<bool> {
                 const auto declaration_id = [&](const FunctionDecl& function) {
                     const auto& declarations = ast.template pool<FunctionDecl>();
                     const auto found = std::find_if(declarations.begin(), declarations.end(),
@@ -1717,11 +1882,6 @@ namespace intermediate {
                 };
                 const auto left_constraint = program.resolved_function_constraints.find(declaration_id(left));
                 const auto right_constraint = program.resolved_function_constraints.find(declaration_id(right));
-                if (left_constraint == program.resolved_function_constraints.end() ||
-                    right_constraint == program.resolved_function_constraints.end()) {
-                    return left_constraint == program.resolved_function_constraints.end() &&
-                           right_constraint == program.resolved_function_constraints.end();
-                }
                 const auto parameter_index = [](const FunctionDecl& function,
                                                 TemplateParameterId id) -> std::optional<usize> {
                     for (usize index = 0; index < function.template_parameters.size(); ++index) {
@@ -1745,7 +1905,7 @@ namespace intermediate {
                     } else {
                         const auto lhs_index = parameter_index(lhs_function, std::get<TemplateParameterId>(lhs.base));
                         const auto rhs_index = parameter_index(rhs_function, std::get<TemplateParameterId>(rhs.base));
-                        if (lhs_index != rhs_index) {
+                        if (!lhs_index || !rhs_index || lhs_index != rhs_index) {
                             return false;
                         }
                     }
@@ -1756,65 +1916,281 @@ namespace intermediate {
                     }
                     return true;
                 };
-                const auto same_formula = [&](auto&& self, const ir::ConstraintFormula& lhs,
-                                              const FunctionDecl& lhs_function, const ir::ConstraintFormula& rhs,
-                                              const FunctionDecl& rhs_function) -> bool {
-                    if (lhs.kind != rhs.kind || lhs.predicate.has_value() != rhs.predicate.has_value()) {
+                const auto same_atom = [&](const ConstraintAtomReference& lhs,
+                                           const ConstraintAtomReference& rhs) -> std::optional<bool> {
+                    const FunctionDecl& lhs_function = *static_cast<const FunctionDecl*>(lhs.context);
+                    const FunctionDecl& rhs_function = *static_cast<const FunctionDecl*>(rhs.context);
+                    const ir::ConceptPredicate& left_predicate = *lhs.predicate;
+                    const ir::ConceptPredicate& right_predicate = *rhs.predicate;
+                    if (left_predicate.concept_id != right_predicate.concept_id ||
+                        left_predicate.type_arguments.size() != right_predicate.type_arguments.size()) {
                         return false;
                     }
-                    if (lhs.predicate) {
-                        if (!rhs.predicate || lhs.predicate->concept_id != rhs.predicate->concept_id ||
-                            lhs.predicate->type_arguments.size() != rhs.predicate->type_arguments.size()) {
-                            return false;
-                        }
-                        for (usize index = 0; index < lhs.predicate->type_arguments.size(); ++index) {
-                            if (!same_pattern(same_pattern, lhs.predicate->type_arguments[index], lhs_function,
-                                              rhs.predicate->type_arguments[index], rhs_function)) {
-                                return false;
-                            }
-                        }
-                    }
-                    if (lhs.kind == ir::ConstraintFormula::Kind::predicate) {
-                        return true;
-                    }
-                    if (!lhs.left || !lhs.right || !rhs.left || !rhs.right) {
-                        return false;
-                    }
-                    const auto flatten = [&](auto&& flatten_self, const ir::ConstraintFormula& formula,
-                                             ir::ConstraintFormula::Kind operation,
-                                             std::vector<const ir::ConstraintFormula*>& operands) -> void {
-                        if (formula.kind == operation && formula.left && formula.right) {
-                            flatten_self(flatten_self, *formula.left, operation, operands);
-                            flatten_self(flatten_self, *formula.right, operation, operands);
-                        } else {
-                            operands.push_back(&formula);
-                        }
-                    };
-                    std::vector<const ir::ConstraintFormula*> left_operands;
-                    std::vector<const ir::ConstraintFormula*> right_operands;
-                    flatten(flatten, lhs, lhs.kind, left_operands);
-                    flatten(flatten, rhs, rhs.kind, right_operands);
-                    if (left_operands.size() != right_operands.size()) {
-                        return false;
-                    }
-                    std::vector<bool> matched(right_operands.size(), false);
-                    for (const ir::ConstraintFormula* left_operand : left_operands) {
-                        bool found_match = false;
-                        for (usize index = 0; index < right_operands.size(); ++index) {
-                            if (!matched[index] &&
-                                self(self, *left_operand, lhs_function, *right_operands[index], rhs_function)) {
-                                matched[index] = true;
-                                found_match = true;
-                                break;
-                            }
-                        }
-                        if (!found_match) {
+                    for (usize index = 0; index < left_predicate.type_arguments.size(); ++index) {
+                        if (!same_pattern(same_pattern, left_predicate.type_arguments[index], lhs_function,
+                                          right_predicate.type_arguments[index], rhs_function)) {
                             return false;
                         }
                     }
                     return true;
                 };
-                return same_formula(same_formula, left_constraint->second, left, right_constraint->second, right);
+                const ir::ConstraintFormula* left_formula =
+                    left_constraint == program.resolved_function_constraints.end() ? nullptr : &left_constraint->second;
+                const ir::ConstraintFormula* right_formula =
+                    right_constraint == program.resolved_function_constraints.end() ? nullptr : &right_constraint->second;
+                const auto left_implies_right = constraint_implies(left_formula, &left, right_formula, &right, same_atom);
+                const auto right_implies_left = constraint_implies(right_formula, &right, left_formula, &left, same_atom);
+                if (!left_implies_right || !right_implies_left) {
+                    return std::nullopt;
+                }
+                return *left_implies_right && *right_implies_left;
+            };
+            const auto stable_constraint_suffix = [&](const FunctionDecl& function) -> std::optional<std::string> {
+                using ConstraintTerm = std::vector<std::string>;
+                using ConstraintTerms = std::vector<ConstraintTerm>;
+                const auto declaration_id = [&](const FunctionDecl& declaration) {
+                    const auto& declarations = ast.template pool<FunctionDecl>();
+                    const auto found =
+                        std::find_if(declarations.begin(), declarations.end(),
+                                     [&](const FunctionDecl& candidate) { return &candidate == &declaration; });
+                    return FunctionDeclId{static_cast<u32>(std::distance(declarations.begin(), found) + 1)};
+                };
+                const auto constraint = program.resolved_function_constraints.find(declaration_id(function));
+                if (constraint == program.resolved_function_constraints.end()) {
+                    return std::string{};
+                }
+                const auto append_piece = [](std::string& output, std::string_view value) {
+                    output += std::to_string(value.size());
+                    output += ':';
+                    output += value;
+                };
+                const auto append_type = [&](auto&& self, ir::TypeId id, std::string& output, usize depth) -> bool {
+                    if (depth > 256) {
+                        return false;
+                    }
+                    const ir::Type* type = program.find_type(id);
+                    if (type == nullptr) {
+                        return false;
+                    }
+                    switch (type->kind) {
+                    case ir::TypeKind::builtin:
+                        output += 'b';
+                        append_piece(output, core::builtin_type_name(type->builtin));
+                        break;
+                    case ir::TypeKind::class_type: {
+                        const ir::Class* class_type = type->class_type ? program.find_class(*type->class_type) : nullptr;
+                        if (class_type == nullptr) {
+                            return false;
+                        }
+                        const ir::Class* primary =
+                            class_type->primary_template ? program.find_class(*class_type->primary_template) : class_type;
+                        if (primary == nullptr) {
+                            return false;
+                        }
+                        output += 'c';
+                        append_piece(output, primary->name);
+                        output += 'g';
+                        for (const ir::TypeId argument : class_type->template_arguments) {
+                            if (!self(self, argument, output, depth + 1)) {
+                                return false;
+                            }
+                        }
+                        break;
+                    }
+                    case ir::TypeKind::intrinsic:
+                        if (!type->intrinsic_type) {
+                            return false;
+                        }
+                        output += 'i';
+                        output += std::to_string(static_cast<usize>(*type->intrinsic_type));
+                        output += ';';
+                        break;
+                    case ir::TypeKind::template_parameter:
+                        if (!type->template_parameter) {
+                            return false;
+                        }
+                        {
+                            const auto parameter =
+                                std::find_if(function.template_parameters.begin(), function.template_parameters.end(),
+                                             [&](const TemplateParameterDecl& candidate) {
+                                                 return candidate.id == *type->template_parameter;
+                                             });
+                            if (parameter == function.template_parameters.end()) {
+                                return false;
+                            }
+                            output += 't';
+                            output += std::to_string(
+                                static_cast<usize>(std::distance(function.template_parameters.begin(), parameter)));
+                        }
+                        output += ';';
+                        break;
+                    case ir::TypeKind::unresolved:
+                        if (!type->unresolved_name) {
+                            return false;
+                        }
+                        output += 'u';
+                        append_piece(output, interner.find(type->unresolved_name));
+                        break;
+                    }
+                    output += 'p';
+                    output += std::to_string(type->pointer_depth);
+                    output += 'q';
+                    output += std::to_string(static_cast<usize>(type->qualifiers.object_constness));
+                    output += std::to_string(static_cast<usize>(type->qualifiers.access));
+                    output += std::to_string(static_cast<usize>(type->qualifiers.shape));
+                    output += 'a';
+                    for (const usize extent : type->array_extents) {
+                        output += std::to_string(extent);
+                        output += ',';
+                    }
+                    output += '(';
+                    for (const ir::TypeId argument : type->type_arguments) {
+                        if (!self(self, argument, output, depth + 1)) {
+                            return false;
+                        }
+                    }
+                    output += ')';
+                    return true;
+                };
+                const auto serialize_pattern = [&](auto&& self, const ir::TypePattern& pattern, std::string& output,
+                                                   usize depth) -> bool {
+                    if (depth > 256) {
+                        return false;
+                    }
+                    if (const auto* parameter = std::get_if<TemplateParameterId>(&pattern.base)) {
+                        const auto found =
+                            std::find_if(function.template_parameters.begin(), function.template_parameters.end(),
+                                         [&](const TemplateParameterDecl& candidate) { return candidate.id == *parameter; });
+                        if (found == function.template_parameters.end()) {
+                            return false;
+                        }
+                        output += 'T';
+                        output +=
+                            std::to_string(static_cast<usize>(std::distance(function.template_parameters.begin(), found)));
+                        output += ';';
+                    } else if (!append_type(append_type, std::get<ir::TypeId>(pattern.base), output, depth + 1)) {
+                        return false;
+                    }
+                    output += 'p';
+                    output += std::to_string(pattern.pointer_depth);
+                    output += 'q';
+                    if (pattern.qualifiers) {
+                        output += std::to_string(static_cast<usize>(pattern.qualifiers->object_constness));
+                        output += std::to_string(static_cast<usize>(pattern.qualifiers->access));
+                        output += std::to_string(static_cast<usize>(pattern.qualifiers->shape));
+                    } else {
+                        output += '-';
+                    }
+                    output += 'a';
+                    for (const usize extent : pattern.array_extents) {
+                        output += std::to_string(extent);
+                        output += ',';
+                    }
+                    output += '(';
+                    for (const ir::TypePattern& argument : pattern.type_arguments) {
+                        if (!self(self, argument, output, depth + 1)) {
+                            return false;
+                        }
+                    }
+                    output += ')';
+                    return true;
+                };
+                const auto normalize_terms = [](ConstraintTerms terms) -> std::optional<ConstraintTerms> {
+                    for (ConstraintTerm& term : terms) {
+                        std::sort(term.begin(), term.end());
+                        term.erase(std::unique(term.begin(), term.end()), term.end());
+                    }
+                    std::sort(terms.begin(), terms.end(), [](const ConstraintTerm& left, const ConstraintTerm& right) {
+                        return left.size() == right.size() ? left < right : left.size() < right.size();
+                    });
+                    ConstraintTerms minimal;
+                    for (ConstraintTerm& term : terms) {
+                        const bool absorbed = std::any_of(minimal.begin(), minimal.end(), [&](const ConstraintTerm& kept) {
+                            return kept.size() <= term.size() &&
+                                   std::includes(term.begin(), term.end(), kept.begin(), kept.end());
+                        });
+                        if (!absorbed) {
+                            minimal.push_back(std::move(term));
+                            if (minimal.size() > 4096) {
+                                return std::nullopt;
+                            }
+                        }
+                    }
+                    std::sort(minimal.begin(), minimal.end());
+                    return minimal;
+                };
+                const auto formula_terms = [&](auto&& self, const ir::ConstraintFormula& formula,
+                                               usize depth) -> std::optional<ConstraintTerms> {
+                    if (depth > 256) {
+                        return std::nullopt;
+                    }
+                    if (formula.kind == ir::ConstraintFormula::Kind::predicate) {
+                        if (!formula.predicate) {
+                            return std::nullopt;
+                        }
+                        const ir::Concept* concept_record = program.find_concept(formula.predicate->concept_id);
+                        if (concept_record == nullptr) {
+                            return std::nullopt;
+                        }
+                        if (concept_record->requirements.empty()) {
+                            return ConstraintTerms{ConstraintTerm{}};
+                        }
+                        std::string atom = "C";
+                        append_piece(atom, interner.find(concept_record->name));
+                        atom += '(';
+                        for (const ir::TypePattern& argument : formula.predicate->type_arguments) {
+                            if (!serialize_pattern(serialize_pattern, argument, atom, 0)) {
+                                return std::nullopt;
+                            }
+                        }
+                        atom += ')';
+                        return ConstraintTerms{ConstraintTerm{std::move(atom)}};
+                    }
+                    if (!formula.left || !formula.right) {
+                        return std::nullopt;
+                    }
+                    const auto left = self(self, *formula.left, depth + 1);
+                    const auto right = self(self, *formula.right, depth + 1);
+                    if (!left || !right) {
+                        return std::nullopt;
+                    }
+                    ConstraintTerms combined;
+                    if (formula.kind == ir::ConstraintFormula::Kind::disjunction) {
+                        combined = *left;
+                        combined.insert(combined.end(), right->begin(), right->end());
+                    } else {
+                        if (left->size() != 0 && right->size() > 4096 / left->size()) {
+                            return std::nullopt;
+                        }
+                        for (const ConstraintTerm& lhs : *left) {
+                            for (const ConstraintTerm& rhs : *right) {
+                                ConstraintTerm term = lhs;
+                                term.insert(term.end(), rhs.begin(), rhs.end());
+                                combined.push_back(std::move(term));
+                            }
+                        }
+                    }
+                    return normalize_terms(std::move(combined));
+                };
+                const auto terms = formula_terms(formula_terms, constraint->second, 0);
+                if (!terms || (terms->size() == 1 && terms->front().empty())) {
+                    return terms ? std::optional<std::string>(std::string{}) : std::nullopt;
+                }
+                std::string identity;
+                for (const ConstraintTerm& term : *terms) {
+                    identity += '[';
+                    for (const std::string& atom : term) {
+                        append_piece(identity, atom);
+                    }
+                    identity += ']';
+                }
+                u64 hash_one = 0xcbf29ce484222325ULL;
+                u64 hash_two = 0x84222325cbf29ce4ULL;
+                for (const unsigned char character : identity) {
+                    hash_one = (hash_one ^ character) * 0x100000001b3ULL;
+                    hash_two = (hash_two ^ static_cast<unsigned char>(character + 0x9d)) * 0x100000001b3ULL;
+                }
+                return std::format("_requires_{:016x}{:016x}", hash_one, hash_two);
             };
             const auto signature_of = [&](const FunctionDecl& function) {
                 FunctionSignature signature;
@@ -1985,12 +2361,12 @@ namespace intermediate {
                 }
             }
 
-            std::unordered_map<FunctionSignature, const FunctionDecl*, FunctionSignatureHash> function_signatures;
+            std::unordered_map<FunctionSignature, std::vector<const FunctionDecl*>, FunctionSignatureHash>
+                function_signatures;
             std::unordered_map<frontend::Token::Symbol, std::vector<const FunctionDecl*>, frontend::Token::Symbol::Hash>
                 functions_by_name;
-            std::unordered_set<FunctionSignature, FunctionSignatureHash> defined_functions;
 
-            for (const FunctionDecl& function : ast.template pool<FunctionDecl>()) {
+            for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 if (function.is_template_instance) {
                     if (!supported_type(function.return_type, true, classes)) {
                         add_semantic_error(diagnostics, function.name_span,
@@ -2010,8 +2386,11 @@ namespace intermediate {
                 if (function.constraint) {
                     if (const auto resolved = resolve_constraint(resolve_constraint, *function.constraint)) {
                         program.resolved_function_constraints.emplace(function_id(function), *resolved);
-                        if (function.template_parameters.empty() ||
-                            !constraint_has_supported_shape(constraint_has_supported_shape, *resolved)) {
+                        if (!constraint_has_supported_shape(constraint_has_supported_shape, *resolved) ||
+                            (function.template_parameters.empty() &&
+                             constraint_has_template_parameter(constraint_has_template_parameter, *resolved)) ||
+                            function.owner_class || function.operator_kind || function.is_constructor ||
+                            function.is_destructor || function.c_linkage || function.is_variadic) {
                             diagnostics.errors.emplace_back(
                                 core::ErrorCode::UnsupportedFeature, function.name_span,
                                 "This function constraint form is not supported by the bootstrap compiler");
@@ -2021,6 +2400,15 @@ namespace intermediate {
                     if (!program.resolved_function_constraints.contains(function_id(function))) {
                         continue;
                     }
+                    const auto suffix = stable_constraint_suffix(function);
+                    if (!suffix) {
+                        diagnostics.errors.emplace_back(
+                            core::ErrorCode::UnsupportedFeature, function.name_span,
+                            "Could not create a stable identity for this function constraint within the compiler's "
+                            "analysis budget");
+                        continue;
+                    }
+                    function.constraint_link_suffix = *suffix;
                 }
                 const FunctionSignature signature = signature_of(function);
                 if (!function.template_parameters.empty()) {
@@ -2030,15 +2418,28 @@ namespace intermediate {
                                                         "Only fixed-arity global function templates are supported");
                         continue;
                     }
-                    const auto [found, inserted] = function_signatures.emplace(signature, &function);
-                    if (!inserted) {
-                        const FunctionDecl& previous = *found->second;
-                        if (!same_template_constraint(previous, function)) {
-                            diagnostics.errors.emplace_back(
-                                core::ErrorCode::UnsupportedFeature, function.name_span,
-                                "Function-template overloads distinguished by constraints are not supported yet");
-                            continue;
+                    auto& declarations = function_signatures[signature];
+                    std::optional<usize> redeclaration_index;
+                    bool equivalence_unsupported = false;
+                    for (usize index = 0; index < declarations.size(); ++index) {
+                        const auto equivalent = same_template_constraint(*declarations[index], function);
+                        if (!equivalent) {
+                            equivalence_unsupported = true;
+                            break;
                         }
+                        if (*equivalent) {
+                            redeclaration_index = index;
+                            break;
+                        }
+                    }
+                    if (equivalence_unsupported) {
+                        diagnostics.errors.emplace_back(
+                            core::ErrorCode::UnsupportedFeature, function.name_span,
+                            "Could not normalize function-template constraints within the analysis budget");
+                        continue;
+                    }
+                    if (redeclaration_index) {
+                        const FunctionDecl& previous = *declarations[*redeclaration_index];
                         bool defaults_match = previous.template_parameters.size() == function.template_parameters.size();
                         if (defaults_match) {
                             for (usize index = 0; index < function.template_parameters.size(); ++index) {
@@ -2069,24 +2470,46 @@ namespace intermediate {
                                                "Duplicate function template definition: " +
                                                    std::string(interner.find(function.name)));
                         } else if (function.is_definition) {
-                            found->second = &function;
+                            declarations[*redeclaration_index] = &function;
                         }
-                    }
-                    auto& overloads = functions_by_name[function.name];
-                    const auto duplicate =
-                        std::find_if(overloads.begin(), overloads.end(),
-                                     [&](const FunctionDecl* existing) { return signature_of(*existing) == signature; });
-                    if (duplicate == overloads.end()) {
-                        overloads.push_back(&function);
-                    } else if (function.is_definition && !(*duplicate)->is_definition) {
-                        *duplicate = &function;
+                        function.constraint_link_suffix = previous.constraint_link_suffix;
+                        if (function.is_definition) {
+                            auto& overloads = functions_by_name[function.name];
+                            const auto previous_entry = std::find(overloads.begin(), overloads.end(), &previous);
+                            if (previous_entry != overloads.end()) {
+                                *previous_entry = &function;
+                            }
+                        }
+                    } else {
+                        declarations.push_back(&function);
+                        functions_by_name[function.name].push_back(&function);
                     }
                     continue;
                 }
 
-                const auto [found, inserted] = function_signatures.emplace(signature, &function);
-                if (!inserted) {
-                    const FunctionDecl& previous = *found->second;
+                auto& declarations = function_signatures[signature];
+                std::optional<usize> redeclaration_index;
+                bool equivalence_unsupported = false;
+                for (usize index = 0; index < declarations.size(); ++index) {
+                    const auto equivalent = same_template_constraint(*declarations[index], function);
+                    if (!equivalent) {
+                        equivalence_unsupported = true;
+                        break;
+                    }
+                    if (*equivalent) {
+                        redeclaration_index = index;
+                        break;
+                    }
+                }
+                if (equivalence_unsupported) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
+                                                    "Could not normalize function constraints within the analysis budget");
+                    continue;
+                }
+                const FunctionDecl* previous_declaration =
+                    redeclaration_index ? declarations[*redeclaration_index] : nullptr;
+                if (previous_declaration != nullptr) {
+                    const FunctionDecl& previous = *previous_declaration;
                     bool compatible = same_type(previous.return_type, function.return_type) &&
                                       previous.return_discardability == function.return_discardability &&
                                       previous.parameters.size() == function.parameters.size() &&
@@ -2105,21 +2528,32 @@ namespace intermediate {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Conflicting declarations for function: " +
                                                std::string(interner.find(function.name)));
+                    } else if (function.is_definition && previous.is_definition) {
+                        add_semantic_error(diagnostics, function.name_span,
+                                           "Duplicate function definition: " + std::string(interner.find(function.name)));
+                    } else if (function.is_definition) {
+                        declarations[*redeclaration_index] = &function;
                     }
-                }
-
-                if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
-                    !function.is_destructor) {
-                    auto& overloads = functions_by_name[function.name];
-                    if (std::none_of(overloads.begin(), overloads.end(),
-                                     [&](const FunctionDecl* existing) { return signature_of(*existing) == signature; })) {
-                        overloads.push_back(&function);
+                    function.constraint_link_suffix = previous.constraint_link_suffix;
+                    if (function.is_definition && !function.owner_class && !function.operator_kind &&
+                        !function.is_constructor && !function.is_destructor) {
+                        auto& overloads = functions_by_name[function.name];
+                        const auto previous_entry = std::find(overloads.begin(), overloads.end(), previous_declaration);
+                        if (previous_entry != overloads.end()) {
+                            *previous_entry = &function;
+                        }
                     }
-                }
-
-                if (function.is_definition && !defined_functions.insert(signature).second) {
-                    add_semantic_error(diagnostics, function.name_span,
-                                       "Duplicate function definition: " + std::string(interner.find(function.name)));
+                } else {
+                    if (function.c_linkage && function.is_definition && !declarations.empty()) {
+                        add_semantic_error(diagnostics, function.name_span,
+                                           "Distinct constrained C-linkage overloads cannot share a definition");
+                        continue;
+                    }
+                    declarations.push_back(&function);
+                    if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
+                        !function.is_destructor) {
+                        functions_by_name[function.name].push_back(&function);
+                    }
                 }
 
                 if (!supported_type(function.return_type, true, classes)) {
@@ -3075,8 +3509,17 @@ namespace intermediate {
                             std::vector<int> ranks;
                             CandidateTypes types;
                         };
+                        struct RejectedCandidate {
+                            std::vector<int> ranks;
+                            ConstraintEvaluation evaluation;
+                        };
+                        struct ConstraintCandidateContext {
+                            const FunctionDecl* function;
+                            ir::TypeSubstitution substitution;
+                        };
                         std::vector<Candidate> candidates;
                         std::vector<ConstraintEvaluation> rejected_constraints;
+                        std::vector<RejectedCandidate> unresolved_constraints;
                         if (call.mutable_arguments.size() != call.arguments.size()) {
                             report_call_error("Malformed mutable-argument markers in call to '" + name + "'");
                             return std::nullopt;
@@ -3144,13 +3587,16 @@ namespace intermediate {
                                 ConstraintEvaluation constraint_result = evaluate_constraint(*function, *resolved_types);
                                 if (constraint_result.status == ConstraintEvaluation::Status::satisfied) {
                                     candidates.push_back(Candidate{function, std::move(ranks), std::move(*resolved_types)});
+                                } else if (constraint_result.status == ConstraintEvaluation::Status::unsupported) {
+                                    unresolved_constraints.push_back(
+                                        RejectedCandidate{std::move(ranks), std::move(constraint_result)});
                                 } else {
                                     rejected_constraints.push_back(std::move(constraint_result));
                                 }
                             }
                         }
 
-                        const auto better = [](const Candidate& left, const Candidate& right) {
+                        const auto better_by_conversion = [](const Candidate& left, const Candidate& right) {
                             if (left.ranks.size() != right.ranks.size()) {
                                 return false;
                             }
@@ -3163,11 +3609,126 @@ namespace intermediate {
                             }
                             return strictly_better;
                         };
+                        const auto same_conversion_rank = [](const Candidate& left, const Candidate& right) {
+                            return left.ranks == right.ranks;
+                        };
+                        const auto ranks_strictly_better = [](const std::vector<int>& left, const std::vector<int>& right) {
+                            if (left.size() != right.size()) {
+                                return false;
+                            }
+                            bool strictly_better = false;
+                            for (usize index = 0; index < left.size(); ++index) {
+                                if (left[index] > right[index]) {
+                                    return false;
+                                }
+                                strictly_better = strictly_better || left[index] < right[index];
+                            }
+                            return strictly_better;
+                        };
+                        const auto constraint_implications =
+                            [&](const Candidate& left, const Candidate& right) -> std::optional<std::pair<bool, bool>> {
+                            const auto make_context =
+                                [](const Candidate& candidate) -> std::optional<ConstraintCandidateContext> {
+                                ConstraintCandidateContext context{candidate.function, {}};
+                                if (candidate.function->template_parameters.size() !=
+                                    candidate.types.canonical_arguments.size()) {
+                                    return std::nullopt;
+                                }
+                                for (usize index = 0; index < candidate.function->template_parameters.size(); ++index) {
+                                    context.substitution.emplace(candidate.function->template_parameters[index].id,
+                                                                 candidate.types.canonical_arguments[index]);
+                                }
+                                return context;
+                            };
+                            auto left_context = make_context(left);
+                            auto right_context = make_context(right);
+                            if (!left_context || !right_context) {
+                                return std::nullopt;
+                            }
+                            const auto left_constraint =
+                                program.resolved_function_constraints.find(function_id(*left.function));
+                            const auto right_constraint =
+                                program.resolved_function_constraints.find(function_id(*right.function));
+                            const ir::ConstraintFormula* left_formula =
+                                left_constraint == program.resolved_function_constraints.end() ? nullptr
+                                                                                               : &left_constraint->second;
+                            const ir::ConstraintFormula* right_formula =
+                                right_constraint == program.resolved_function_constraints.end() ? nullptr
+                                                                                                : &right_constraint->second;
+                            const auto same_atom = [&](const ConstraintAtomReference& lhs,
+                                                       const ConstraintAtomReference& rhs) -> std::optional<bool> {
+                                const ConstraintCandidateContext& lhs_context =
+                                    *static_cast<const ConstraintCandidateContext*>(lhs.context);
+                                const ConstraintCandidateContext& rhs_context =
+                                    *static_cast<const ConstraintCandidateContext*>(rhs.context);
+                                const ir::ConceptPredicate& lhs_predicate = *lhs.predicate;
+                                const ir::ConceptPredicate& rhs_predicate = *rhs.predicate;
+                                if (lhs_predicate.concept_id != rhs_predicate.concept_id ||
+                                    lhs_predicate.type_arguments.size() != rhs_predicate.type_arguments.size()) {
+                                    return false;
+                                }
+                                for (usize index = 0; index < lhs_predicate.type_arguments.size(); ++index) {
+                                    const auto lhs_argument = program.substitute_type(lhs_predicate.type_arguments[index],
+                                                                                      lhs_context.substitution);
+                                    const auto rhs_argument = program.substitute_type(rhs_predicate.type_arguments[index],
+                                                                                      rhs_context.substitution);
+                                    if (!lhs_argument || !rhs_argument) {
+                                        return std::nullopt;
+                                    }
+                                    if (*lhs_argument != *rhs_argument) {
+                                        return false;
+                                    }
+                                }
+                                return true;
+                            };
+                            const auto left_implies_right =
+                                constraint_implies(left_formula, &*left_context, right_formula, &*right_context, same_atom);
+                            const auto right_implies_left =
+                                constraint_implies(right_formula, &*right_context, left_formula, &*left_context, same_atom);
+                            if (!left_implies_right || !right_implies_left) {
+                                return std::nullopt;
+                            }
+                            return std::pair{*left_implies_right, *right_implies_left};
+                        };
+                        const auto candidate_is_better = [&](const Candidate& left,
+                                                             const Candidate& right) -> std::optional<bool> {
+                            if (better_by_conversion(left, right)) {
+                                return true;
+                            }
+                            if (better_by_conversion(right, left)) {
+                                return false;
+                            }
+                            if (!same_conversion_rank(left, right)) {
+                                return false;
+                            }
+                            const auto implications = constraint_implications(left, right);
+                            if (!implications) {
+                                return std::nullopt;
+                            }
+                            if (implications->first != implications->second) {
+                                return implications->first;
+                            }
+                            if (implications->first) {
+                                return left.function->template_parameters.empty() &&
+                                       !right.function->template_parameters.empty();
+                            }
+                            return false;
+                        };
                         const Candidate* selected = nullptr;
+                        bool constraint_comparison_unsupported = false;
                         for (const Candidate& candidate : candidates) {
                             bool best = true;
                             for (const Candidate& other : candidates) {
-                                if (candidate.function != other.function && !better(candidate, other)) {
+                                if (candidate.function == other.function) {
+                                    continue;
+                                }
+                                const auto candidate_better = candidate_is_better(candidate, other);
+                                if (!candidate_better) {
+                                    constraint_comparison_unsupported = true;
+                                    best = false;
+                                    break;
+                                }
+                                if (!*candidate_better) {
                                     best = false;
                                     break;
                                 }
@@ -3180,19 +3741,38 @@ namespace intermediate {
                                 selected = &candidate;
                             }
                         }
-                        if (!selected) {
-                            const bool constraint_ordering_required =
-                                candidates.size() > 1 &&
-                                std::any_of(candidates.begin(), candidates.end(), [&](const Candidate& candidate) {
-                                    const auto constraint =
-                                        program.resolved_function_constraints.find(function_id(*candidate.function));
-                                    return constraint != program.resolved_function_constraints.end() &&
-                                           !constraint_contains_only_empty_concepts(constraint_contains_only_empty_concepts,
-                                                                                    constraint->second);
+                        const bool unresolved_constraint_can_affect_selection = std::any_of(
+                            unresolved_constraints.begin(), unresolved_constraints.end(),
+                            [&](const RejectedCandidate& unresolved) {
+                                return std::none_of(candidates.begin(), candidates.end(), [&](const Candidate& viable) {
+                                    return ranks_strictly_better(viable.ranks, unresolved.ranks);
                                 });
-                            if (constraint_ordering_required) {
+                            });
+                        if (unresolved_constraint_can_affect_selection) {
+                            core::Error error(core::ErrorCode::UnsupportedFeature, call.callee_span,
+                                              "The compiler cannot determine whether a viable overload satisfies its "
+                                              "concept constraint");
+                            for (const RejectedCandidate& unresolved : unresolved_constraints) {
+                                for (const ConstraintEvaluation::Cause& cause : unresolved.evaluation.causes) {
+                                    if (!cause.detail.empty()) {
+                                        error.add_note(cause.detail);
+                                    }
+                                    if (cause.requirement_span.length > 0) {
+                                        error.add_label(cause.requirement_span, "required operation");
+                                    }
+                                    if (cause.predicate_span.length > 0) {
+                                        error.add_label(cause.predicate_span, "constraint applied here");
+                                    }
+                                }
+                            }
+                            diagnostics.errors.push_back(std::move(error));
+                            diagnosed_function_calls.insert(expression_key);
+                            return std::nullopt;
+                        }
+                        if (!selected) {
+                            if (constraint_comparison_unsupported) {
                                 core::Error error(core::ErrorCode::UnsupportedFeature, call.callee_span,
-                                                  "Constraint-based overload ordering is not implemented yet");
+                                                  "Constraint implication exceeded the compiler's analysis budget");
                                 diagnostics.errors.push_back(std::move(error));
                                 diagnosed_function_calls.insert(expression_key);
                             } else if (candidates.empty() && !rejected_constraints.empty()) {
@@ -3249,9 +3829,9 @@ namespace intermediate {
                                     const Expr::ID source_declaration{AST::template kind<FunctionDecl>(),
                                                                       Expr::Index{static_cast<u32>(selected_id.index() + 1)},
                                                                       selected->function->name_span};
-                                    std::string link_name =
-                                        std::format("__cinnabar_template_{}_{}_decl_{}_arity_{}", name.size(), name,
-                                                    selected_id.index() + 1, selected->types.canonical_arguments.size());
+                                    std::string link_name = selected->function->link_name(interner);
+                                    link_name += selected->function->constraint_link_suffix;
+                                    link_name += std::format("_inst_arity_{}", selected->types.canonical_arguments.size());
                                     for (const ir::TypeId argument : selected->types.canonical_arguments) {
                                         const std::string encoding = type_identity.linkage_encoding(argument);
                                         link_name += std::format("_n{}_{}", encoding.size(), encoding);
@@ -4548,7 +5128,7 @@ namespace intermediate {
                             return;
                         }
                         if (classes.contains(target_type.symbol) && target_type.pointer_depth == 0) {
-                            select_constructor(declaration, initializer.elements, true);
+                            select_constructor(declaration, std::vector<Expr::ID>{initializer_id}, true);
                             return;
                         }
                         if (initializer.elements.empty()) {
@@ -6216,6 +6796,9 @@ namespace intermediate {
                 function.constraint = constraint->second;
             }
             function.link_name = declaration.link_name(interner);
+            if (!declaration.is_template_instance) {
+                function.link_name += declaration.constraint_link_suffix;
+            }
             function.return_type = intern_type(declaration.return_type);
             if (const auto pattern = result.program.make_type_pattern(function.return_type)) {
                 function.return_pattern = *pattern;
