@@ -438,10 +438,6 @@ namespace intermediate {
                                             std::vector<TemplateInstantiationRequest>& instantiations) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
-            for (const ConceptDecl& declaration : ast.template pool<ConceptDecl>()) {
-                diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, declaration.name_span,
-                                                "Concept satisfaction is not implemented yet");
-            }
             ClassDeclarations classes;
             std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> defined_classes;
 
@@ -457,6 +453,107 @@ namespace intermediate {
             }
 
             TypeIdentity type_identity(program, class_ids, interner);
+            std::unordered_map<frontend::Token::Symbol, ir::ConceptId, frontend::Token::Symbol::Hash> concept_ids;
+            const auto& concept_declarations = ast.template pool<ConceptDecl>();
+            concept_ids.reserve(concept_declarations.size());
+            program.concepts.reserve(concept_declarations.size());
+            for (usize index = 0; index < concept_declarations.size(); ++index) {
+                const ConceptDecl& declaration = concept_declarations[index];
+                diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, declaration.name_span,
+                                                "Concept operation requirements are not implemented yet");
+                const ir::ConceptId id{static_cast<u32>(program.concepts.size() + 1)};
+                const auto [existing, inserted] = concept_ids.emplace(declaration.name, id);
+                if (!inserted) {
+                    add_semantic_error(diagnostics, declaration.name_span,
+                                       "Duplicate concept declaration: " + std::string(interner.find(declaration.name)));
+                    continue;
+                }
+
+                std::vector<TemplateParameterId> template_parameters;
+                template_parameters.reserve(declaration.template_parameters.size());
+                for (const TemplateParameterDecl& parameter : declaration.template_parameters) {
+                    template_parameters.push_back(parameter.id);
+                }
+                program.concepts.push_back(
+                    ir::Concept{id, declaration.name,
+                                Expr::ID{AST::template kind<ConceptDecl>(), Expr::Index{static_cast<u32>(index + 1)}},
+                                declaration.name_span, std::move(template_parameters)});
+            }
+
+            const auto resolve_constraint =
+                [&](auto&& self, const ConstraintExpression& expression) -> std::optional<ir::ConstraintFormula> {
+                ir::ConstraintFormula resolved;
+                resolved.span = expression.span;
+                if (expression.kind == ConstraintExpression::Kind::predicate) {
+                    if (expression.concept_name.size() != 1) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, expression.span,
+                                                        "Qualified concept lookup is not implemented yet");
+                        return std::nullopt;
+                    }
+                    const frontend::Token::Symbol name = expression.concept_name.front();
+                    const auto concept_id = concept_ids.find(name);
+                    if (concept_id == concept_ids.end()) {
+                        add_semantic_error(diagnostics, expression.span,
+                                           "Unknown concept: " + std::string(interner.find(name)));
+                        return std::nullopt;
+                    }
+                    const ir::Concept* concept_record = program.find_concept(concept_id->second);
+                    if (concept_record != nullptr && concept_record->declaration_span.offset > expression.span.offset) {
+                        add_semantic_error(diagnostics, expression.span,
+                                           "Concept is not visible at this point: " + std::string(interner.find(name)));
+                        return std::nullopt;
+                    }
+                    if (concept_record == nullptr ||
+                        concept_record->template_parameters.size() != expression.type_arguments.size()) {
+                        add_semantic_error(diagnostics, expression.span,
+                                           "Wrong number of template arguments for concept " +
+                                               std::string(interner.find(name)));
+                        return std::nullopt;
+                    }
+
+                    ir::ConceptPredicate predicate;
+                    predicate.concept_id = concept_record->id;
+                    predicate.span = expression.span;
+                    predicate.type_arguments.reserve(expression.type_arguments.size());
+                    predicate.source_type_arguments.reserve(expression.type_arguments.size());
+                    for (const TypeSyntax& argument : expression.type_arguments) {
+                        const ir::TypeId type_id = type_identity.intern(argument);
+                        const ir::Type* type = program.find_type(type_id);
+                        if (type == nullptr || type->kind == ir::TypeKind::unresolved) {
+                            add_semantic_error(diagnostics, expression.span,
+                                               "Unknown type in concept argument: " + describe_type(argument));
+                            return std::nullopt;
+                        }
+                        const auto pattern = program.make_type_pattern(type_id);
+                        if (!pattern) {
+                            add_semantic_error(diagnostics, expression.span,
+                                               "Could not resolve concept argument type: " + describe_type(argument));
+                            return std::nullopt;
+                        }
+                        predicate.type_arguments.push_back(*pattern);
+                        predicate.source_type_arguments.push_back(argument);
+                    }
+                    resolved.predicate = std::move(predicate);
+                    return resolved;
+                }
+
+                if (!expression.left || !expression.right) {
+                    add_semantic_error(diagnostics, expression.span, "Malformed constraint expression");
+                    return std::nullopt;
+                }
+                const auto left = self(self, *expression.left);
+                const auto right = self(self, *expression.right);
+                if (!left || !right) {
+                    return std::nullopt;
+                }
+                resolved.kind = expression.kind == ConstraintExpression::Kind::conjunction
+                                    ? ir::ConstraintFormula::Kind::conjunction
+                                    : ir::ConstraintFormula::Kind::disjunction;
+                resolved.left = std::make_shared<ir::ConstraintFormula>(*left);
+                resolved.right = std::make_shared<ir::ConstraintFormula>(*right);
+                return resolved;
+            };
+
             const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
                 return type_identity.same_type(left, right);
             };
@@ -675,8 +772,11 @@ namespace intermediate {
                     continue;
                 }
                 if (function.constraint) {
-                    diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
-                                                    "Function constraints are not implemented yet");
+                    if (const auto resolved = resolve_constraint(resolve_constraint, *function.constraint)) {
+                        program.resolved_function_constraints.emplace(function_id(function), *resolved);
+                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
+                                                        "Function constraints are not implemented yet");
+                    }
                     continue;
                 }
                 const FunctionSignature signature = signature_of(function);
@@ -4339,6 +4439,10 @@ namespace intermediate {
                 function.template_parameters.push_back(parameter.id);
             }
             function.has_constraint = declaration.constraint.has_value();
+            if (const auto constraint = result.program.resolved_function_constraints.find(function.id);
+                constraint != result.program.resolved_function_constraints.end()) {
+                function.constraint = constraint->second;
+            }
             function.link_name = declaration.link_name(interner);
             function.return_type = intern_type(declaration.return_type);
             if (const auto pattern = result.program.make_type_pattern(function.return_type)) {

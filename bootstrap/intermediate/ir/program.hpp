@@ -4,6 +4,7 @@
 #include "intermediate/ast.hpp"
 
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -15,6 +16,7 @@ namespace intermediate::ir {
 
     using TypeId = identifier<struct TypeIdTag>;
     using ClassId = identifier<struct ClassIdTag>;
+    using ConceptId = identifier<struct ConceptIdTag>;
 
     enum class TypeKind { builtin, class_type, intrinsic, template_parameter, unresolved };
 
@@ -78,6 +80,33 @@ namespace intermediate::ir {
         usize pointer_depth = 0;
         std::optional<TypeQualifiers> qualifiers;
         std::vector<usize> array_extents;
+
+        bool operator==(const TypePattern&) const = default;
+    };
+
+    struct ConceptPredicate {
+        ConceptId concept_id;
+        std::vector<TypePattern> type_arguments;
+        std::vector<TypeSyntax> source_type_arguments;
+        core::SourceSpan span{};
+    };
+
+    struct ConstraintFormula {
+        enum class Kind { predicate, conjunction, disjunction };
+
+        Kind kind = Kind::predicate;
+        std::optional<ConceptPredicate> predicate;
+        std::shared_ptr<ConstraintFormula> left;
+        std::shared_ptr<ConstraintFormula> right;
+        core::SourceSpan span{};
+    };
+
+    struct Concept {
+        ConceptId id;
+        frontend::Token::Symbol name{};
+        Expr::ID syntax_declaration;
+        core::SourceSpan declaration_span{};
+        std::vector<TemplateParameterId> template_parameters;
     };
 
     using TypeSubstitution = std::unordered_map<TemplateParameterId, TypeId, TemplateParameterId::Hash>;
@@ -115,6 +144,7 @@ namespace intermediate::ir {
         std::vector<TypePattern> parameter_patterns;
         std::vector<TemplateParameterId> template_parameters;
         bool has_constraint = false;
+        std::optional<ConstraintFormula> constraint;
         bool is_definition = false;
         bool is_variadic = false;
         bool has_object_parameter = false;
@@ -134,8 +164,10 @@ namespace intermediate::ir {
         // Type and expression IDs index these append-only vectors; do not erase or reorder entries.
         std::vector<Type> types;
         std::vector<Class> classes;
+        std::vector<Concept> concepts;
         std::vector<Function> functions;
         std::vector<TypedExpression> typed_expressions;
+        std::unordered_map<FunctionDeclId, ConstraintFormula, FunctionDeclId::Hash> resolved_function_constraints;
 
         TypeId intern_type(Type type) {
             if (const auto existing = type_ids.find(type); existing != type_ids.end()) {
@@ -219,6 +251,17 @@ namespace intermediate::ir {
                 return nullptr;
             }
             return &classes[index];
+        }
+
+        const Concept* find_concept(ConceptId id) const {
+            if (!id) {
+                return nullptr;
+            }
+            const usize index = id.index();
+            if (index >= concepts.size()) {
+                return nullptr;
+            }
+            return &concepts[index];
         }
 
         std::optional<TypeId> substitute_type(const TypePattern& pattern, const TypeSubstitution& substitution) {
