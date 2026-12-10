@@ -307,6 +307,45 @@ namespace intermediate {
             StringInterner& interner = tokens.string_interner();
             std::unordered_map<frontend::Token::Symbol, Expr::ID, frontend::Token::Symbol::Hash> class_templates;
             std::unordered_map<frontend::Token::Symbol, Expr::ID, frontend::Token::Symbol::Hash> class_declarations;
+            const auto template_parameter_index = [](const std::vector<TemplateParameterDecl>& parameters,
+                                                     TemplateParameterId id) -> std::optional<usize> {
+                for (usize index = 0; index < parameters.size(); ++index) {
+                    if (parameters[index].id == id) {
+                        return index;
+                    }
+                }
+                return std::nullopt;
+            };
+            const auto same_default_type =
+                [&](auto&& self, const TypeSyntax& left, const std::vector<TemplateParameterDecl>& left_parameters,
+                    const TypeSyntax& right, const std::vector<TemplateParameterDecl>& right_parameters) -> bool {
+                const auto left_parameter = left.template_parameter
+                                                ? template_parameter_index(left_parameters, *left.template_parameter)
+                                                : std::nullopt;
+                const auto right_parameter = right.template_parameter
+                                                 ? template_parameter_index(right_parameters, *right.template_parameter)
+                                                 : std::nullopt;
+                if (left_parameter != right_parameter ||
+                    left.template_parameter.has_value() != right.template_parameter.has_value()) {
+                    return false;
+                }
+                if (!left.template_parameter && (left.builtin != right.builtin || left.symbol != right.symbol ||
+                                                 left.intrinsic_type != right.intrinsic_type)) {
+                    return false;
+                }
+                if (left.pointer_depth != right.pointer_depth || left.qualifiers != right.qualifiers ||
+                    left.binding_constness != right.binding_constness || left.array_extents != right.array_extents ||
+                    left.type_arguments.size() != right.type_arguments.size()) {
+                    return false;
+                }
+                for (usize index = 0; index < left.type_arguments.size(); ++index) {
+                    if (!self(self, left.type_arguments[index], left_parameters, right.type_arguments[index],
+                              right_parameters)) {
+                        return false;
+                    }
+                }
+                return true;
+            };
             for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
                 const ClassDecl& declaration = ast.template pool<ClassDecl>()[index];
                 if (declaration.specialization_origin) {
@@ -318,6 +357,19 @@ namespace intermediate {
                     const ClassDecl& previous = ast.template get<ClassDecl>(existing->second);
                     if (previous.template_parameters.size() != declaration.template_parameters.size()) {
                         add_semantic_error(diagnostics, declaration.name_span, "Conflicting class template parameter lists");
+                    } else {
+                        for (usize parameter_index = 0; parameter_index < declaration.template_parameters.size();
+                             ++parameter_index) {
+                            const auto& previous_default = previous.template_parameters[parameter_index].default_type;
+                            const auto& current_default = declaration.template_parameters[parameter_index].default_type;
+                            if (previous_default.has_value() != current_default.has_value() ||
+                                (previous_default &&
+                                 !same_default_type(same_default_type, *previous_default, previous.template_parameters,
+                                                    *current_default, declaration.template_parameters))) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Conflicting default type arguments for class template");
+                            }
+                        }
                     }
                 }
                 if (existing == class_declarations.end() ||
@@ -336,6 +388,7 @@ namespace intermediate {
 
             TypeIdentity type_identity(program, class_ids, interner);
             auto& specializations = program.class_specializations;
+            std::unordered_set<ClassKey, ir::ClassSpecializationKeyHash> active_default_resolutions;
             for (usize index = 0; index < ast.template pool<ClassDecl>().size(); ++index) {
                 const ClassDecl& declaration = ast.template pool<ClassDecl>()[index];
                 if (!declaration.specialization_origin) {
@@ -385,9 +438,9 @@ namespace intermediate {
                 }
 
                 const ClassDecl source = ast.template get<ClassDecl>(template_declaration->second);
-                if (type.type_arguments.size() != source.template_parameters.size()) {
+                if (type.type_arguments.size() > source.template_parameters.size()) {
                     add_semantic_error(diagnostics, span,
-                                       std::format("Class template '{}' requires {} explicit type argument(s)", type.name,
+                                       std::format("Class template '{}' accepts at most {} type argument(s)", type.name,
                                                    source.template_parameters.size()));
                     return false;
                 }
@@ -423,6 +476,49 @@ namespace intermediate {
                     key.arguments.push_back(argument_id);
                 }
 
+                std::unordered_map<TemplateParameterId, TypeSyntax, TemplateParameterId::Hash> substitution;
+                std::vector<TypeSyntax> resolved_arguments = type.type_arguments;
+                for (usize index = 0; index < resolved_arguments.size(); ++index) {
+                    substitution.emplace(source.template_parameters[index].id, resolved_arguments[index]);
+                }
+                if (resolved_arguments.size() < source.template_parameters.size()) {
+                    const ClassKey default_resolution_key = key;
+                    if (!active_default_resolutions.insert(default_resolution_key).second) {
+                        diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, span,
+                                                        "Recursive class template default arguments");
+                        return false;
+                    }
+                    for (usize index = resolved_arguments.size(); index < source.template_parameters.size(); ++index) {
+                        const auto& default_type = source.template_parameters[index].default_type;
+                        if (!default_type) {
+                            active_default_resolutions.erase(default_resolution_key);
+                            add_semantic_error(
+                                diagnostics, span,
+                                std::format("Class template '{}' is missing type argument {}", type.name, index + 1));
+                            return false;
+                        }
+                        TypeSyntax argument = *default_type;
+                        if (!template_detail::substitute_type(argument, substitution) ||
+                            !specialize_type(argument, span, depth + 1)) {
+                            active_default_resolutions.erase(default_resolution_key);
+                            return false;
+                        }
+                        const ir::TypeId argument_id = type_identity.intern(argument);
+                        const ir::Type* argument_record = program.find_type(argument_id);
+                        if (argument_record == nullptr || argument_record->kind == ir::TypeKind::unresolved ||
+                            argument_record->kind == ir::TypeKind::template_parameter) {
+                            active_default_resolutions.erase(default_resolution_key);
+                            diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span,
+                                                            "Class template defaults must resolve to fully resolved types");
+                            return false;
+                        }
+                        key.arguments.push_back(argument_id);
+                        substitution.emplace(source.template_parameters[index].id, argument);
+                        resolved_arguments.push_back(std::move(argument));
+                    }
+                    active_default_resolutions.erase(default_resolution_key);
+                }
+
                 ir::ClassId instance_id;
                 if (const auto found = specializations.find(key); found != specializations.end()) {
                     instance_id = found->second;
@@ -446,12 +542,8 @@ namespace intermediate {
                         }
                     }
                     specialization.specialization_origin = type.symbol;
-                    specialization.specialization_arguments = type.type_arguments;
+                    specialization.specialization_arguments = resolved_arguments;
                     specialization.template_parameters.clear();
-                    std::unordered_map<TemplateParameterId, TypeSyntax, TemplateParameterId::Hash> substitution;
-                    for (usize index = 0; index < source.template_parameters.size(); ++index) {
-                        substitution.emplace(source.template_parameters[index].id, type.type_arguments[index]);
-                    }
                     for (DataMemberDecl& member : specialization.data_members) {
                         if (!template_detail::substitute_type(member.type, substitution)) {
                             diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, member.span,
@@ -487,6 +579,7 @@ namespace intermediate {
                 }
                 type.symbol = class_record->symbol;
                 type.name = class_record->name;
+                type.type_arguments = std::move(resolved_arguments);
                 return true;
             };
 

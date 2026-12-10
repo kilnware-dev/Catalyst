@@ -1234,6 +1234,12 @@ fn select(Box<i64>* value) -> i64 { return value->value; }
 fn forward_box32(Box<i32>* value) -> Box<i32>* { return identity(value); }
 fn forward_box64(Box<i64>* value) -> Box<i64>* { return identity(value); }
 
+template<typename T = i32, typename Pointer = T*>
+class DefaultBox { public: T value; Pointer pointer; };
+fn read_default_box(DefaultBox* value) -> i32 { return value->value; }
+fn read_empty_default_box(DefaultBox<>* value) -> i32 { return value->value; }
+fn read_explicit_default_box(DefaultBox<i32, i32*>* value) -> i32 { return value->value; }
+
 fn main() -> i32 {
     i32[4] values = {1, 2, 3, 4};
     i32 fixed_total = sum_fixed(values);
