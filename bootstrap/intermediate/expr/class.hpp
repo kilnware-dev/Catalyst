@@ -118,6 +118,7 @@ namespace intermediate {
                 return std::unexpected(open_brace.error());
             }
             declaration.is_definition = true;
+            auto source_directives = parser.source_directives(false);
 
             MemberAccess access = MemberAccess::none;
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {

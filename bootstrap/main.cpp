@@ -3,6 +3,9 @@
 #include "frontend/source_file.hpp"
 #include "intermediate/cinnabar_ast.hpp"
 #include "intermediate/semantic.hpp"
+#include "intermediate/source_graph.hpp"
+
+#include <CLI/CLI.hpp>
 
 #include <charconv>
 #include <chrono>
@@ -96,29 +99,6 @@ namespace {
         report_timing("Linker process startup", timings.linker_process_startup_ms, linker_startup_fallback);
         report_timing("Linking itself", timings.linking_ms, timings.linking_requested ? "not reached" : "not applicable");
     }
-
-    std::string ascii_argument(int index, int argc, char** argv) {
-        if (index >= argc) {
-            return {};
-        }
-        return argv[index];
-    }
-
-#if defined(_WIN32)
-    std::string ascii_argument(int index, int argc, wchar_t** argv) {
-        if (index >= argc) {
-            return {};
-        }
-        std::string result;
-        for (const wchar_t character : std::wstring_view(argv[index])) {
-            if (character < 0 || character > 0x7f) {
-                return {};
-            }
-            result.push_back(static_cast<char>(character));
-        }
-        return result;
-    }
-#endif
 
     usize terminal_width() {
 #if defined(_WIN32)
@@ -215,72 +195,69 @@ namespace {
     }
 } // namespace
 
-#if defined(_WIN32)
-int wmain(int argc, wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8);
-#else
-int main(int argc, char** argv) {
-#endif
+template <typename CharT>
+int run_compiler(int argc, CharT** argv) {
+    std::string input_argument;
+    std::string output_argument;
     std::filesystem::path input_path;
     std::filesystem::path output_path;
     bool has_output_path = false;
     bool use_unicode = true;
+    bool diagnostics_ascii = false;
+    std::string diagnostics_name = "rich";
+    std::string color_name = "auto";
+    std::string hyperlinks_name = "auto";
+    usize requested_width = 0;
     std::optional<bool> color_override;
     std::optional<bool> hyperlink_override;
     core::DiagnosticOptions diagnostic_options;
-    for (int index = 1; index < argc; ++index) {
-        const std::string argument = ascii_argument(index, argc, argv);
-        if (argument == "-o") {
-            if (index + 1 >= argc) {
-                std::cerr << "Expected an output path after -o\n";
-                return 2;
-            }
-            output_path = argv[++index];
-            has_output_path = true;
-        } else if (argument.starts_with("--diagnostics=")) {
-            const auto format = diagnostic_format(std::string_view(argument).substr(14));
-            if (!format) {
-                std::cerr << "Expected rich, compact, plain, or json after --diagnostics=\n";
-                return 2;
-            }
-            diagnostic_options.format = *format;
-            if (*format == core::DiagnosticFormat::plain) {
-                use_unicode = false;
-                color_override = false;
-            }
-        } else if (argument == "--diagnostics-color=always") {
-            color_override = true;
-        } else if (argument == "--diagnostics-color=never") {
-            color_override = false;
-        } else if (argument == "--diagnostics-hyperlinks=always") {
-            hyperlink_override = true;
-        } else if (argument == "--diagnostics-hyperlinks=never") {
-            hyperlink_override = false;
-        } else if (argument == "--diagnostics-ascii") {
-            use_unicode = false;
-        } else if (argument.starts_with("--diagnostics-width=")) {
-            const std::string_view value = std::string_view(argument).substr(20);
-            usize parsed = 0;
-            const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), parsed);
-            if (error != std::errc{} || end != value.data() + value.size() || parsed == 0 || parsed > 10000) {
-                std::cerr << "Expected a positive column count after --diagnostics-width=\n";
-                return 2;
-            }
-            diagnostic_options.terminal_width = parsed;
-        } else if (!argument.empty() && argument.front() == '-') {
-            std::cerr << "Unknown option: " << argument << '\n';
-            return 2;
-        } else if (input_path.empty()) {
-            input_path = argv[index];
-        } else {
-            std::cerr << "Unexpected positional argument\n";
-            return 2;
-        }
+    CLI::App app{"Catalyst compiler for Cinnabar"};
+    app.set_help_flag("-h,--help", "Print this help message and exit");
+    app.add_option("source", input_argument, "Cinnabar source file")->required();
+    app.add_option("-o,--output", output_argument, "Output artifact path");
+    app.add_option("--diagnostics", diagnostics_name, "Diagnostic format")
+        ->check(CLI::IsMember(std::vector<std::string>{"rich", "compact", "plain", "json"}))
+        ->default_val("rich");
+    app.add_option("--diagnostics-color", color_name, "Diagnostic color: auto, always, or never")
+        ->check(CLI::IsMember(std::vector<std::string>{"auto", "always", "never"}))
+        ->default_val("auto");
+    app.add_option("--diagnostics-hyperlinks", hyperlinks_name, "Diagnostic hyperlinks: auto, always, or never")
+        ->check(CLI::IsMember(std::vector<std::string>{"auto", "always", "never"}))
+        ->default_val("auto");
+    app.add_flag("--diagnostics-ascii", diagnostics_ascii, "Use ASCII diagnostic symbols");
+    app.add_option("--diagnostics-width", requested_width, "Diagnostic rendering width in columns")
+        ->check(CLI::Range(1, 10000));
+    app.footer("Color and hyperlinks default to automatic terminal detection.");
+    try {
+        app.parse(argc, argv);
+    } catch (const CLI::ParseError& error) {
+        return app.exit(error);
     }
-    if (input_path.empty()) {
-        std::cerr << "Usage: Catalyst <source.cb> [-o <output>] [--diagnostics=rich|compact|plain|json]\n";
-        return 2;
+
+    input_path = std::filesystem::u8path(input_argument);
+    if (!output_argument.empty()) {
+        output_path = std::filesystem::u8path(output_argument);
+        has_output_path = true;
     }
+    diagnostic_options.format = *diagnostic_format(diagnostics_name);
+    if (diagnostics_name == "plain") {
+        use_unicode = false;
+        color_override = false;
+    }
+    if (diagnostics_ascii) {
+        use_unicode = false;
+    }
+    if (color_name == "always") {
+        color_override = true;
+    } else if (color_name == "never") {
+        color_override = false;
+    }
+    if (hyperlinks_name == "always") {
+        hyperlink_override = true;
+    } else if (hyperlinks_name == "never") {
+        hyperlink_override = false;
+    }
+    diagnostic_options.terminal_width = requested_width;
 
     diagnostic_options.unicode = use_unicode;
     const bool terminal = stderr_is_terminal();
@@ -368,30 +345,35 @@ int main(int argc, char** argv) {
             StageTimer timer("lexing");
             return source_files.add(input_path, source);
         }();
-        frontend::SourceFile& source_file = source_files.get(source_file_id);
-        source_filename = path_to_utf8(source_file.canonical_path);
-        const std::string& source = source_file.contents;
-        frontend::TokenBuffer& tokens = source_file.tokens;
-        source_file.highlights = syntax_highlights(tokens, source_file_id);
-        const std::vector<core::SyntaxHighlight>& highlights = source_file.highlights;
+        source_filename = path_to_utf8(source_files.get(source_file_id).canonical_path);
+        source_files.get(source_file_id).highlights =
+            syntax_highlights(source_files.get(source_file_id).tokens, source_file_id);
         std::ostream& diagnostic_stream = diagnostic_options.format == core::DiagnosticFormat::json ? std::cout : std::cerr;
 
         stage = "parsing";
-        auto parsed = [&]() {
-            StageTimer timer("parsing");
-            return intermediate::parse_cinnabar(tokens, source_file_id);
+        intermediate::CinnabarAST ast;
+        core::Diagnostics parse_diagnostics;
+        intermediate::SourceGraphBuilder source_graph(source_files, ast, parse_diagnostics);
+        [&]() {
+            StageTimer timer("source registration and parsing");
+            source_graph.build(input_path);
         }();
-        const bool parse_errors = parsed.diagnostics.has_errors();
+        for (frontend::SourceFile& file : source_files.all()) {
+            if (file.highlights.empty()) {
+                file.highlights = syntax_highlights(file.tokens, file.id);
+            }
+        }
+        frontend::SourceFile& entry_file = source_files.get(source_file_id);
+        frontend::TokenBuffer& tokens = entry_file.tokens;
+        const bool parse_errors = parse_diagnostics.has_errors();
         if (json_mode) {
-            collect_json_diagnostics(parsed.diagnostics);
-        } else if (parsed.diagnostics.has_errors() || parsed.diagnostics.has_warnings()) {
-            core::render_diagnostics(source, source_filename, parsed.diagnostics, diagnostic_stream, diagnostic_options,
-                                     highlights);
+            collect_json_diagnostics(parse_diagnostics);
+        } else if (parse_diagnostics.has_errors() || parse_diagnostics.has_warnings()) {
+            frontend::render_source_diagnostics(source_files, parse_diagnostics, diagnostic_stream, diagnostic_options);
         }
         if (parse_errors) {
             if (json_mode) {
-                core::render_diagnostics(source, source_filename, json_diagnostics, diagnostic_stream, diagnostic_options,
-                                         highlights);
+                frontend::render_source_diagnostics(source_files, json_diagnostics, diagnostic_stream, diagnostic_options);
             }
             return 1;
         }
@@ -399,19 +381,59 @@ int main(int argc, char** argv) {
         stage = "semantic analysis";
         intermediate::AnalysisResult analysis = [&]() {
             StageTimer timer("semantic analysis");
-            return intermediate::analyze(parsed.ast, tokens);
+            intermediate::FunctionVisibility visibility =
+                [&](const intermediate::FunctionDecl&, std::span<const intermediate::FunctionDecl* const> entity,
+                    core::SourceSpan use) { return source_graph.function_visible(use.file, use.offset, entity); };
+            return intermediate::analyze(ast, tokens, visibility);
         }();
+        const auto add_unsupported = [&](core::SourceSpan span, std::string message) {
+            analysis.diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span, std::move(message));
+        };
+        for (const intermediate::RegisteredLibrary& library : source_graph.libraries()) {
+            add_unsupported(library.span, "Library registration is parsed but library resolution is not implemented");
+        }
+        for (const intermediate::UnresolvedModuleImport& imported : source_graph.module_imports()) {
+            add_unsupported(imported.span, "Module import is parsed but module interface resolution is not implemented");
+        }
+        for (const intermediate::ModuleDecl& module : ast.pool<intermediate::ModuleDecl>()) {
+            add_unsupported(module.span, "Module declarations are parsed but module aggregation is not implemented");
+        }
+        for (const intermediate::ResolvedFileImport& imported : source_graph.file_imports()) {
+            if (imported.module) {
+                add_unsupported(imported.span, "Module-body file imports are not yet part of module visibility");
+            }
+        }
+        if (source_graph.registered_sources().size() > 1) {
+            for (const intermediate::Expr::ID declaration : ast.top_level_declarations) {
+                const intermediate::Expr::ID visible_declaration =
+                    ast.is<intermediate::ExportDecl>(declaration)
+                        ? ast.get<intermediate::ExportDecl>(declaration).declaration
+                        : declaration;
+                if (ast.is<intermediate::ClassDecl>(visible_declaration) ||
+                    ast.is<intermediate::TypeAliasDecl>(visible_declaration) ||
+                    ast.is<intermediate::ConceptDecl>(visible_declaration) ||
+                    ast.is<intermediate::OperatorDecl>(visible_declaration) ||
+                    ast.is<intermediate::VariableDecl>(visible_declaration) ||
+                    ast.is<intermediate::VariableDeclGroup>(visible_declaration)) {
+                    add_unsupported(visible_declaration.span,
+                                    "Cross-file visibility currently supports only free function declarations");
+                } else if (ast.is<intermediate::FunctionDecl>(visible_declaration)) {
+                    const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(visible_declaration);
+                    if (!function.template_parameters.empty() || function.constraint) {
+                        add_unsupported(function.name_span, "Cross-file function-template visibility is not implemented");
+                    }
+                }
+            }
+        }
         const bool semantic_errors = analysis.diagnostics.has_errors();
         if (json_mode) {
             collect_json_diagnostics(analysis.diagnostics);
         } else if (analysis.diagnostics.has_errors() || analysis.diagnostics.has_warnings()) {
-            core::render_diagnostics(source, source_filename, analysis.diagnostics, diagnostic_stream, diagnostic_options,
-                                     highlights);
+            frontend::render_source_diagnostics(source_files, analysis.diagnostics, diagnostic_stream, diagnostic_options);
         }
         if (semantic_errors) {
             if (json_mode) {
-                core::render_diagnostics(source, source_filename, json_diagnostics, diagnostic_stream, diagnostic_options,
-                                         highlights);
+                frontend::render_source_diagnostics(source_files, json_diagnostics, diagnostic_stream, diagnostic_options);
             }
             return 1;
         }
@@ -420,7 +442,7 @@ int main(int argc, char** argv) {
         bitcode_output = output_path.extension() == ".bc";
         auto compilation = [&]() {
             StageTimer timer("backend total");
-            return backend::compile(parsed.ast, analysis.program, tokens, output_path, compilation_timings);
+            return backend::compile(ast, analysis.program, tokens, output_path, compilation_timings);
         }();
         report_compilation_timings(compilation_timings, bitcode_output);
         compilation_timing_reported = true;
@@ -428,8 +450,7 @@ int main(int argc, char** argv) {
         if (!compilation) {
             if (json_mode) {
                 diagnostic_options.failure_message = compilation.error().message();
-                core::render_diagnostics(source, source_filename, json_diagnostics, diagnostic_stream, diagnostic_options,
-                                         highlights);
+                frontend::render_source_diagnostics(source_files, json_diagnostics, diagnostic_stream, diagnostic_options);
             } else {
                 std::cerr << "error: " << compilation.error().message() << '\n';
             }
@@ -437,7 +458,7 @@ int main(int argc, char** argv) {
         }
 
         if (json_mode) {
-            core::render_diagnostics(source, source_filename, json_diagnostics, std::cout, diagnostic_options, highlights);
+            frontend::render_source_diagnostics(source_files, json_diagnostics, std::cout, diagnostic_options);
         } else {
             std::cout << "Wrote " << path_to_utf8(output_path) << '\n';
         }
@@ -449,10 +470,19 @@ int main(int argc, char** argv) {
         if (json_mode) {
             const std::string failure = "compiler failure during " + std::string(stage) + ": " + exception.what();
             diagnostic_options.failure_message = failure;
-            core::render_diagnostics(source, source_filename, json_diagnostics, std::cout, diagnostic_options);
+            frontend::render_source_diagnostics(source_files, json_diagnostics, std::cout, diagnostic_options);
         } else {
             std::cerr << "error: compiler failure during " << stage << ": " << exception.what() << '\n';
         }
         return 1;
     }
 }
+
+#if defined(_WIN32)
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    return run_compiler(argc, argv);
+}
+#else
+int main(int argc, char** argv) { return run_compiler(argc, argv); }
+#endif

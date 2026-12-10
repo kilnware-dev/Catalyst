@@ -1,0 +1,59 @@
+#pragma once
+
+#include "source_directive.hpp"
+
+namespace intermediate {
+
+    struct ModuleDecl {
+        frontend::Token::Symbol name{};
+        core::SourceSpan span{};
+        std::vector<Expr::ID> directives;
+
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+
+        static bool matches_special_prefix(detail::Parser& parser) {
+            return parser.peek_kind() == frontend::Token::Kind::kw_module;
+        }
+
+        template <typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            using Kind = frontend::Token::Kind;
+            auto module_token = parser.expect(Kind::kw_module);
+            if (!module_token) {
+                return std::unexpected(module_token.error());
+            }
+            auto name = parser.expect(Kind::identifier);
+            if (!name) {
+                return std::unexpected(name.error());
+            }
+            auto open = parser.expect(Kind::punc_lbrace);
+            if (!open) {
+                return std::unexpected(open.error());
+            }
+
+            ModuleDecl declaration;
+            declaration.name = name->text;
+            auto directive_context = parser.source_directives(true);
+            while (!parser.eof() && !parser.check(Kind::punc_rbrace)) {
+                const auto kind = parser.peek_kind();
+                if (kind != Kind::kw_include && kind != Kind::kw_import) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "Expected a source registration or import in module body"));
+                }
+                auto directive = SourceDirective::parse(parser, ast);
+                if (!directive) {
+                    return std::unexpected(directive.error());
+                }
+                declaration.directives.push_back(*directive);
+            }
+
+            auto close = parser.expect(Kind::punc_rbrace);
+            if (!close) {
+                return std::unexpected(close.error());
+            }
+            declaration.span = parser.span_from(module_token->offset);
+            return ast.template emplace<ModuleDecl>(std::move(declaration));
+        }
+    };
+
+} // namespace intermediate

@@ -1,6 +1,6 @@
 # Catalyst compiler
 
-Catalyst is the C++ implementation of the Cinnabar compiler. Its first executable target uses the LLVM toolchain installed through vcpkg.
+Catalyst is the C++ implementation of the Cinnabar compiler. Its first executable target uses LLVM and CLI11 installed through vcpkg.
 
 The bootstrap compiler supports integer locals and returns, function parameters, C ABI declarations, string literals, and function calls. For example:
 
@@ -13,7 +13,7 @@ Requirements:
 - A C++23 compiler
 - vcpkg, with `VCPKG_ROOT` set
 
-Install LLVM into the active classic-mode vcpkg triplet, then configure and build with:
+Install LLVM, LLD on Windows, and CLI11 into the active classic-mode vcpkg triplet, then configure and build with:
 
 ```sh
 cmake --preset debug

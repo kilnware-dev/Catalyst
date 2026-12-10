@@ -25,6 +25,7 @@
 #include <array>
 #include <format>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -1155,9 +1156,11 @@ namespace intermediate {
         }
 
         template <typename AST>
-        core::Diagnostics analyze_semantics(AST& ast, const frontend::TokenBuffer& tokens, ir::Program& program,
-                                            const ClassIds& class_ids,
-                                            std::vector<TemplateInstantiationRequest>& instantiations) {
+        core::Diagnostics analyze_semantics(
+            AST& ast, const frontend::TokenBuffer& tokens, ir::Program& program, const ClassIds& class_ids,
+            std::vector<TemplateInstantiationRequest>& instantiations,
+            const std::function<bool(const FunctionDecl&, std::span<const FunctionDecl* const>, core::SourceSpan)>&
+                function_visibility) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
             ClassDeclarations classes;
@@ -2385,6 +2388,20 @@ namespace intermediate {
                 function_signatures;
             std::unordered_map<frontend::Token::Symbol, std::vector<const FunctionDecl*>, frontend::Token::Symbol::Hash>
                 functions_by_name;
+            std::unordered_map<const FunctionDecl*, std::vector<const FunctionDecl*>> function_entity_declarations;
+            const auto register_entity_declaration = [&](const FunctionDecl* previous, const FunctionDecl* current,
+                                                         bool replace_representative) {
+                auto [entity, inserted] = function_entity_declarations.try_emplace(previous);
+                if (inserted) {
+                    entity->second.push_back(previous);
+                }
+                entity->second.push_back(current);
+                if (replace_representative) {
+                    std::vector<const FunctionDecl*> declarations = std::move(entity->second);
+                    function_entity_declarations.erase(entity);
+                    function_entity_declarations[current] = std::move(declarations);
+                }
+            };
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 if (function.is_template_instance) {
@@ -2492,6 +2509,10 @@ namespace intermediate {
                         } else if (function.is_definition) {
                             declarations[*redeclaration_index] = &function;
                         }
+                        if (compatible_without_defaults && defaults_match) {
+                            register_entity_declaration(&previous, &function,
+                                                        function.is_definition && !previous.is_definition);
+                        }
                         function.constraint_link_suffix = previous.constraint_link_suffix;
                         if (function.is_definition) {
                             auto& overloads = functions_by_name[function.name];
@@ -2503,6 +2524,7 @@ namespace intermediate {
                     } else {
                         declarations.push_back(&function);
                         functions_by_name[function.name].push_back(&function);
+                        function_entity_declarations[&function].push_back(&function);
                     }
                     continue;
                 }
@@ -2554,6 +2576,10 @@ namespace intermediate {
                     } else if (function.is_definition) {
                         declarations[*redeclaration_index] = &function;
                     }
+                    if (compatible) {
+                        register_entity_declaration(previous_declaration, &function,
+                                                    function.is_definition && !previous.is_definition);
+                    }
                     function.constraint_link_suffix = previous.constraint_link_suffix;
                     if (function.is_definition && !function.owner_class && !function.operator_kind &&
                         !function.is_constructor && !function.is_destructor) {
@@ -2570,6 +2596,7 @@ namespace intermediate {
                         continue;
                     }
                     declarations.push_back(&function);
+                    function_entity_declarations[&function].push_back(&function);
                     if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
                         !function.is_destructor) {
                         functions_by_name[function.name].push_back(&function);
@@ -3672,7 +3699,25 @@ namespace intermediate {
                             report_call_error("Unknown function: " + name);
                             return std::nullopt;
                         }
-                        const std::vector<const FunctionDecl*>& overloads = overload_set->second;
+                        std::vector<const FunctionDecl*> visible_overloads;
+                        for (const FunctionDecl* candidate : overload_set->second) {
+                            if (function_visibility) {
+                                const auto entity = function_entity_declarations.find(candidate);
+                                const std::vector<const FunctionDecl*> declarations =
+                                    entity == function_entity_declarations.end()
+                                        ? std::vector<const FunctionDecl*>{candidate}
+                                        : entity->second;
+                                if (!function_visibility(*candidate, declarations, call.callee_span)) {
+                                    continue;
+                                }
+                            }
+                            visible_overloads.push_back(candidate);
+                        }
+                        if (visible_overloads.empty()) {
+                            report_call_error("Unknown function: " + name);
+                            return std::nullopt;
+                        }
+                        const std::vector<const FunctionDecl*>& overloads = visible_overloads;
                         for (const Expr::ID argument : call.arguments) {
                             if (const auto array_name = directly_addressed_array(argument)) {
                                 escaped_array_names.insert(*array_name);
@@ -6900,8 +6945,11 @@ namespace intermediate {
         ir::Program program;
     };
 
+    using FunctionVisibility =
+        std::function<bool(const FunctionDecl&, std::span<const FunctionDecl* const>, core::SourceSpan)>;
+
     template <typename AST>
-    AnalysisResult analyze(AST& ast, frontend::TokenBuffer& tokens) {
+    AnalysisResult analyze(AST& ast, frontend::TokenBuffer& tokens, const FunctionVisibility& function_visibility = {}) {
         AnalysisResult result;
         const auto& interner = tokens.string_interner();
         detail::ClassIds class_ids;
@@ -6975,7 +7023,8 @@ namespace intermediate {
             }
 
             std::vector<detail::TemplateInstantiationRequest> instantiations;
-            result.diagnostics = detail::analyze_semantics(ast, tokens, result.program, class_ids, instantiations);
+            result.diagnostics =
+                detail::analyze_semantics(ast, tokens, result.program, class_ids, instantiations, function_visibility);
             if (instantiations.empty()) {
                 break;
             }

@@ -37,6 +37,9 @@ namespace intermediate {
     struct VariableDeclGroup;
     struct CastExpr;
     struct NameExpr;
+    struct SourceDirective;
+    struct ExportDecl;
+    struct ModuleDecl;
 
     namespace detail {
 
@@ -146,6 +149,27 @@ namespace intermediate {
                 usize original_size;
             };
 
+            class SourceDirectiveContextScope {
+              public:
+                SourceDirectiveContextScope(Parser& parser, bool allowed)
+                    : parser(&parser), original_value(parser.source_directives_allowed) {
+                    parser.source_directives_allowed = allowed;
+                }
+                SourceDirectiveContextScope(const SourceDirectiveContextScope&) = delete;
+                SourceDirectiveContextScope& operator=(const SourceDirectiveContextScope&) = delete;
+                SourceDirectiveContextScope(SourceDirectiveContextScope&& other) noexcept
+                    : parser(std::exchange(other.parser, nullptr)), original_value(other.original_value) {}
+                ~SourceDirectiveContextScope() {
+                    if (parser != nullptr) {
+                        parser->source_directives_allowed = original_value;
+                    }
+                }
+
+              private:
+                Parser* parser;
+                bool original_value;
+            };
+
             explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics,
                             core::SourceFileId source_file = {})
                 : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()),
@@ -154,6 +178,11 @@ namespace intermediate {
             bool eof() const {
                 const auto token = peek_view(0);
                 return !token || token->token.kind == eof_kind;
+            }
+
+            bool source_directives_are_allowed() const noexcept { return source_directives_allowed; }
+            SourceDirectiveContextScope source_directives(bool allowed) {
+                return SourceDirectiveContextScope(*this, allowed);
             }
 
             frontend::Token peek() const {
@@ -423,6 +452,7 @@ namespace intermediate {
             std::vector<frontend::Token> current_fragments;
             usize current_fragment_index = 0;
             std::optional<usize> last_consumed_end;
+            bool source_directives_allowed = false;
 
             const TokenDecompositionRule* find_decomposition(const frontend::Token& token) const {
                 for (auto rule = token_decomposition_rules.rbegin(); rule != token_decomposition_rules.rend(); ++rule) {
@@ -1078,6 +1108,7 @@ namespace intermediate {
 
         template <typename AST, typename State>
         core::Result<void> evaluate(grammar::CompoundBlock, Parser& parser, AST& ast, State&, std::vector<Expr::ID>& body) {
+            auto source_directives = parser.source_directives(false);
             auto open = parser.expect(frontend::Token::Kind::punc_lbrace);
             if (!open) {
                 return std::unexpected(open.error());
@@ -1361,6 +1392,7 @@ namespace intermediate {
     void parse_into(const frontend::TokenBuffer& tokens, AbstractSyntaxTree<Exprs...>& ast, core::Diagnostics& diagnostics,
                     core::SourceFileId source_file = {}) {
         detail::Parser parser(tokens, diagnostics, source_file);
+        auto source_directives = parser.source_directives(true);
 
         while (!parser.eof()) {
             const core::SourceSpan start_span = parser.current_span();
@@ -1376,7 +1408,9 @@ namespace intermediate {
                         if constexpr (std::is_same_v<Exprs, VariableDecl> || std::is_same_v<Exprs, VariableDeclGroup> ||
                                       std::is_same_v<Exprs, ClassDecl> || std::is_same_v<Exprs, TypeAliasDecl> ||
                                       std::is_same_v<Exprs, ConceptDecl> || std::is_same_v<Exprs, FunctionDecl> ||
-                                      std::is_same_v<Exprs, OperatorDecl> || std::is_same_v<Exprs, ExternalFunctionDecl>) {
+                                      std::is_same_v<Exprs, OperatorDecl> || std::is_same_v<Exprs, ExternalFunctionDecl> ||
+                                      std::is_same_v<Exprs, SourceDirective> || std::is_same_v<Exprs, ExportDecl> ||
+                                      std::is_same_v<Exprs, ModuleDecl>) {
                             top_level_declaration = top_level_declaration || ast.template is<Exprs>(*parsed);
                         }
                     }(),
@@ -1385,6 +1419,8 @@ namespace intermediate {
                     const core::SourceSpan span = parsed->span.length > 0 ? parsed->span : start_span;
                     parser.report(
                         core::Error(core::ErrorCode::UnexpectedToken, span, "Expected a declaration at file scope"));
+                } else {
+                    ast.top_level_declarations.push_back(*parsed);
                 }
             }
             if (!parser.eof() && parser.position() == before) {

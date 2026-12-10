@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -67,7 +69,12 @@ namespace frontend {
             return files[id.index()];
         }
 
+        std::vector<SourceFile>& all() noexcept { return files; }
         const std::vector<SourceFile>& all() const noexcept { return files; }
+        std::optional<core::SourceFileId> find(const std::filesystem::path& canonical_path) const {
+            const auto found = files_by_path.find(canonical_path);
+            return found == files_by_path.end() ? std::nullopt : std::optional<core::SourceFileId>(found->second);
+        }
         StringInterner& string_interner() noexcept { return *interner; }
         usize size() const noexcept { return files.size(); }
 
@@ -76,5 +83,111 @@ namespace frontend {
         std::vector<SourceFile> files;
         std::unordered_map<std::filesystem::path, core::SourceFileId> files_by_path;
     };
+
+    inline std::string source_path_to_utf8(const std::filesystem::path& path) {
+        const std::u8string utf8 = path.u8string();
+        return std::string(reinterpret_cast<const char*>(utf8.data()), utf8.size());
+    }
+
+    inline void render_source_diagnostics(const SourceFileTable& files, const core::Diagnostics& diagnostics,
+                                          std::ostream& out, core::DiagnosticOptions options = {}) {
+        if (files.all().empty()) {
+            core::render_diagnostics({}, {}, diagnostics, out, options);
+            return;
+        }
+
+        const core::SourceFileId fallback_file = files.all().front().id;
+        std::vector<std::string> json_items;
+        bool rendered_text = false;
+        for (const SourceFile& file : files.all()) {
+            core::Diagnostics local;
+            for (const core::Error& error : diagnostics.errors) {
+                const core::SourceFileId error_file = error.span().file ? error.span().file : fallback_file;
+                if (error_file == file.id) {
+                    local.errors.push_back(error);
+                }
+            }
+            for (const core::Warning& warning : diagnostics.warnings) {
+                const core::SourceFileId warning_file = warning.span.file ? warning.span.file : fallback_file;
+                if (warning_file == file.id) {
+                    local.warnings.push_back(warning);
+                }
+            }
+            if (!local.has_errors() && !local.has_warnings()) {
+                continue;
+            }
+
+            core::DiagnosticOptions local_options = options;
+            local_options.failure_message = {};
+            std::ostringstream rendered;
+            core::render_diagnostics(file.contents, source_path_to_utf8(file.canonical_path), local, rendered, local_options,
+                                     file.highlights);
+            if (options.format == core::DiagnosticFormat::json) {
+                constexpr std::string_view prefix = "{\"diagnostics\":[";
+                const std::string text = rendered.str();
+                const usize begin = text.find(prefix);
+                const usize end = text.rfind("],\"success\":");
+                if (begin != std::string::npos && end != std::string::npos && end >= begin + prefix.size()) {
+                    json_items.push_back(text.substr(begin + prefix.size(), end - begin - prefix.size()));
+                }
+            } else {
+                if (rendered_text) {
+                    out << '\n';
+                }
+                out << rendered.str();
+                rendered_text = true;
+            }
+        }
+
+        if (options.format != core::DiagnosticFormat::json) {
+            if (!rendered_text && !options.failure_message.empty()) {
+                const SourceFile& file = files.all().front();
+                core::render_diagnostics(file.contents, source_path_to_utf8(file.canonical_path), diagnostics, out, options,
+                                         file.highlights);
+            }
+            return;
+        }
+
+        out << "{\"diagnostics\":[";
+        bool first = true;
+        for (const std::string& items : json_items) {
+            if (items.empty()) {
+                continue;
+            }
+            if (!first) {
+                out << ',';
+            }
+            out << items;
+            first = false;
+        }
+        out << "],\"success\":" << (diagnostics.has_errors() || !options.failure_message.empty() ? "false" : "true");
+        if (!options.failure_message.empty()) {
+            std::string escaped;
+            for (const char character : options.failure_message) {
+                switch (character) {
+                case '"':
+                    escaped += "\\\"";
+                    break;
+                case '\\':
+                    escaped += "\\\\";
+                    break;
+                case '\n':
+                    escaped += "\\n";
+                    break;
+                case '\r':
+                    escaped += "\\r";
+                    break;
+                case '\t':
+                    escaped += "\\t";
+                    break;
+                default:
+                    escaped.push_back(character);
+                    break;
+                }
+            }
+            out << ",\"error\":\"" << escaped << '"';
+        }
+        out << "}\n";
+    }
 
 } // namespace frontend

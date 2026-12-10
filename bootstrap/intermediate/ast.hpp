@@ -108,6 +108,8 @@ namespace intermediate {
       public:
         using Types = std::tuple<Exprs...>;
 
+        std::vector<Expr::ID> top_level_declarations;
+
         template <typename T>
         static consteval usize type_index() {
             static_assert((std::is_same_v<T, Exprs> || ...), "Unregistered expression type");
