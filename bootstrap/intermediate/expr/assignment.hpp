@@ -8,6 +8,7 @@ namespace intermediate {
         Expr::ID target{};
         frontend::Token::Kind operation = frontend::Token::Kind::punc_equal;
         Expr::ID value{};
+        std::optional<FunctionDeclId> selected_function;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };

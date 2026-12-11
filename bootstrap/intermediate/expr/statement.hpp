@@ -2,6 +2,8 @@
 
 #include "intermediate/parser.hpp"
 
+#include <string>
+
 #include <optional>
 #include <vector>
 
@@ -55,6 +57,44 @@ namespace intermediate {
                 return std::unexpected(semicolon.error());
             }
             return ast.template emplace<AbandonStmt>(AbandonStmt{*value});
+        }
+    };
+
+    struct RaiseStmt {
+        Expr::ID value{};
+
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_raise>();
+
+        template <typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            auto keyword = parser.expect(frontend::Token::Kind::kw_raise);
+            if (!keyword) return std::unexpected(keyword.error());
+            auto value = detail::parse_expression(parser, ast);
+            if (!value) return std::unexpected(value.error());
+            auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+            if (!semicolon) return std::unexpected(semicolon.error());
+            return ast.template emplace<RaiseStmt>(RaiseStmt{*value});
+        }
+    };
+
+    struct YieldStmt {
+        std::optional<Expr::ID> value;
+
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_yield>();
+
+        template <typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            auto keyword = parser.expect(frontend::Token::Kind::kw_yield);
+            if (!keyword) return std::unexpected(keyword.error());
+            YieldStmt statement;
+            if (!parser.check(frontend::Token::Kind::punc_semicolon)) {
+                auto value = detail::parse_expression(parser, ast);
+                if (!value) return std::unexpected(value.error());
+                statement.value = *value;
+            }
+            auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+            if (!semicolon) return std::unexpected(semicolon.error());
+            return ast.template emplace<YieldStmt>(std::move(statement));
         }
     };
 
@@ -388,11 +428,29 @@ namespace intermediate {
                     return true;
                 }
             }
-            if (*kind != frontend::Token::Kind::identifier ||
-                !is_declared_class_type(ast, parser.token_buffer(), parser.text(parser.peek(offset)))) {
+            if (*kind != frontend::Token::Kind::identifier) {
                 return false;
             }
             usize lookahead = offset + 1;
+            std::string type_name(parser.text(parser.peek(offset)));
+            bool explicitly_qualified = false;
+            while (parser.peek_kind(lookahead) == frontend::Token::Kind::punc_coloncolon &&
+                   parser.peek_kind(lookahead + 1) == frontend::Token::Kind::identifier) {
+                type_name += "::";
+                type_name += parser.text(parser.peek(lookahead + 1));
+                lookahead += 2;
+                explicitly_qualified = true;
+            }
+            bool known_type = is_declared_class_type(ast, parser.token_buffer(), type_name) ||
+                              parser.find_template_parameter(parser.peek(offset).text).has_value();
+            if (explicitly_qualified) {
+                for (const TypeAliasDecl& alias : ast.template pool<TypeAliasDecl>()) {
+                    known_type = known_type || parser.token_buffer().string_interner().find(alias.symbol) == type_name;
+                }
+            }
+            if (!known_type) {
+                return false;
+            }
             const auto after_template_arguments = skip_type_template_arguments(parser, lookahead);
             if (!after_template_arguments) {
                 return false;
@@ -449,6 +507,12 @@ namespace intermediate {
             }
             if (*kind == frontend::Token::Kind::kw_return) {
                 return ReturnStmt::parse(parser, ast);
+            }
+            if (*kind == frontend::Token::Kind::kw_raise) {
+                return RaiseStmt::parse(parser, ast);
+            }
+            if (*kind == frontend::Token::Kind::kw_yield) {
+                return YieldStmt::parse(parser, ast);
             }
 
             if (starts_variable_declaration(parser, ast)) {

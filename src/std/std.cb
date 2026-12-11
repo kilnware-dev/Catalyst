@@ -1,4 +1,16 @@
+
+include "error.cb";
+include "memory.cb";
+include "string.cb";
+include "error.cb";
+include "clib.cb";
+include "vector.cb";
+
 module std {
-	include "error.cb";
-	include "string.cb";
+	import "clib.cb";
+	import "error.cb";
+	import "memory.cb";
+	import "string.cb";
+	import "vector.cb";
 }
+

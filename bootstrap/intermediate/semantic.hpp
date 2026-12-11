@@ -12,6 +12,7 @@
 #include "expr/function.hpp"
 #include "expr/integer.hpp"
 #include "expr/member.hpp"
+#include "expr/new.hpp"
 #include "expr/name.hpp"
 #include "expr/return.hpp"
 #include "expr/string.hpp"
@@ -40,7 +41,9 @@ namespace intermediate {
 
         template <typename AST>
         inline bool is_expression(const AST& ast, Expr::ID expression) {
-            return ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
+            return ast.template is<IntegerExpr>(expression) || ast.template is<NullptrExpr>(expression) ||
+                   ast.template is<NewExpr>(expression) ||
+                   ast.template is<BooleanExpr>(expression) ||
                    ast.template is<FalseExpr>(expression) || ast.template is<StringExpr>(expression) ||
                    ast.template is<InitializerListExpr>(expression) || ast.template is<NameExpr>(expression) ||
                    ast.template is<CallExpr>(expression) || ast.template is<OperatorCallExpr>(expression) ||
@@ -65,6 +68,7 @@ namespace intermediate {
         struct FunctionSignature {
             std::optional<ir::ClassId> owner;
             frontend::Token::Symbol name;
+            MemberAccess access = MemberAccess::none;
             std::optional<frontend::Token::Kind> operator_kind;
             std::vector<ParameterSignature> parameters;
             bool is_constructor = false;
@@ -80,6 +84,7 @@ namespace intermediate {
             usize operator()(const FunctionSignature& signature) const noexcept {
                 usize result = frontend::Token::Symbol::Hash{}(signature.name);
                 combine(result, signature.owner ? ir::ClassId::Hash{}(*signature.owner) : 0);
+                combine(result, static_cast<usize>(signature.access));
                 combine(result, signature.operator_kind ? static_cast<usize>(*signature.operator_kind) : 0);
                 combine(result, signature.is_constructor);
                 combine(result, signature.is_destructor);
@@ -145,6 +150,7 @@ namespace intermediate {
                     type.unresolved_name = syntax.symbol;
                 }
                 type.pointer_depth = syntax.pointer_depth;
+                type.reference_kind = syntax.reference_kind;
                 type.qualifiers.object_constness = syntax.qualifiers.object_constness;
                 type.qualifiers.access = syntax.qualifiers.access;
                 type.qualifiers.shape = syntax.qualifiers.shape;
@@ -158,6 +164,32 @@ namespace intermediate {
 
             bool same_base_type(const TypeSyntax& left, const TypeSyntax& right) {
                 return intern(normalize_base(left)) == intern(normalize_base(right));
+            }
+
+            bool is_public_unambiguous_base(const TypeSyntax& derived, const TypeSyntax& base) const {
+                const auto derived_id = class_ids.find(derived.symbol);
+                const auto base_id = class_ids.find(base.symbol);
+                if (derived_id == class_ids.end() || base_id == class_ids.end()) return false;
+                usize paths = 0;
+                bool every_path_public = true;
+                std::unordered_set<ir::ClassId, ir::ClassId::Hash> active;
+                auto visit = [&](auto&& self, ir::ClassId current, bool public_path) -> void {
+                    if (!active.insert(current).second) return;
+                    const ir::Class* declaration = program.find_class(current);
+                    if (!declaration) { active.erase(current); return; }
+                    for (const ir::ClassBase& direct : declaration->bases) {
+                        const bool next_public = public_path && direct.is_public;
+                        if (direct.class_type == base_id->second) {
+                            ++paths;
+                            every_path_public = every_path_public && next_public;
+                        } else {
+                            self(self, direct.class_type, next_public);
+                        }
+                    }
+                    active.erase(current);
+                };
+                visit(visit, derived_id->second, true);
+                return paths == 1 && every_path_public;
             }
 
             std::optional<TypeSyntax> syntax(ir::TypeId id) const {
@@ -275,6 +307,7 @@ namespace intermediate {
 
             static TypeSyntax normalize_base(TypeSyntax type) {
                 type.pointer_depth = 0;
+                type.reference_kind = ReferenceKind::none;
                 type.qualifiers = {};
                 type.binding_constness = BindingConstness::mutable_binding;
                 type.array_extents.clear();
@@ -323,6 +356,7 @@ namespace intermediate {
                                            std::string(interner.find(declaration.name)));
                 }
             }
+
             std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> pack_parameters;
             const auto collect_pack_parameters = [&](const auto& declarations) {
                 for (const auto& declaration : declarations) {
@@ -564,6 +598,12 @@ namespace intermediate {
                 }
                 if (!canonicalize_type(declaration.return_type, declaration.name_span, 0)) {
                     return diagnostics;
+                }
+                for (TypeSyntax& alternative : declaration.return_alternatives) {
+                    if (!canonicalize_type(alternative, declaration.name_span, 0)) return diagnostics;
+                }
+                for (TypeSyntax& failure : declaration.constructor_failures) {
+                    if (!canonicalize_type(failure, declaration.name_span, 0)) return diagnostics;
                 }
                 for (FunctionParameter& parameter : declaration.parameters) {
                     if (!canonicalize_type(parameter.type, parameter.span, 0)) {
@@ -942,7 +982,12 @@ namespace intermediate {
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 specialize_type(function.return_type, function.name_span, 0);
                 for (FunctionParameter& parameter : function.parameters) {
-                    specialize_type(parameter.type, parameter.span, 0);
+                    const bool injected_class_name = function.owner_class &&
+                        class_templates.contains(*function.owner_class) &&
+                        parameter.type.symbol == *function.owner_class && parameter.type.type_arguments.empty();
+                    if (!injected_class_name) {
+                        specialize_type(parameter.type, parameter.span, 0);
+                    }
                 }
             }
             for (VariableDecl& declaration : ast.template pool<VariableDecl>()) {
@@ -1113,6 +1158,12 @@ namespace intermediate {
                 !source.qualifiers.object_is_const() && target.qualifiers.object_is_const()) {
                 return 2;
             }
+            if (source.pointer_depth == 1 && target.pointer_depth == 1 && source.array_extents.empty() &&
+                target.array_extents.empty() && source.builtin == BuiltinType::none &&
+                target.builtin == BuiltinType::none && source.qualifiers.object_is_const() <=
+                    target.qualifiers.object_is_const() && types.is_public_unambiguous_base(source, target)) {
+                return 2;
+            }
             if (target.qualifiers.is_slice() && source.array_extents.size() == target.array_extents.size() + 1 &&
                 std::equal(target.array_extents.begin(), target.array_extents.end(), source.array_extents.begin() + 1) &&
                 target.pointer_depth == source.pointer_depth && types.same_base_type(target, source) &&
@@ -1174,6 +1225,119 @@ namespace intermediate {
                 }
                 if (declaration.is_definition && !defined_classes.insert(declaration.symbol).second) {
                     add_semantic_error(diagnostics, declaration.name_span, "Duplicate class definition: " + name);
+                }
+            }
+
+            for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
+                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> direct_bases;
+                for (const BaseClassDecl& base : declaration.base_classes) {
+                    const auto target = classes.find(base.type.symbol);
+                    if (target == classes.end() || !target->second->is_definition ||
+                        !base.type.type_arguments.empty()) {
+                        add_semantic_error(diagnostics, base.span,
+                                           "A base type must name a defined, non-template class");
+                    } else if (base.type.symbol == declaration.symbol) {
+                        add_semantic_error(diagnostics, base.span, "A class cannot derive from itself");
+                    } else if (!direct_bases.insert(base.type.symbol).second) {
+                        add_semantic_error(diagnostics, base.span, "A base class may be listed only once");
+                    }
+                }
+            }
+            for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
+                for (const BaseClassDecl& base : declaration.base_classes) {
+                    const auto base_declaration = classes.find(base.type.symbol);
+                    if (base_declaration == classes.end()) continue;
+                    for (const MemberFunctionDecl& method : base_declaration->second->member_functions) {
+                        const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                        if (candidate.is_destructor && method.access == MemberAccess::private_access) {
+                            add_semantic_error(diagnostics, base.span,
+                                               "A direct base destructor must be accessible from the derived class");
+                        }
+                    }
+                }
+                for (const BaseUsingDecl& using_decl : declaration.base_usings) {
+                    std::vector<std::vector<usize>> base_paths;
+                    std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active_paths;
+                    auto find_base_paths = [&](auto&& self, const ClassDecl& current,
+                                               std::vector<usize>& path) -> void {
+                        if (!active_paths.insert(current.symbol).second) return;
+                        for (usize index = 0; index < current.base_classes.size(); ++index) {
+                            const BaseClassDecl& base = current.base_classes[index];
+                            path.push_back(index);
+                            if (base.type.symbol == using_decl.base) base_paths.push_back(path);
+                            else if (const auto next = classes.find(base.type.symbol); next != classes.end()) {
+                                self(self, *next->second, path);
+                            }
+                            path.pop_back();
+                        }
+                        active_paths.erase(current.symbol);
+                    };
+                    std::vector<usize> base_path;
+                    find_base_paths(find_base_paths, declaration, base_path);
+                    if (base_paths.empty()) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "A base using-declaration must name an accessible base class");
+                        continue;
+                    }
+                    if (base_paths.size() != 1) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "The selected base subobject is ambiguous");
+                        continue;
+                    }
+                    bool accessible_path = true;
+                    const ClassDecl* path_owner = &declaration;
+                    for (usize depth = 0; depth < base_paths.front().size(); ++depth) {
+                        const usize index = base_paths.front()[depth];
+                        if (depth > 0 && path_owner->base_classes[index].access == MemberAccess::private_access) {
+                            accessible_path = false;
+                        }
+                        const auto next = classes.find(path_owner->base_classes[index].type.symbol);
+                        path_owner = next == classes.end() ? nullptr : next->second;
+                        if (!path_owner) break;
+                    }
+                    if (!accessible_path || !path_owner) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "The selected base class is inaccessible here");
+                        continue;
+                    }
+                    const auto base = classes.find(using_decl.base);
+                    if (base == classes.end()) continue;
+                    if (interner.find(using_decl.member) == interner.find(base->second->name)) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "Constructor inheritance is not supported");
+                        continue;
+                    }
+                    usize declarations_found = 0;
+                    std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active_lookup;
+                    auto count_named = [&](auto&& self, const ClassDecl& current) -> void {
+                        if (!active_lookup.insert(current.symbol).second) return;
+                        bool found_here = false;
+                        for (const DataMemberDecl& member : current.data_members) {
+                            found_here = found_here || (!member.is_static && member.name == using_decl.member);
+                        }
+                        for (const MemberFunctionDecl& method : current.member_functions) {
+                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                            found_here = found_here || (!candidate.is_constructor && !candidate.is_destructor &&
+                                                        candidate.name == using_decl.member);
+                        }
+                        if (found_here) {
+                            ++declarations_found;
+                        } else {
+                            for (const BaseClassDecl& parent : current.base_classes) {
+                                const auto parent_entry = classes.find(parent.type.symbol);
+                                if (parent_entry != classes.end()) self(self, *parent_entry->second);
+                            }
+                        }
+                        active_lookup.erase(current.symbol);
+                    };
+                    count_named(count_named, *base->second);
+                    if (declarations_found == 0) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "The named member was not found in the selected base class");
+                    } else if (declarations_found > 1) {
+                        add_semantic_error(diagnostics, using_decl.span,
+                                           "The named member is ambiguous in the selected base class");
+                    }
                 }
             }
 
@@ -1662,8 +1826,13 @@ namespace intermediate {
                         if (requirement.kind == ir::OperationRequirement::Kind::operator_overload) {
                             return is_supported_binary_operator_requirement(requirement);
                         }
-                        if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
-                            !requirement.return_type || requirement.member_owner->pointer_depth != 0 ||
+                        if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.return_type) {
+                            return false;
+                        }
+                        if (!requirement.member_owner) {
+                            return true;
+                        }
+                        if (requirement.member_owner->pointer_depth != 0 ||
                             !requirement.member_owner->array_extents.empty() ||
                             !requirement.member_owner->type_arguments.empty() ||
                             requirement.member_owner->qualifiers.has_value()) {
@@ -1702,11 +1871,39 @@ namespace intermediate {
             const auto same_type = [&](const TypeSyntax& left, const TypeSyntax& right) {
                 return type_identity.same_type(left, right);
             };
+            const auto ast_public_base_conversion = [&](const TypeSyntax& source, const TypeSyntax& target) {
+                if (source.pointer_depth != 1 || target.pointer_depth != 1 || !source.array_extents.empty() ||
+                    !target.array_extents.empty() || source.builtin != BuiltinType::none ||
+                    target.builtin != BuiltinType::none || source.qualifiers.object_is_const() >
+                        target.qualifiers.object_is_const()) return false;
+                usize paths = 0;
+                bool every_path_public = true;
+                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active;
+                auto visit = [&](auto&& self, frontend::Token::Symbol current, bool public_path) -> void {
+                    if (!active.insert(current).second) return;
+                    const auto declaration = classes.find(current);
+                    if (declaration == classes.end()) { active.erase(current); return; }
+                    for (const BaseClassDecl& base : declaration->second->base_classes) {
+                        const bool next_public = public_path && base.access == MemberAccess::public_access;
+                        if (base.type.symbol == target.symbol) {
+                            ++paths;
+                            every_path_public = every_path_public && next_public;
+                        } else {
+                            self(self, base.type.symbol, next_public);
+                        }
+                    }
+                    active.erase(current);
+                };
+                visit(visit, source.symbol, true);
+                return paths == 1 && every_path_public;
+            };
             const auto implicit_conversion_rank = [&](const TypeSyntax& source, const TypeSyntax& target) {
-                return detail::implicit_conversion_rank(source, target, type_identity);
+                if (const auto rank = detail::implicit_conversion_rank(source, target, type_identity)) return rank;
+                if (ast_public_base_conversion(source, target)) return std::optional<int>(2);
+                return std::optional<int>();
             };
             const auto implicitly_convertible = [&](const TypeSyntax& source, const TypeSyntax& target) {
-                return detail::implicitly_convertible(source, target, type_identity);
+                return implicit_conversion_rank(source, target).has_value();
             };
             const auto supported_explicit_cast = [&](const TypeSyntax& source, const TypeSyntax& target) {
                 return detail::supported_explicit_cast(source, target, type_identity);
@@ -2241,16 +2438,15 @@ namespace intermediate {
                 }
                 return signature;
             };
-            const auto function_ids = [&] {
-                std::unordered_map<const FunctionDecl*, FunctionDeclId> ids;
+            const auto function_id = [&](const FunctionDecl& function) {
                 const auto& declarations = ast.template pool<FunctionDecl>();
-                ids.reserve(declarations.size());
                 for (usize index = 0; index < declarations.size(); ++index) {
-                    ids.emplace(&declarations[index], FunctionDeclId{static_cast<u32>(index + 1)});
+                    if (&declarations[index] == &function) {
+                        return FunctionDeclId{static_cast<u32>(index + 1)};
+                    }
                 }
-                return ids;
-            }();
-            const auto function_id = [&](const FunctionDecl& function) { return function_ids.at(&function); };
+                throw std::logic_error("Function declaration is not in the AST pool");
+            };
             const auto validate_template_defaults = [&](const FunctionDecl& function) {
                 std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> visible_parameters;
                 bool valid = true;
@@ -2317,7 +2513,8 @@ namespace intermediate {
                         continue;
                     }
                     if (!function.is_destructor) {
-                        const FunctionSignature signature = signature_of(function);
+                        FunctionSignature signature = signature_of(function);
+                        signature.access = method.access;
                         const auto [existing, inserted] = method_signatures.emplace(
                             signature, std::pair<const FunctionDecl*, MemberAccess>(&function, method.access));
                         if (!inserted) {
@@ -2338,9 +2535,16 @@ namespace intermediate {
                     std::unordered_set<std::string> initialized_members;
                     for (const MemberInitializer& initializer : function.member_initializers) {
                         const std::string member_name(interner.find(initializer.member));
+                        std::string initialization_key = member_name;
+                        initialization_key += initializer.access
+                                                 ? std::format("#{}", static_cast<unsigned>(*initializer.access))
+                                                 : "#unqualified";
                         const auto member = std::find_if(
                             declaration.data_members.begin(), declaration.data_members.end(),
-                            [&](const DataMemberDecl& candidate) { return interner.find(candidate.name) == member_name; });
+                            [&](const DataMemberDecl& candidate) {
+                                return interner.find(candidate.name) == member_name &&
+                                       (!initializer.access || candidate.access == *initializer.access);
+                            });
                         if (member == declaration.data_members.end()) {
                             add_semantic_error(diagnostics, initializer.span,
                                                "Constructor initializer names no data member: " + member_name);
@@ -2348,9 +2552,23 @@ namespace intermediate {
                             add_semantic_error(diagnostics, initializer.span,
                                                "A constructor initializer must name a non-static data member");
                         }
-                        if (!initialized_members.insert(member_name).second) {
+                        if (!initialized_members.insert(std::move(initialization_key)).second) {
                             add_semantic_error(diagnostics, initializer.span,
                                                "A data member cannot be initialized more than once");
+                        }
+                    }
+                    std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> initialized_bases;
+                    for (const BaseInitializer& initializer : function.base_initializers) {
+                        const auto direct = std::find_if(
+                            declaration.base_classes.begin(), declaration.base_classes.end(),
+                            [&](const BaseClassDecl& base) { return base.type.symbol == initializer.type.symbol; });
+                        if (direct == declaration.base_classes.end()) {
+                            add_semantic_error(diagnostics, initializer.span,
+                                               "A base initializer must name a direct base class");
+                        }
+                        if (!initialized_bases.insert(initializer.type.symbol).second) {
+                            add_semantic_error(diagnostics, initializer.span,
+                                               "A direct base cannot be initialized more than once");
                         }
                     }
                 }
@@ -2359,6 +2577,17 @@ namespace intermediate {
             std::unordered_map<frontend::Token::Symbol, unsigned char, frontend::Token::Symbol::Hash> layout_states;
             std::function<void(const ClassDecl&)> visit_layout = [&](const ClassDecl& declaration) {
                 layout_states[declaration.symbol] = 1;
+                for (const BaseClassDecl& base : declaration.base_classes) {
+                    const auto dependency = classes.find(base.type.symbol);
+                    if (dependency == classes.end() || !dependency->second->is_definition) continue;
+                    const unsigned char state = layout_states[base.type.symbol];
+                    if (state == 1) {
+                        add_semantic_error(diagnostics, base.span,
+                                           "Cyclic class inheritance involving " + base.type.name);
+                    } else if (state == 0) {
+                        visit_layout(*dependency->second);
+                    }
+                }
                 for (const DataMemberDecl& member : declaration.data_members) {
                     if (member.type.pointer_depth != 0) {
                         continue;
@@ -2404,6 +2633,13 @@ namespace intermediate {
             };
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
+                if (!function.is_template_instance && function.owner_class &&
+                    classes.contains(*function.owner_class) &&
+                    !classes.at(*function.owner_class)->template_parameters.empty()) {
+                    // Keep dependent class-template members in the AST. They are checked when the
+                    // compiler can instantiate the owning class template.
+                    continue;
+                }
                 if (function.is_template_instance) {
                     if (!supported_type(function.return_type, true, classes)) {
                         add_semantic_error(diagnostics, function.name_span,
@@ -2666,11 +2902,19 @@ namespace intermediate {
             }
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
-                if (!function.is_definition || !function.template_parameters.empty() || function.constraint) {
+                const bool dependent_class_member = function.owner_class && classes.contains(*function.owner_class) &&
+                    !classes.at(*function.owner_class)->template_parameters.empty();
+                if (!function.is_definition || !function.template_parameters.empty() || function.constraint ||
+                    dependent_class_member) {
                     continue;
                 }
 
                 const std::string function_name(interner.find(function.name));
+                const auto matches_function_result = [&](const TypeSyntax& result) {
+                    if (same_type(result, function.return_type)) return true;
+                    return std::any_of(function.return_alternatives.begin(), function.return_alternatives.end(),
+                                       [&](const TypeSyntax& alternative) { return same_type(result, alternative); });
+                };
                 std::unordered_map<std::string, TypeSyntax> locals;
                 std::unordered_set<std::string> abandoned_locals;
                 std::unordered_set<std::string> diagnosed_abandoned_uses;
@@ -3300,12 +3544,82 @@ namespace intermediate {
                                           "requires an exact visible binary '+' operation with the declared result type");
                                 return failure;
                             }
-                            if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.member_owner ||
-                                !requirement.return_type) {
+                            if (requirement.kind != ir::OperationRequirement::Kind::function || !requirement.return_type) {
                                 ConstraintEvaluation unsupported;
                                 add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
-                                          "only qualified member function requirements are implemented");
+                                          "the function requirement has no return type");
                                 return unsupported;
+                            }
+
+                            if (!requirement.member_owner) {
+                                std::vector<ir::TypeId> required_parameters;
+                                required_parameters.reserve(requirement.parameter_types.size());
+                                for (const ir::TypePattern& parameter : requirement.parameter_types) {
+                                    const auto resolved = program.substitute_type(parameter, concept_substitution);
+                                    if (!resolved) {
+                                        ConstraintEvaluation unsupported;
+                                        add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                                  "a required free-function parameter type could not be substituted");
+                                        return unsupported;
+                                    }
+                                    required_parameters.push_back(*resolved);
+                                }
+                                const auto required_return =
+                                    program.substitute_type(*requirement.return_type, concept_substitution);
+                                if (!required_return) {
+                                    ConstraintEvaluation unsupported;
+                                    add_cause(unsupported, requirement, ConstraintEvaluation::Status::unsupported,
+                                              "the required free-function result type could not be substituted");
+                                    return unsupported;
+                                }
+                                bool found_match = false;
+                                bool found_ambiguous_match = false;
+                                const auto overload_set = functions_by_name.find(requirement.name);
+                                if (overload_set != functions_by_name.end()) {
+                                    std::unordered_set<FunctionSignature, FunctionSignatureHash> exact_signatures;
+                                    for (const FunctionDecl* candidate : overload_set->second) {
+                                        if (candidate->owner_class || candidate->has_object_parameter || candidate->is_variadic ||
+                                            !candidate->template_parameters.empty() || candidate->constraint ||
+                                            candidate->parameters.size() != required_parameters.size() ||
+                                            type_identity.intern(candidate->return_type) != *required_return) {
+                                            continue;
+                                        }
+                                        if (candidate->name_span.file == declaration.name_span.file &&
+                                            candidate->name_span.offset >= declaration.name_span.offset) {
+                                            continue;
+                                        }
+                                        if (function_visibility) {
+                                            const auto entity = function_entity_declarations.find(candidate);
+                                            const std::vector<const FunctionDecl*> declarations =
+                                                entity == function_entity_declarations.end()
+                                                    ? std::vector<const FunctionDecl*>{candidate}
+                                                    : entity->second;
+                                            if (!function_visibility(*candidate, declarations, requirement.span)) continue;
+                                        }
+                                        bool matches = true;
+                                        for (usize index = 0; index < required_parameters.size(); ++index) {
+                                            matches = matches &&
+                                                      type_identity.intern(candidate->parameters[index].type) ==
+                                                          required_parameters[index];
+                                        }
+                                        if (matches && exact_signatures.insert(signature_of(*candidate)).second) {
+                                            found_match = true;
+                                        }
+                                    }
+                                    found_ambiguous_match = exact_signatures.size() > 1;
+                                }
+                                if (found_ambiguous_match) {
+                                    ConstraintEvaluation failure;
+                                    add_cause(failure, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                              "the required free function is ambiguous");
+                                    return failure;
+                                }
+                                if (found_match) return {};
+                                ConstraintEvaluation failure;
+                                add_cause(failure, requirement, ConstraintEvaluation::Status::unsatisfied,
+                                          std::format("requires free function '{}' with the declared signature",
+                                                      interner.find(requirement.name)));
+                                return failure;
                             }
 
                             const auto owner_type = program.substitute_type(*requirement.member_owner, concept_substitution);
@@ -3598,6 +3912,23 @@ namespace intermediate {
                     }
                     return expression.span;
                 };
+                const auto is_derived_from = [&](auto&& self, frontend::Token::Symbol derived,
+                                                 frontend::Token::Symbol base,
+                                                 std::unordered_set<frontend::Token::Symbol,
+                                                                    frontend::Token::Symbol::Hash>& active) -> bool {
+                    if (derived == base) return true;
+                    if (!active.insert(derived).second) return false;
+                    const auto declaration = classes.find(derived);
+                    if (declaration == classes.end()) return false;
+                    for (const BaseClassDecl& direct : declaration->second->base_classes) {
+                        if (direct.type.symbol == base || self(self, direct.type.symbol, base, active)) {
+                            active.erase(derived);
+                            return true;
+                        }
+                    }
+                    active.erase(derived);
+                    return false;
+                };
                 const auto operator_is_accessible = [&](const FunctionDecl& candidate, Expr::ID expression) {
                     if (!candidate.owner_class) {
                         return true;
@@ -3623,7 +3954,21 @@ namespace intermediate {
                     }
                     return true;
                 };
+                std::function<void(VariableDecl&, const std::vector<Expr::ID>&, bool, bool,
+                                   const std::vector<bool>*)> select_constructor;
                 compute_expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
+                    if (ast.template is<NullptrExpr>(expression)) {
+                        TypeSyntax type{BuiltinType::void_type};
+                        type.pointer_depth = 1;
+                        type.qualifiers.object_constness = ObjectConstness::mutable_object;
+                        type.qualifiers.access = AccessQualification::mutable_access;
+                        return type;
+                    }
+                    if (ast.template is<NewExpr>(expression)) {
+                        TypeSyntax type = ast.template get<NewExpr>(expression).type;
+                        type.reference_kind = ReferenceKind::ordinary;
+                        return type;
+                    }
                     if (ast.template is<CastExpr>(expression)) {
                         const CastExpr& cast = ast.template get<CastExpr>(expression);
                         const auto source_type = expression_type(cast.operand);
@@ -3640,6 +3985,12 @@ namespace intermediate {
                     }
                     if (ast.template is<BooleanExpr>(expression)) {
                         return TypeSyntax{BuiltinType::bool_type};
+                    }
+                    if (ast.template is<IntegerMetaValueExpr>(expression)) {
+                        return TypeSyntax{ast.template get<IntegerMetaValueExpr>(expression).type};
+                    }
+                    if (ast.template is<TypeTraitExpr>(expression)) {
+                        return TypeSyntax{BuiltinType::usize};
                     }
                     if (ast.template is<NameExpr>(expression)) {
                         const std::string name(interner.find(ast.template get<NameExpr>(expression).name));
@@ -3693,9 +4044,49 @@ namespace intermediate {
                             }
                             return ast.template pool<FunctionDecl>().at(call.selected_function->index()).return_type;
                         }
+                        if (call.selected_constructor_id && call.resolved_return_type) {
+                            return call.resolved_return_type;
+                        }
 
-                        const auto overload_set = functions_by_name.find(call.callee);
+                        auto overload_set = functions_by_name.find(call.callee);
+                        if (overload_set == functions_by_name.end() && !call.explicitly_qualified) {
+                            std::string lookup_name(interner.find(call.callee));
+                            const std::string function_name = lookup_name.substr(lookup_name.rfind("::") == std::string::npos
+                                                                                      ? 0
+                                                                                      : lookup_name.rfind("::") + 2);
+                            while (true) {
+                                const usize last_separator = lookup_name.rfind("::");
+                                if (last_separator == std::string::npos) break;
+                                const std::string namespace_name = lookup_name.substr(0, last_separator);
+                                const usize parent_separator = namespace_name.rfind("::");
+                                lookup_name = (parent_separator == std::string::npos
+                                                   ? std::string{}
+                                                   : namespace_name.substr(0, parent_separator + 2)) +
+                                              function_name;
+                                for (auto candidate = functions_by_name.begin(); candidate != functions_by_name.end();
+                                     ++candidate) {
+                                    if (interner.find(candidate->first) == lookup_name) {
+                                        overload_set = candidate;
+                                        break;
+                                    }
+                                }
+                                if (overload_set != functions_by_name.end()) break;
+                            }
+                        }
                         if (overload_set == functions_by_name.end() || overload_set->second.empty()) {
+                            const auto class_declaration = classes.find(call.callee);
+                            if (class_declaration != classes.end() && class_declaration->second->is_definition) {
+                                VariableDecl construction;
+                                construction.type = TypeSyntax(std::string(interner.find(call.callee)), call.callee);
+                                construction.name_span = call.callee_span;
+                                select_constructor(construction, call.arguments, false, false, &call.mutable_arguments);
+                                if (construction.selected_constructor_id) {
+                                    call.selected_constructor_id = construction.selected_constructor_id;
+                                    call.resolved_return_type = construction.type;
+                                    return construction.type;
+                                }
+                                return std::nullopt;
+                            }
                             report_call_error("Unknown function: " + name);
                             return std::nullopt;
                         }
@@ -4363,19 +4754,127 @@ namespace intermediate {
                             report_call_error("A member call requires a complete class type");
                             return std::nullopt;
                         }
+                        std::vector<MemberAccess> data_lookup_spaces;
+                        std::optional<MemberAccess> root_method_access;
+                        if (call.access) {
+                            data_lookup_spaces.push_back(*call.access);
+                        } else if (function.owner_class) {
+                            data_lookup_spaces = {MemberAccess::private_access, MemberAccess::protected_access,
+                                                  MemberAccess::public_access};
+                        } else {
+                            data_lookup_spaces = {MemberAccess::public_access};
+                        }
+                        for (MemberAccess access_space : data_lookup_spaces) {
+                            const bool data_member_here = std::any_of(
+                                class_decl->second->data_members.begin(), class_decl->second->data_members.end(),
+                                [&](const DataMemberDecl& data) {
+                                    return !data.is_static && data.access == access_space &&
+                                           interner.find(data.name) == interner.find(call.member);
+                                });
+                            if (data_member_here) {
+                                report_call_error("The selected member name denotes a data member, not a function");
+                                return std::nullopt;
+                            }
+                            const bool function_here = std::any_of(
+                                class_decl->second->member_functions.begin(), class_decl->second->member_functions.end(),
+                                [&](const MemberFunctionDecl& method) {
+                                    const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                                    return !candidate.is_constructor && !candidate.is_destructor &&
+                                           method.access == access_space &&
+                                           interner.find(candidate.name) == interner.find(call.member);
+                                });
+                            const bool using_here = std::any_of(
+                                class_decl->second->base_usings.begin(), class_decl->second->base_usings.end(),
+                                [&](const BaseUsingDecl& using_decl) {
+                                    return using_decl.access == access_space &&
+                                           interner.find(using_decl.member) == interner.find(call.member);
+                                });
+                            if (function_here || using_here) {
+                                root_method_access = access_space;
+                                break;
+                            }
+                        }
                         struct Candidate {
                             const FunctionDecl* function;
                             const MemberFunctionDecl* method;
+                            MemberAccess effective_access;
+                            bool accessible;
+                            std::vector<usize> receiver_base_path;
                             std::vector<int> ranks;
                         };
-                        std::vector<const MemberFunctionDecl*> named_methods;
-                        for (const MemberFunctionDecl& method : class_decl->second->member_functions) {
-                            const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                            if (candidate.is_constructor || candidate.is_destructor ||
-                                interner.find(candidate.name) != interner.find(call.member)) {
-                                continue;
+                        struct NamedMethod {
+                            const MemberFunctionDecl* method;
+                            std::vector<usize> path;
+                            MemberAccess effective_access;
+                            bool through_using;
+                        };
+                        std::vector<NamedMethod> named_methods;
+                        auto collect_named_methods = [&](auto&& self, const ClassDecl& current,
+                                                         std::vector<usize>& path,
+                                                         std::unordered_set<frontend::Token::Symbol,
+                                                                            frontend::Token::Symbol::Hash>& active,
+                                                         std::optional<MemberAccess> access_override = std::nullopt,
+                                                         bool through_using = false) -> void {
+                            if (!active.insert(current.symbol).second) return;
+                            bool found_here = false;
+                            for (const MemberFunctionDecl& method : current.member_functions) {
+                                const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                                if (candidate.is_constructor || candidate.is_destructor ||
+                                    interner.find(candidate.name) != interner.find(call.member)) continue;
+                                named_methods.push_back(NamedMethod{&method, path,
+                                                                    access_override.value_or(method.access),
+                                                                    through_using});
+                                found_here = true;
                             }
-                            named_methods.push_back(&method);
+                            bool has_using = false;
+                            for (const BaseUsingDecl& using_decl : current.base_usings) {
+                                if (interner.find(using_decl.member) != interner.find(call.member)) continue;
+                                std::vector<usize> selected_base_path;
+                                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> path_active;
+                                auto find_path = [&](auto&& find_path, const ClassDecl& node,
+                                                     std::vector<usize>& candidate_path) -> bool {
+                                    if (!path_active.insert(node.symbol).second) return false;
+                                    for (usize index = 0; index < node.base_classes.size(); ++index) {
+                                        const BaseClassDecl& direct = node.base_classes[index];
+                                        candidate_path.push_back(index);
+                                        if (direct.type.symbol == using_decl.base ||
+                                            (classes.contains(direct.type.symbol) &&
+                                             find_path(find_path, *classes.at(direct.type.symbol), candidate_path))) {
+                                            path_active.erase(node.symbol);
+                                            return true;
+                                        }
+                                        candidate_path.pop_back();
+                                    }
+                                    path_active.erase(node.symbol);
+                                    return false;
+                                };
+                                if (!find_path(find_path, current, selected_base_path)) continue;
+                                const auto base = classes.find(using_decl.base);
+                                if (base == classes.end()) continue;
+                                path.insert(path.end(), selected_base_path.begin(), selected_base_path.end());
+                                self(self, *base->second, path, active,
+                                     access_override.value_or(using_decl.access), true);
+                                path.resize(path.size() - selected_base_path.size());
+                                has_using = true;
+                            }
+                            if (!found_here && !has_using) {
+                                for (usize index = 0; index < current.base_classes.size(); ++index) {
+                                    const auto base = classes.find(current.base_classes[index].type.symbol);
+                                    if (base == classes.end()) continue;
+                                    path.push_back(index);
+                                    self(self, *base->second, path, active, access_override, through_using);
+                                    path.pop_back();
+                                }
+                            }
+                            active.erase(current.symbol);
+                        };
+                        std::vector<usize> initial_path;
+                        std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active_lookup;
+                        collect_named_methods(collect_named_methods, *class_decl->second, initial_path, active_lookup);
+                        if (root_method_access) {
+                            std::erase_if(named_methods, [&](const NamedMethod& named) {
+                                return named.effective_access != *root_method_access;
+                            });
                         }
                         if (named_methods.empty()) {
                             report_call_error("Unknown class method: " + std::string(interner.find(call.member)));
@@ -4386,12 +4885,57 @@ namespace intermediate {
                         bool missing_mutable_permission = false;
                         const FunctionDecl* mutating_overload = nullptr;
                         std::vector<Candidate> candidates;
-                        std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> seen_functions;
-                        for (const MemberFunctionDecl* method : named_methods) {
+                        for (const NamedMethod& named : named_methods) {
+                            const MemberFunctionDecl* method = named.method;
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method->function);
-                            const bool accessible = method->access == MemberAccess::public_access ||
-                                                    (function.owner_class && candidate.owner_class &&
-                                                     *function.owner_class == *candidate.owner_class);
+                            bool public_path = true;
+                            MemberAccess effective_access = named.effective_access;
+                            std::optional<frontend::Token::Symbol> private_access_owner;
+                            const ClassDecl* path_class = class_decl->second;
+                            for (usize base_index : named.path) {
+                                if (!path_class || base_index >= path_class->base_classes.size()) { public_path = false; break; }
+                                const BaseClassDecl& base = path_class->base_classes[base_index];
+                                public_path = public_path && base.access == MemberAccess::public_access;
+                                if (!named.through_using) {
+                                    if (base.access == MemberAccess::private_access) {
+                                        if (effective_access != MemberAccess::private_access) {
+                                            effective_access = MemberAccess::private_access;
+                                            private_access_owner = path_class->symbol;
+                                        }
+                                    } else if (base.access == MemberAccess::protected_access &&
+                                               effective_access != MemberAccess::private_access) {
+                                        effective_access = MemberAccess::protected_access;
+                                    }
+                                }
+                                const auto next = classes.find(base.type.symbol);
+                                path_class = next == classes.end() ? nullptr : next->second;
+                            }
+                            if (call.access && effective_access != *call.access) continue;
+                            if (!call.access && !function.owner_class && effective_access != MemberAccess::public_access &&
+                                !named.through_using) continue;
+                            if (!call.access && !function.owner_class && !public_path && !named.through_using) continue;
+                            bool derived_context = false;
+                            if (function.owner_class && candidate.owner_class) {
+                                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> relation_path;
+                                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> receiver_path;
+                                derived_context = is_derived_from(is_derived_from, *function.owner_class,
+                                                                  *candidate.owner_class, relation_path) &&
+                                                  is_derived_from(is_derived_from, object_type.symbol,
+                                                                  *function.owner_class, receiver_path);
+                            }
+                            const bool direct_private_access =
+                                effective_access == MemberAccess::private_access &&
+                                ((named.path.empty() && candidate.owner_class &&
+                                  *candidate.owner_class == object_type.symbol) || named.through_using ||
+                                 (private_access_owner && *private_access_owner == object_type.symbol));
+                            const bool accessible =
+                                (effective_access == MemberAccess::public_access &&
+                                 (public_path || derived_context || named.through_using)) ||
+                                (effective_access == MemberAccess::protected_access && derived_context) ||
+                                direct_private_access ||
+                                (effective_access == MemberAccess::private_access && function.owner_class &&
+                                 ((candidate.owner_class && *function.owner_class == *candidate.owner_class) ||
+                                  (private_access_owner && *function.owner_class == *private_access_owner)));
                             const bool missing_permission = candidate.has_object_parameter && candidate.object_is_mutable &&
                                                             !call.requests_mutable_access && receiver_is_mutable &&
                                                             accessible;
@@ -4482,10 +5026,8 @@ namespace intermediate {
                                 continue;
                             }
 
-                            if (!seen_functions.insert(function_id(candidate)).second) {
-                                continue;
-                            }
-                            candidates.push_back(Candidate{&candidate, method, std::move(ranks)});
+                            candidates.push_back(Candidate{&candidate, method, effective_access, accessible,
+                                                            named.path, std::move(ranks)});
                         }
 
                         const auto better = [](const Candidate& left, const Candidate& right) {
@@ -4539,12 +5081,11 @@ namespace intermediate {
                             return std::nullopt;
                         }
 
-                        const bool accessible = selected->method->access == MemberAccess::public_access ||
-                                                (function.owner_class && *function.owner_class == object_type.symbol);
-                        if (!accessible) {
+                        if (!selected->accessible) {
                             report_call_error("The selected class method is not accessible here");
                         }
                         call.selected_function = function_id(*selected->function);
+                        call.receiver_base_path = selected->receiver_base_path;
                         return selected->function->return_type;
                     }
                     if (ast.template is<SubscriptExpr>(expression)) {
@@ -4884,7 +5425,8 @@ namespace intermediate {
                         }
                         auto operand_type = expression_type(unary.operand);
                         if (ambiguous_operator ||
-                            (operand_type && operand_type->pointer_depth == 0 && classes.contains(operand_type->symbol))) {
+                            (unary.operation != frontend::Token::Kind::punc_ampersand && operand_type &&
+                             operand_type->pointer_depth == 0 && classes.contains(operand_type->symbol))) {
                             return std::nullopt;
                         }
                         if (unary.operation == frontend::Token::Kind::punc_exclamation) {
@@ -4907,7 +5449,59 @@ namespace intermediate {
                         return operand_type;
                     }
                     if (ast.template is<AssignmentExpr>(expression)) {
-                        return expression_type(ast.template get<AssignmentExpr>(expression).target);
+                        AssignmentExpr& assignment = ast.template get<AssignmentExpr>(expression);
+                        const auto target_type = expression_type(assignment.target);
+                        if (!target_type || target_type->pointer_depth != 0 || !classes.contains(target_type->symbol)) {
+                            return target_type;
+                        }
+                        struct AssignmentCandidate {
+                            const FunctionDecl* function;
+                            int rank;
+                        };
+                        std::vector<AssignmentCandidate> candidates;
+                        for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
+                            if (!candidate.operator_kind || *candidate.operator_kind != assignment.operation ||
+                                candidate.owner_class != target_type->symbol || !candidate.has_object_parameter ||
+                                !candidate.object_is_mutable || candidate.parameters.size() != 2 ||
+                                !candidate.parameters.front().type.same_base_type(*target_type)) {
+                                continue;
+                            }
+                            const TypeSyntax& right_parameter = candidate.parameters[1].type;
+                            std::optional<int> rank;
+                            if (ast.template is<IntegerExpr>(assignment.value)) {
+                                const auto integer = core::find_integer_type(right_parameter.builtin);
+                                if (integer && right_parameter.pointer_depth == 0 &&
+                                    integer->can_represent(ast.template get<IntegerExpr>(assignment.value).value)) {
+                                    rank = 2;
+                                }
+                            } else if (const auto right_type = expression_type(assignment.value)) {
+                                rank = implicit_conversion_rank(*right_type, right_parameter);
+                            }
+                            if (rank) candidates.push_back(AssignmentCandidate{&candidate, *rank});
+                        }
+                        bool ambiguous = false;
+                        if (!candidates.empty()) {
+                            const int best_rank = std::min_element(
+                                candidates.begin(), candidates.end(),
+                                [](const AssignmentCandidate& left, const AssignmentCandidate& right) {
+                                    return left.rank < right.rank;
+                                })->rank;
+                            std::vector<const FunctionDecl*> best;
+                            for (const AssignmentCandidate& candidate : candidates) {
+                                if (candidate.rank == best_rank) best.push_back(candidate.function);
+                            }
+                            if (best.size() == 1 && operator_is_accessible(*best.front(), expression)) {
+                                assignment.selected_function = function_id(*best.front());
+                                return best.front()->return_type;
+                            }
+                            ambiguous = best.size() > 1;
+                        }
+                        if (ambiguous) {
+                            add_semantic_error(diagnostics, function.name_span,
+                                               "The assignment operator overload is ambiguous");
+                            return std::nullopt;
+                        }
+                        return target_type;
                     }
                     if (!ast.template is<MemberExpr>(expression)) {
                         return std::nullopt;
@@ -4931,23 +5525,173 @@ namespace intermediate {
                         return std::nullopt;
                     }
 
-                    for (const DataMemberDecl& member : class_decl->second->data_members) {
-                        if (interner.find(member.name) != interner.find(access.member)) {
-                            continue;
+                    struct FoundMember {
+                        const DataMemberDecl* declaration;
+                        frontend::Token::Symbol owner;
+                        std::vector<usize> path;
+                        MemberAccess effective_access;
+                        bool through_using;
+                        std::optional<frontend::Token::Symbol> private_owner;
+                    };
+                    auto find_member = [&](auto&& self, const ClassDecl& current, std::vector<usize>& path,
+                                           std::unordered_set<frontend::Token::Symbol,
+                                                              frontend::Token::Symbol::Hash>& active,
+                                           std::optional<MemberAccess> access_override = std::nullopt,
+                                           bool through_using = false, bool is_root = true)
+                        -> std::vector<FoundMember> {
+                        if (!active.insert(current.symbol).second) return {};
+                        const std::vector<MemberAccess> spaces = is_root && access.access
+                            ? std::vector<MemberAccess>{*access.access}
+                            : (is_root && function.owner_class) || !is_root
+                                  ? std::vector<MemberAccess>{MemberAccess::private_access,
+                                                              MemberAccess::protected_access,
+                                                              MemberAccess::public_access}
+                                  : std::vector<MemberAccess>{MemberAccess::public_access};
+                        for (MemberAccess space : spaces) {
+                            for (const DataMemberDecl& member : current.data_members) {
+                                const MemberAccess effective_access = access_override.value_or(member.access);
+                                if (member.is_static || interner.find(member.name) != interner.find(access.member) ||
+                                    effective_access != space) continue;
+                                active.erase(current.symbol);
+                                return {{&member, current.symbol, path, effective_access, through_using,
+                                         effective_access == MemberAccess::private_access
+                                             ? std::optional(current.symbol)
+                                             : std::nullopt}};
+                            }
                         }
-                        const bool accessible = member.access == MemberAccess::public_access ||
-                                                (function.owner_class && *function.owner_class == object_type->symbol);
-                        if (!accessible) {
-                            return std::nullopt;
+                        std::vector<FoundMember> found;
+                        bool has_using = false;
+                        for (const BaseUsingDecl& using_decl : current.base_usings) {
+                            if (using_decl.member != access.member) continue;
+                            std::vector<usize> selected_base_path;
+                            std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> path_active;
+                            auto find_path = [&](auto&& find_path, const ClassDecl& node,
+                                                 std::vector<usize>& candidate_path) -> bool {
+                                if (!path_active.insert(node.symbol).second) return false;
+                                for (usize index = 0; index < node.base_classes.size(); ++index) {
+                                    const BaseClassDecl& direct = node.base_classes[index];
+                                    candidate_path.push_back(index);
+                                    if (direct.type.symbol == using_decl.base ||
+                                        (classes.contains(direct.type.symbol) &&
+                                         find_path(find_path, *classes.at(direct.type.symbol), candidate_path))) {
+                                        path_active.erase(node.symbol);
+                                        return true;
+                                    }
+                                    candidate_path.pop_back();
+                                }
+                                path_active.erase(node.symbol);
+                                return false;
+                            };
+                            if (!find_path(find_path, current, selected_base_path)) continue;
+                            const auto base = classes.find(using_decl.base);
+                            if (base == classes.end()) continue;
+                            path.insert(path.end(), selected_base_path.begin(), selected_base_path.end());
+                            auto nested = self(self, *base->second, path, active,
+                                              access_override.value_or(using_decl.access), true, false);
+                            found.insert(found.end(), nested.begin(), nested.end());
+                            path.resize(path.size() - selected_base_path.size());
+                            has_using = true;
                         }
-                        TypeSyntax result = member.type;
-                        result.qualifiers.object_constness =
-                            result.qualifiers.object_is_const() || object_type->qualifiers.object_is_const()
-                                ? ObjectConstness::const_object
-                                : ObjectConstness::mutable_object;
-                        return result;
+                        if (!has_using) {
+                            for (usize index = 0; index < current.base_classes.size(); ++index) {
+                                const auto base = classes.find(current.base_classes[index].type.symbol);
+                                if (base == classes.end()) continue;
+                                path.push_back(index);
+                                auto nested = self(self, *base->second, path, active, access_override,
+                                                   through_using, false);
+                                if (!through_using) {
+                                    for (FoundMember& candidate : nested) {
+                                        if (current.base_classes[index].access == MemberAccess::private_access) {
+                                            if (candidate.effective_access != MemberAccess::private_access) {
+                                                candidate.effective_access = MemberAccess::private_access;
+                                                candidate.private_owner = current.symbol;
+                                            }
+                                        } else if (current.base_classes[index].access == MemberAccess::protected_access &&
+                                                   candidate.effective_access != MemberAccess::private_access) {
+                                            candidate.effective_access = MemberAccess::protected_access;
+                                        }
+                                    }
+                                }
+                                found.insert(found.end(), nested.begin(), nested.end());
+                                path.pop_back();
+                            }
+                        }
+                        active.erase(current.symbol);
+                        if (is_root && !found.empty()) {
+                            if (access.access) {
+                                std::erase_if(found, [&](const FoundMember& candidate) {
+                                    return candidate.effective_access != *access.access;
+                                });
+                            } else {
+                                const std::vector<MemberAccess> visible_spaces = function.owner_class
+                                    ? std::vector<MemberAccess>{MemberAccess::private_access,
+                                                                MemberAccess::protected_access,
+                                                                MemberAccess::public_access}
+                                    : std::vector<MemberAccess>{MemberAccess::public_access};
+                                for (MemberAccess space : visible_spaces) {
+                                    const bool any = std::any_of(found.begin(), found.end(),
+                                        [&](const FoundMember& candidate) { return candidate.effective_access == space; });
+                                    if (any) {
+                                        std::erase_if(found, [&](const FoundMember& candidate) {
+                                            return candidate.effective_access != space;
+                                        });
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        return found;
+                    };
+                    std::vector<usize> path;
+                    std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active;
+                    auto found = find_member(find_member, *class_decl->second, path, active);
+                    if (found.size() != 1) {
+                        if (found.size() > 1) add_semantic_error(diagnostics, access.span,
+                                                                 "Class member lookup is ambiguous across base subobjects");
+                        return std::nullopt;
                     }
-                    return std::nullopt;
+                    const DataMemberDecl& member = *found.front().declaration;
+                    bool public_path = true;
+                    MemberAccess effective_access = found.front().effective_access;
+                    std::optional<frontend::Token::Symbol> private_access_owner = found.front().private_owner;
+                    const ClassDecl* path_class = class_decl->second;
+                    for (usize base_index : found.front().path) {
+                        if (!path_class || base_index >= path_class->base_classes.size()) { public_path = false; break; }
+                        const BaseClassDecl& base = path_class->base_classes[base_index];
+                        public_path = public_path && base.access == MemberAccess::public_access;
+                        const auto next = classes.find(base.type.symbol);
+                        path_class = next == classes.end() ? nullptr : next->second;
+                    }
+                    bool derived_context = false;
+                    if (function.owner_class) {
+                        std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> relation_path;
+                        std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> receiver_path;
+                        derived_context = is_derived_from(is_derived_from, *function.owner_class, found.front().owner,
+                                                          relation_path) &&
+                                          is_derived_from(is_derived_from, object_type->symbol, *function.owner_class,
+                                                          receiver_path);
+                    }
+                    const bool accessible = (effective_access == MemberAccess::public_access &&
+                                             (public_path || derived_context || found.front().through_using)) ||
+                                            (effective_access == MemberAccess::private_access && function.owner_class &&
+                                             (*function.owner_class == found.front().owner ||
+                                              (private_access_owner &&
+                                               *function.owner_class == *private_access_owner))) ||
+                                            (access.access == MemberAccess::private_access &&
+                                             ((found.front().path.empty() &&
+                                               found.front().owner == object_type->symbol) ||
+                                              found.front().through_using ||
+                                              (private_access_owner &&
+                                               *private_access_owner == object_type->symbol))) ||
+                                            (effective_access == MemberAccess::protected_access &&
+                                             derived_context);
+                    if (!accessible) return std::nullopt;
+                    TypeSyntax result = member.type;
+                    result.qualifiers.object_constness =
+                        result.qualifiers.object_is_const() || object_type->qualifiers.object_is_const()
+                            ? ObjectConstness::const_object
+                            : ObjectConstness::mutable_object;
+                    return result;
                 };
                 auto is_condition = [&](Expr::ID expression) {
                     if (ast.template is<IntegerExpr>(expression) || ast.template is<BooleanExpr>(expression) ||
@@ -5061,7 +5805,7 @@ namespace intermediate {
                     }
                     element_pointer_origins.insert_or_assign(std::string(interner.find(declaration.name)), *origin);
                 };
-                auto select_constructor = [&](VariableDecl& declaration, const std::vector<Expr::ID>& arguments,
+                select_constructor = [&](VariableDecl& declaration, const std::vector<Expr::ID>& arguments,
                                               bool implicit_only, bool for_array_elements = false,
                                               const std::vector<bool>* mutable_arguments = nullptr) {
                     if (mutable_arguments && mutable_arguments->size() != arguments.size()) {
@@ -5223,6 +5967,19 @@ namespace intermediate {
                         }
                     }
                     if (candidates.empty()) {
+                        if (arguments.empty()) {
+                            const bool declares_zero_argument_constructor =
+                                std::any_of(class_entry->second->member_functions.begin(),
+                                            class_entry->second->member_functions.end(), [&](const MemberFunctionDecl& method) {
+                                                const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
+                                                const usize first = candidate.has_object_parameter ? 1 : 0;
+                                                return candidate.is_constructor && candidate.parameters.size() == first;
+                                            });
+                            if (!declares_zero_argument_constructor) {
+                                declaration.selected_constructor_id.reset();
+                                return;
+                            }
+                        }
                         add_semantic_error(diagnostics, declaration.name_span,
                                            implicit_only
                                                ? "No implicit constructor accepts these copy-initialization arguments"
@@ -5285,8 +6042,24 @@ namespace intermediate {
                         }
                         return MemberAccess::none;
                     }();
+                    bool protected_constructor_access = false;
+                    if (access == MemberAccess::protected_access && function.owner_class) {
+                        std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> visited;
+                        auto derives_from = [&](auto&& self, frontend::Token::Symbol derived) -> bool {
+                            if (derived == declaration.type.symbol) return true;
+                            if (!visited.insert(derived).second) return false;
+                            const auto derived_entry = classes.find(derived);
+                            if (derived_entry == classes.end()) return false;
+                            for (const BaseClassDecl& base : derived_entry->second->base_classes) {
+                                if (self(self, base.type.symbol)) return true;
+                            }
+                            return false;
+                        };
+                        protected_constructor_access = derives_from(derives_from, *function.owner_class);
+                    }
                     if (access != MemberAccess::public_access &&
-                        (!function.owner_class || *function.owner_class != declaration.type.symbol)) {
+                        (!function.owner_class || (*function.owner_class != declaration.type.symbol &&
+                                                   !protected_constructor_access))) {
                         add_semantic_error(diagnostics, declaration.name_span,
                                            "The selected constructor is not accessible here");
                     }
@@ -5345,7 +6118,7 @@ namespace intermediate {
                     element_type.array_extents.clear();
                     if (element_type.pointer_depth == 0 && !element_type.qualifiers.is_slice() &&
                         classes.contains(element_type.symbol)) {
-                        select_constructor(declaration, {}, false, true);
+                        select_constructor(declaration, {}, false, true, nullptr);
                     }
                 };
                 auto validate_array_initializer = [&](VariableDecl& declaration) {
@@ -5422,7 +6195,8 @@ namespace intermediate {
                             return;
                         }
                         if (classes.contains(target_type.symbol) && target_type.pointer_depth == 0) {
-                            select_constructor(declaration, std::vector<Expr::ID>{initializer_id}, true);
+                            select_constructor(declaration, std::vector<Expr::ID>{initializer_id}, true, false,
+                                               nullptr);
                             return;
                         }
                         if (initializer.elements.empty()) {
@@ -5517,13 +6291,13 @@ namespace intermediate {
                         declaration.type.pointer_depth == 0 && classes.contains(declaration.type.symbol);
                     if (declaration.direct_arguments.empty()) {
                         if (class_object) {
-                            select_constructor(declaration, declaration.direct_arguments, false);
+                            select_constructor(declaration, declaration.direct_arguments, false, false, nullptr);
                         }
                         return;
                     }
                     if (declaration.direct_arguments.size() > 1 || !declaration.type.array_extents.empty()) {
                         if (class_object && declaration.type.array_extents.empty()) {
-                            select_constructor(declaration, declaration.direct_arguments, false);
+                            select_constructor(declaration, declaration.direct_arguments, false, false, nullptr);
                             return;
                         }
                         add_semantic_error(diagnostics, declaration.name_span,
@@ -5531,7 +6305,7 @@ namespace intermediate {
                         return;
                     }
                     if (class_object) {
-                        select_constructor(declaration, declaration.direct_arguments, false);
+                        select_constructor(declaration, declaration.direct_arguments, false, false, nullptr);
                         return;
                     }
 
@@ -5574,7 +6348,7 @@ namespace intermediate {
                     if (source_type && same_type(*source_type, declaration.type)) {
                         return false;
                     }
-                    select_constructor(declaration, std::vector<Expr::ID>{source_expression}, true);
+                    select_constructor(declaration, std::vector<Expr::ID>{source_expression}, true, false, nullptr);
                     return true;
                 };
                 auto validate_constructor_initializers = [&]() {
@@ -5587,6 +6361,34 @@ namespace intermediate {
                     }
                     const ClassDecl& declaration = *class_entry->second;
                     function.member_initialization_plan.clear();
+                    function.base_initialization_plan.clear();
+
+                    for (const BaseClassDecl& base : declaration.base_classes) {
+                        const auto explicit_initializer = std::find_if(
+                            function.base_initializers.begin(), function.base_initializers.end(),
+                            [&](const BaseInitializer& candidate) { return candidate.type.symbol == base.type.symbol; });
+                        VariableDecl target;
+                        target.type = base.type;
+                        target.name_span = explicit_initializer == function.base_initializers.end()
+                                               ? base.span
+                                               : explicit_initializer->span;
+                        BaseInitializationPlan plan;
+                        plan.base = base.type.symbol;
+                        if (explicit_initializer != function.base_initializers.end()) {
+                            select_constructor(target, explicit_initializer->arguments, false, false,
+                                               &explicit_initializer->mutable_arguments);
+                            plan.constructor_arguments = explicit_initializer->arguments;
+                            plan.mutable_arguments = explicit_initializer->mutable_arguments;
+                        } else {
+                            const std::vector<Expr::ID> no_arguments;
+                            const std::vector<bool> no_mutable_arguments;
+                            select_constructor(target, no_arguments, false, false, &no_mutable_arguments);
+                        }
+                        plan.selected_constructor_id = target.selected_constructor_id;
+                        if (plan.selected_constructor_id) {
+                            function.base_initialization_plan.push_back(std::move(plan));
+                        }
+                    }
 
                     for (const DataMemberDecl& member : declaration.data_members) {
                         if (member.is_static) {
@@ -5594,13 +6396,29 @@ namespace intermediate {
                         }
 
                         const std::string member_name(interner.find(member.name));
+                        MemberAccess selected_access = member.access;
+                        for (const MemberAccess candidate_access : {MemberAccess::private_access,
+                                                                     MemberAccess::protected_access,
+                                                                     MemberAccess::public_access}) {
+                            if (std::any_of(declaration.data_members.begin(), declaration.data_members.end(),
+                                            [&](const DataMemberDecl& candidate) {
+                                                return !candidate.is_static && candidate.access == candidate_access &&
+                                                       interner.find(candidate.name) == member_name;
+                                            })) {
+                                selected_access = candidate_access;
+                                break;
+                            }
+                        }
                         const auto initializer =
                             std::find_if(function.member_initializers.begin(), function.member_initializers.end(),
                                          [&](const MemberInitializer& candidate) {
-                                             return interner.find(candidate.member) == member_name;
+                                             return interner.find(candidate.member) == member_name &&
+                                                    (candidate.access ? *candidate.access == member.access
+                                                                      : member.access == selected_access);
                                          });
                         MemberInitializationPlan plan;
                         plan.member = member.name;
+                        plan.access = member.access;
                         TypeSyntax element_type = member.type;
                         element_type.array_extents.clear();
                         const bool class_element = element_type.pointer_depth == 0 && classes.contains(element_type.symbol);
@@ -6222,7 +7040,7 @@ namespace intermediate {
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
                             const auto class_entry = classes.find(declaration.type.symbol);
                             if (class_entry != classes.end()) {
-                                select_constructor(declaration, {}, false);
+                                select_constructor(declaration, {}, false, false, nullptr);
                             }
                         }
                         const bool implicit_class_conversion = validate_implicit_class_conversion(declaration);
@@ -6267,6 +7085,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
                                                        describe_type(source->second));
+                            }
+                        } else if (declaration.initializer &&
+                                   ast.template is<AssignmentExpr>(*declaration.initializer)) {
+                            const auto result_type = expression_type(*declaration.initializer);
+                            if (!result_type || !implicitly_convertible(*result_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Assignment operator result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<CallExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
@@ -6360,7 +7185,8 @@ namespace intermediate {
                         return;
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
-                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        expression_type(statement_id);
                         if (const auto array_name = directly_addressed_array(assignment.value)) {
                             escaped_array_names.insert(*array_name);
                         }
@@ -6397,10 +7223,12 @@ namespace intermediate {
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, function.name_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   !assignment.selected_function &&
                                    !can_initialize_from(assignment.value, *target_type)) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Assignment value cannot be converted to " + describe_type(*target_type));
                         } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
+                                   !assignment.selected_function &&
                                    ((ast.template is<IntegerExpr>(assignment.value) &&
                                      !can_initialize_from(assignment.value, *target_type)) ||
                                     (!ast.template is<IntegerExpr>(assignment.value) &&
@@ -6435,7 +7263,7 @@ namespace intermediate {
                                                    "Return value does not match " + describe_type(function.return_type));
                             }
                         } else if (const auto result_type = expression_type(*statement.value)) {
-                            if (!same_type(*result_type, function.return_type)) {
+                            if (!matches_function_result(*result_type)) {
                                 add_semantic_error(diagnostics, function.name_span,
                                                    "Return expression type does not match " +
                                                        describe_type(function.return_type));
@@ -6526,7 +7354,7 @@ namespace intermediate {
                             declaration.type.pointer_depth == 0 && declaration.type.array_extents.empty()) {
                             const auto class_entry = classes.find(declaration.type.symbol);
                             if (class_entry != classes.end()) {
-                                select_constructor(declaration, {}, false);
+                                select_constructor(declaration, {}, false, false, nullptr);
                             }
                         }
                         const bool implicit_class_conversion = validate_implicit_class_conversion(declaration);
@@ -6573,6 +7401,13 @@ namespace intermediate {
                                 add_semantic_error(diagnostics, initializer.span,
                                                    "Cannot initialize " + describe_type(declaration.type) + " from " +
                                                        describe_type(source->second));
+                            }
+                        } else if (declaration.initializer &&
+                                   ast.template is<AssignmentExpr>(*declaration.initializer)) {
+                            const auto result_type = expression_type(*declaration.initializer);
+                            if (!result_type || !implicitly_convertible(*result_type, declaration.type)) {
+                                add_semantic_error(diagnostics, declaration.name_span,
+                                                   "Assignment operator result does not match the variable type");
                             }
                         } else if (declaration.initializer && ast.template is<CallExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
@@ -6624,7 +7459,10 @@ namespace intermediate {
                                 (!source_type ||
                                  (!declaration.is_inferred && !implicitly_convertible(*source_type, declaration.type)))) {
                                 add_semantic_error(diagnostics, declaration.name_span,
-                                                   "Unary initializer type does not match the variable type");
+                                                   "Unary initializer type " +
+                                                       (source_type ? describe_type(*source_type) : std::string("<unknown>")) +
+                                                       " does not match the variable type " +
+                                                       describe_type(declaration.type));
                             }
                         } else if (declaration.initializer && ast.template is<BinaryExpr>(*declaration.initializer)) {
                             const auto result_type = expression_type(*declaration.initializer);
@@ -6708,7 +7546,8 @@ namespace intermediate {
                         continue;
                     }
                     if (ast.template is<AssignmentExpr>(statement_id)) {
-                        const AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        AssignmentExpr& assignment = ast.template get<AssignmentExpr>(statement_id);
+                        expression_type(statement_id);
                         if (const auto array_name = directly_addressed_array(assignment.value)) {
                             escaped_array_names.insert(*array_name);
                         }
@@ -6749,10 +7588,12 @@ namespace intermediate {
                         } else if (is_const_object(*target_type)) {
                             add_semantic_error(diagnostics, target_span, "Cannot assign to a const value");
                         } else if (assignment.operation == frontend::Token::Kind::punc_equal &&
+                                   !assignment.selected_function &&
                                    !can_initialize_from(assignment.value, *target_type)) {
                             add_semantic_error(diagnostics, target_span,
                                                "Assignment value cannot be converted to " + describe_type(*target_type));
                         } else if (assignment.operation != frontend::Token::Kind::punc_equal &&
+                                   !assignment.selected_function &&
                                    ((ast.template is<IntegerExpr>(assignment.value) &&
                                      !can_initialize_from(assignment.value, *target_type)) ||
                                     (!ast.template is<IntegerExpr>(assignment.value) &&
@@ -6841,7 +7682,7 @@ namespace intermediate {
                         }
                     } else if (ast.template is<CallExpr>(return_value)) {
                         const auto result_type = expression_type(return_value);
-                        if (result_type && !implicitly_convertible(*result_type, function.return_type)) {
+                        if (result_type && !matches_function_result(*result_type)) {
                             add_semantic_error(diagnostics, ast.template get<CallExpr>(return_value).callee_span,
                                                "Call result type does not match the function return type");
                         }
@@ -6968,6 +7809,9 @@ namespace intermediate {
             for (BinaryExpr& binary : ast.template pool<BinaryExpr>()) {
                 binary.selected_function.reset();
             }
+            for (AssignmentExpr& assignment : ast.template pool<AssignmentExpr>()) {
+                assignment.selected_function.reset();
+            }
             for (UnaryExpr& unary : ast.template pool<UnaryExpr>()) {
                 unary.selected_function.reset();
                 unary.member_relocation.reset();
@@ -7020,6 +7864,19 @@ namespace intermediate {
                                                                          instantiated_class_specializations);
             if (!result.diagnostics.errors.empty()) {
                 break;
+            }
+
+            for (ir::Class& class_type : result.program.classes) {
+                if (!class_type.is_complete || class_type.template_parameter_count != 0) continue;
+                class_type.bases.clear();
+                const ClassDecl& syntax = ast.get<ClassDecl>(class_type.syntax_declaration);
+                for (const BaseClassDecl& base : syntax.base_classes) {
+                    const auto base_id = class_ids.find(base.type.symbol);
+                    if (base_id != class_ids.end()) {
+                        class_type.bases.push_back(
+                            ir::ClassBase{base_id->second, base.access == MemberAccess::public_access});
+                    }
+                }
             }
 
             std::vector<detail::TemplateInstantiationRequest> instantiations;

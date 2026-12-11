@@ -19,6 +19,7 @@ namespace intermediate {
         frontend::Token::Symbol member{};
         bool through_pointer = false;
         core::SourceSpan span{};
+        std::optional<MemberAccess> access;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };
@@ -34,6 +35,8 @@ namespace intermediate {
         std::vector<Expr::ID> arguments;
         std::vector<bool> mutable_arguments;
         std::optional<FunctionDeclId> selected_function;
+        std::vector<usize> receiver_base_path;
+        std::optional<MemberAccess> access;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };

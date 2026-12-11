@@ -30,6 +30,7 @@ namespace intermediate::ir {
         std::optional<TemplateParameterId> template_parameter;
         std::vector<TypeId> type_arguments;
         usize pointer_depth = 0;
+        ReferenceKind reference_kind = ReferenceKind::none;
         TypeQualifiers qualifiers;
         std::vector<usize> array_extents;
     };
@@ -47,6 +48,7 @@ namespace intermediate::ir {
                 combine(result, TypeId::Hash{}(argument));
             }
             combine(result, type.pointer_depth);
+            combine(result, static_cast<usize>(type.reference_kind));
             combine(result, static_cast<usize>(type.qualifiers.object_constness));
             combine(result, static_cast<usize>(type.qualifiers.access));
             combine(result, static_cast<usize>(type.qualifiers.shape));
@@ -68,6 +70,7 @@ namespace intermediate::ir {
                    left.unresolved_name == right.unresolved_name && left.class_type == right.class_type &&
                    left.intrinsic_type == right.intrinsic_type && left.template_parameter == right.template_parameter &&
                    left.type_arguments == right.type_arguments && left.pointer_depth == right.pointer_depth &&
+                   left.reference_kind == right.reference_kind &&
                    left.qualifiers.object_constness == right.qualifiers.object_constness &&
                    left.qualifiers.access == right.qualifiers.access && left.array_extents == right.array_extents &&
                    left.qualifiers.shape == right.qualifiers.shape;
@@ -78,6 +81,7 @@ namespace intermediate::ir {
         std::variant<TypeId, TemplateParameterId> base;
         std::vector<TypePattern> type_arguments;
         usize pointer_depth = 0;
+        ReferenceKind reference_kind = ReferenceKind::none;
         std::optional<TypeQualifiers> qualifiers;
         std::vector<usize> array_extents;
 
@@ -134,6 +138,11 @@ namespace intermediate::ir {
         bool is_static = false;
     };
 
+    struct ClassBase {
+        ClassId class_type;
+        bool is_public = false;
+    };
+
     struct Class {
         ClassId id;
         frontend::Token::Symbol symbol;
@@ -144,6 +153,7 @@ namespace intermediate::ir {
         usize template_parameter_count = 0;
         std::optional<ClassId> primary_template;
         std::vector<TypeId> template_arguments;
+        std::vector<ClassBase> bases;
     };
 
     struct ClassSpecializationKey {
@@ -233,11 +243,13 @@ namespace intermediate::ir {
                 base.id = {};
                 base.type_arguments.clear();
                 base.pointer_depth = 0;
+                base.reference_kind = ReferenceKind::none;
                 base.array_extents.clear();
                 base.qualifiers = {};
                 pattern.base = intern_type(std::move(base));
             }
             pattern.pointer_depth = type.pointer_depth;
+            pattern.reference_kind = type.reference_kind;
             if (type.qualifiers != TypeQualifiers{}) {
                 pattern.qualifiers = type.qualifiers;
             }
@@ -333,6 +345,9 @@ namespace intermediate::ir {
                 }
             }
             resolved.pointer_depth += pattern.pointer_depth;
+            if (pattern.reference_kind != ReferenceKind::none) {
+                resolved.reference_kind = pattern.reference_kind;
+            }
             if (pattern.qualifiers) {
                 resolved.qualifiers = *pattern.qualifiers;
             }
@@ -374,7 +389,8 @@ namespace intermediate::ir {
                 if (!pattern.type_arguments.empty()) {
                     return false;
                 }
-                if (pattern.pointer_depth == 0 && pattern.array_extents.empty() && !pattern.qualifiers) {
+                if (pattern.pointer_depth == 0 && pattern.reference_kind == ReferenceKind::none &&
+                    pattern.array_extents.empty() && !pattern.qualifiers) {
                     const auto existing = substitution.find(*parameter);
                     if (existing != substitution.end()) {
                         return existing->second == argument;
@@ -385,6 +401,7 @@ namespace intermediate::ir {
                 if (actual.pointer_depth < pattern.pointer_depth ||
                     (actual.pointer_depth > pattern.pointer_depth && pattern.pointer_depth == 0) ||
                     actual.array_extents != pattern.array_extents ||
+                    actual.reference_kind != pattern.reference_kind ||
                     (pattern.qualifiers && actual.qualifiers != *pattern.qualifiers)) {
                     return false;
                 }
@@ -405,6 +422,7 @@ namespace intermediate::ir {
             }
 
             if (actual.pointer_depth != pattern.pointer_depth || actual.array_extents != pattern.array_extents ||
+                actual.reference_kind != pattern.reference_kind ||
                 (pattern.qualifiers && actual.qualifiers != *pattern.qualifiers)) {
                 return false;
             }
@@ -420,6 +438,7 @@ namespace intermediate::ir {
 
             Type base = actual;
             base.pointer_depth = 0;
+            base.reference_kind = ReferenceKind::none;
             base.array_extents.clear();
             base.qualifiers = {};
             base.type_arguments.clear();

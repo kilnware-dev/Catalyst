@@ -1,61 +1,58 @@
+include "string.cb";
 import "string.cb";
 
 namespace std {
-	export enum class errc {
-		none = 0,
-		out_of_memory = 1,
-		invalid_argument = 2,
-		index_out_of_bounds = 3,
-	}
+    export class error {
+        string message;
 
+        fn punc() -> char* { return ": "; }
+    }
 
-	export class error_code {
-	public:
-		fn error_code(mut this)
-			: this.value = 0
+    export class overflow {
+        fn text(this) -> string | allocation_failure | overflow {
+            string result;
 
-		fn error_code(mut this, i32 value)
-			: this.value = value {}
+            @result.append("overflow") ?? void;
 
-		fn value(this) -> i32 {
-			return this.value;
-		}
+            return $result;
+        }
+    }
 
-		fn message(this) -> string& {
-			return this.category().message(this.value_);
-		}
+    export class allocation_failure {
+        usize amount;
+        usize alignment;
 
-		op ==(this, error_code& other) -> bool {
-			return this.value == other.value;
-		}
+        fn allocation_failure(mut this, usize amount, usize alignment)
+            : this.amount = amount, this.alignment = alignment {}
 
-		fn assign(mut this, i32 value) {
-			this.value = value;
-		}
+        fn text(this) -> string | allocation_failure | overflow {
+            string result;
 
-		fn clear(mut this) {
-			this.value = 0;
-		}
+            @result.append("failed to allocate ") ?? void;
+            @result.append(std::to_string(this.amount)) ?? void;
+            @result.append(" bytes with alignment ") ?? void;
+            @result.append(std::to_string(this.alignment)) ?? void;
 
-	private:
-		i32 value;
-	}
+            return $result;
+        }
+    }
 
-	export class error {
-	public:
-		fn error(mut this, error_code code, string message) 
-			: this.code = code, this.message = message {}
+    export class out_of_range {
+        usize index;
+        usize size;
 
-		fn code(this) -> error_code {
-			return this.code;
-		}
+        fn out_of_range(mut this, usize index, usize size)
+            : this.index = index, this.size = size {}
 
-		fn message(this) -> string& {
-			return this.message;
-		}
+        fn text(this) -> string | allocation_failure | overflow {
+            string result;
 
-	private:
-		string message;
-		error_code code;
-	}
+            @result.append("index ") ?? void;
+            @result.append(std::to_string(this.index)) ?? void;
+            @result.append(" is out of range for size ") ?? void;
+            @result.append(std::to_string(this.size)) ?? void;
+
+            return $result;
+        }
+    }
 }

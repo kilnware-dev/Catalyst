@@ -3,8 +3,8 @@
 #include "core/builtin_type.hpp"
 #include "core/diagnostic.hpp"
 #include "core/identifier.hpp"
-#include "expr/new.hpp"
 #include "frontend/token.hpp"
+#include "intermediate/grammar/grammar.hpp"
 #include "intermediate/intrinsic_type.hpp"
 #include "intermediate/type_qualifiers.hpp"
 
@@ -21,6 +21,13 @@
 
 namespace intermediate {
 
+    enum class MemberAccess : unsigned char {
+        none,
+        public_access,
+        protected_access,
+        private_access,
+    };
+
     enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
 
     using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
@@ -36,6 +43,7 @@ namespace intermediate {
         core::BuiltinType builtin = core::BuiltinType::none;
         frontend::Token::Symbol symbol;
         usize pointer_depth = 0;
+        ReferenceKind reference_kind = ReferenceKind::none;
         TypeQualifiers qualifiers;
         BindingConstness binding_constness = BindingConstness::mutable_binding;
         std::vector<usize> array_extents;
@@ -55,7 +63,7 @@ namespace intermediate {
 
         bool is_void() const {
             return builtin == core::BuiltinType::void_type && pointer_depth == 0 && array_extents.empty() &&
-                   !qualifiers.is_slice();
+                   reference_kind == ReferenceKind::none && !qualifiers.is_slice();
         }
     };
 
@@ -101,6 +109,34 @@ namespace intermediate {
 
             explicit operator bool() const noexcept { return static_cast<bool>(kind) && static_cast<bool>(index); }
         };
+    };
+
+    struct ResultDispatchExpr {
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+
+        struct Branch {
+            std::optional<TypeSyntax> alternative;
+            std::optional<frontend::Token::Symbol> binding;
+            Expr::ID statement{};
+        };
+
+        Expr::ID operand{};
+        std::optional<TypeSyntax> abbreviated_type;
+        std::optional<TypeSyntax> explicit_result_type;
+        std::vector<Branch> branches;
+    };
+
+    struct IntegerMetaValueExpr {
+        core::BuiltinType type = core::BuiltinType::none;
+        bool is_max = false;
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+    };
+
+    struct TypeTraitExpr {
+        enum class Kind : unsigned char { size, alignment };
+        Kind kind = Kind::size;
+        TypeSyntax type;
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
     };
 
     template <typename... Exprs>

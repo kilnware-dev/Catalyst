@@ -1,11 +1,14 @@
-include "math.cb";
-
-module arithmetic {
-    import "math.cb";
+module std {
+    module vector {
+        include "std/vector.cb";
+        import "std/vector.cb";
+    }
 }
 
-import <arithmetic>;
+import <std::vector>;
+
+fn accepts(vector_types::Element element);
 
 fn main() -> i32 {
-    return add(20, 22) - 42;
+    return size() - 42;
 }

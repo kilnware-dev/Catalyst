@@ -1,0 +1,7 @@
+namespace vector_types {
+    export class Element { }
+}
+
+export fn size() -> i32 {
+    return 42;
+}

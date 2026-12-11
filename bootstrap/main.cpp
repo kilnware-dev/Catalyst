@@ -381,7 +381,7 @@ int run_compiler(int argc, CharT** argv) {
         if (json_mode) {
             collect_json_diagnostics(parse_diagnostics);
         } else if (parse_diagnostics.has_errors() || parse_diagnostics.has_warnings()) {
-            frontend::render_source_diagnostics(source_files, parse_diagnostics, diagnostic_stream, diagnostic_options);
+            frontend::render_source_diagnostics(source_files, parse_diagnostics, diagnostic_stream, diagnostic_options);                             
         }
         if (parse_errors) {
             if (json_mode) {
@@ -410,9 +410,13 @@ int run_compiler(int argc, CharT** argv) {
                     ast.is<intermediate::ExportDecl>(declaration)
                         ? ast.get<intermediate::ExportDecl>(declaration).declaration
                         : declaration;
-                if (ast.is<intermediate::ClassDecl>(visible_declaration) ||
-                    ast.is<intermediate::TypeAliasDecl>(visible_declaration) ||
-                    ast.is<intermediate::ConceptDecl>(visible_declaration) ||
+                if (ast.is<intermediate::ClassDecl>(visible_declaration)) {
+                    // Exported class templates use the same class visibility graph as
+                    // ordinary classes; their type arguments are resolved by semantic analysis.
+                } else if (ast.is<intermediate::TypeAliasDecl>(visible_declaration)) {
+                    // Alias templates are declarations too; import visibility is handled
+                    // by the declaration's exported name just like other type aliases.
+                } else if (ast.is<intermediate::ConceptDecl>(visible_declaration) ||
                     ast.is<intermediate::OperatorDecl>(visible_declaration) ||
                     ast.is<intermediate::VariableDecl>(visible_declaration) ||
                     ast.is<intermediate::VariableDeclGroup>(visible_declaration)) {

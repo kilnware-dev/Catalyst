@@ -76,7 +76,7 @@ namespace backend {
                 return nullptr;
             }
 
-            if (type.pointer_depth != 0) {
+            if (type.pointer_depth != 0 || type.reference_kind != intermediate::ReferenceKind::none) {
                 base = llvm::PointerType::get(context, 0);
             }
             for (auto extent = type.array_extents.rbegin(); extent != type.array_extents.rend(); ++extent) {

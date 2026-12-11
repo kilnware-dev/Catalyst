@@ -10,7 +10,7 @@ endif()
 
 llvm_map_components_to_libnames(CATALYST_LLVM_LIBS core bitreader bitwriter native support targetparser)
 
-add_executable(Catalyst
+add_executable(bootstrap
     "bootstrap/main.cpp"
     "bootstrap/backend/llvm/backend.cpp"
     "bootstrap/backend/llvm/lowering.cpp"
@@ -23,43 +23,69 @@ add_executable(Catalyst
     "bootstrap/intermediate/parser.cpp"
 )
 
-set(CINNABAR_BOOTSTRAP_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/cinnabar-bootstrap${CMAKE_EXECUTABLE_SUFFIX}")
+file(GLOB_RECURSE CINNABAR_COMPILER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cb")
+set(CATALYST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Catalyst${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_command(
-    OUTPUT "${CINNABAR_BOOTSTRAP_OUTPUT}"
-    COMMAND "$<TARGET_FILE:Catalyst>" "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cb" -o "${CINNABAR_BOOTSTRAP_OUTPUT}"
-    DEPENDS Catalyst "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cb"
+    OUTPUT "${CATALYST_OUTPUT}"
+    COMMAND "$<TARGET_FILE:bootstrap>" "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cb" -o "${CATALYST_OUTPUT}"
+    DEPENDS bootstrap ${CINNABAR_COMPILER_SOURCES}
     VERBATIM
-    COMMENT "Compiling the Cinnabar bootstrap entry point"
+    COMMENT "Building Catalyst from Cinnabar sources"
 )
-add_custom_target(CinnabarBootstrap DEPENDS "${CINNABAR_BOOTSTRAP_OUTPUT}")
+add_custom_target(Catalyst
+    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --component Catalyst
+    DEPENDS "${CATALYST_OUTPUT}"
+    USES_TERMINAL
+    VERBATIM
+    COMMENT "Installing Catalyst to KILNWARE_ROOT/bin")
 
-target_compile_features(Catalyst PRIVATE cxx_std_23)
-target_include_directories(Catalyst PRIVATE "bootstrap")
-target_include_directories(Catalyst SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+target_compile_features(bootstrap PRIVATE cxx_std_23)
+target_include_directories(bootstrap PRIVATE "bootstrap")
+target_include_directories(bootstrap SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
 separate_arguments(LLVM_DEFINITION_FLAGS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
-target_compile_options(Catalyst PRIVATE ${LLVM_DEFINITION_FLAGS})
+target_compile_options(bootstrap PRIVATE ${LLVM_DEFINITION_FLAGS})
 
 if(MSVC)
-    target_compile_options(Catalyst PRIVATE /bigobj)
-    target_include_directories(Catalyst SYSTEM PRIVATE ${LLD_INCLUDE_DIRS})
-target_link_libraries(Catalyst PRIVATE CLI11::CLI11 ${CATALYST_LLVM_LIBS} lldCOFF lldCommon)
+    target_compile_options(bootstrap PRIVATE /bigobj)
+    target_include_directories(bootstrap SYSTEM PRIVATE ${LLD_INCLUDE_DIRS})
+    target_link_libraries(bootstrap PRIVATE CLI11::CLI11 ${CATALYST_LLVM_LIBS} lldCOFF lldCommon)
 else()
     # Non-MSVC builds use their configured compiler as the platform linker driver.
     file(TO_CMAKE_PATH "${CMAKE_CXX_COMPILER}" CATALYST_LINKER_DRIVER_PATH)
-    target_compile_definitions(Catalyst PRIVATE "CATALYST_LINKER_DRIVER=\"${CATALYST_LINKER_DRIVER_PATH}\"")
-    target_link_libraries(Catalyst PRIVATE CLI11::CLI11 ${CATALYST_LLVM_LIBS})
+    target_compile_definitions(bootstrap PRIVATE "CATALYST_LINKER_DRIVER=\"${CATALYST_LINKER_DRIVER_PATH}\"")
+    target_link_libraries(bootstrap PRIVATE CLI11::CLI11 ${CATALYST_LLVM_LIBS})
 endif()
 
+if(NOT DEFINED ENV{KILNWARE_ROOT} OR "$ENV{KILNWARE_ROOT}" STREQUAL "")
+    message(FATAL_ERROR "KILNWARE_ROOT must be set to install Catalyst and bootstrap")
+endif()
+string(STRIP "$ENV{KILNWARE_ROOT}" KILNWARE_INSTALL_PREFIX)
+file(TO_CMAKE_PATH "${KILNWARE_INSTALL_PREFIX}" KILNWARE_INSTALL_PREFIX)
+set(CMAKE_INSTALL_PREFIX "${KILNWARE_INSTALL_PREFIX}" CACHE PATH "Catalyst install prefix" FORCE)
+
 set(CATALYST_INSTALL_BINDIR "bin" CACHE STRING "Catalyst runtime install directory")
-install(TARGETS Catalyst RUNTIME DESTINATION "${CATALYST_INSTALL_BINDIR}")
+install(TARGETS bootstrap
+    RUNTIME DESTINATION "${CATALYST_INSTALL_BINDIR}"
+    COMPONENT bootstrap)
+install(PROGRAMS "${CATALYST_OUTPUT}"
+    DESTINATION "${CATALYST_INSTALL_BINDIR}"
+    COMPONENT Catalyst)
+
+add_custom_command(TARGET bootstrap POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --component bootstrap
+    VERBATIM
+    COMMENT "Installing bootstrap to KILNWARE_ROOT/bin")
 
 # Bundle vcpkg runtime DLLs when the install tree is available. This keeps
 # ordinary local builds and installs independent of Kilnware's deployment tree.
-if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
-    install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin/"
-        DESTINATION "${CATALYST_INSTALL_BINDIR}" CONFIGURATIONS Debug OPTIONAL
-        FILES_MATCHING PATTERN "*.dll")
-    install(DIRECTORY "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin/"
-        DESTINATION "${CATALYST_INSTALL_BINDIR}" CONFIGURATIONS Release RelWithDebInfo MinSizeRel OPTIONAL
-        FILES_MATCHING PATTERN "*.dll")
+if(DEFINED ENV{VCPKG_ROOT} AND DEFINED VCPKG_TARGET_TRIPLET)
+    file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}" CATALYST_VCPKG_ROOT)
+    foreach(CATALYST_COMPONENT IN ITEMS bootstrap Catalyst)
+        install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/debug/bin/"
+            DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Debug OPTIONAL
+            FILES_MATCHING PATTERN "*.dll")
+        install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/bin/"
+            DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Release RelWithDebInfo MinSizeRel OPTIONAL
+            FILES_MATCHING PATTERN "*.dll")
+    endforeach()
 endif()

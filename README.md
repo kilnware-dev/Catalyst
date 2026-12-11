@@ -20,7 +20,7 @@ cmake --preset debug
 cmake --build .build/debug
 ```
 
-The executable is `.build/debug/Catalyst` (`Catalyst.exe` on Windows).
+The build produces the C++ seed compiler as `bootstrap.exe` and the Cinnabar compiler as `Catalyst.exe`. The `bootstrap` and `Catalyst` targets install their respective executables into `%KILNWARE_ROOT%\bin`. CMake requires `KILNWARE_ROOT` to be set.
 
 ## Compile a program
 
@@ -36,7 +36,7 @@ fn main() -> i32 {
 Compile the included example on macOS or Linux:
 
 ```sh
-./.build/debug/Catalyst ./examples/hello.cb
+./.build/debug/bootstrap ./examples/hello.cb
 ```
 
 `include "file.cb";` registers another source with the target, while
@@ -45,25 +45,30 @@ Quoted paths are searched beside the containing source first, then in each
 `-I`/`--source-path` directory in command-line order. Module imports expose the
 interfaces assembled by imports in the module body. Library registration with
 `include <library>;` is parsed but library resolution and linking are not yet
-implemented.
+implemented. A module name identifies an import interface; declarations keep
+their namespace-qualified names, so this example uses `vector_types::Element`
+and `size()` after importing `<std::vector>`.
 
 On Windows:
 
 ```powershell
-.\.build\debug\Catalyst.exe .\examples\hello.cb
+.\.build\debug\bootstrap.exe .\examples\hello.cb
 ```
 
-To compile and run the module import example from the repository root:
+From a Visual Studio Developer Command Prompt, compile and run the nested module
+and class import example from the repository root:
 
-```powershell
-.\.build\debug\Catalyst.exe .\examples\module_import.cb -o .\.build\module_import.exe
-.\.build\module_import.exe
+```cmd
+"%KILNWARE_ROOT%\bin\Catalyst.exe" examples\module_import.cb -o .build\module_import.exe
+.build\module_import.exe
+"%KILNWARE_ROOT%\bin\Catalyst.exe" examples\operator_assignment.cb -o .build\operator_assignment.exe
+.build\operator_assignment.exe
 ```
 
 By default, the compiler writes an executable beside the source file (`hello.exe` on Windows and `hello` on macOS or Linux). Pass `-o` to choose another output path:
 
 ```sh
-./.build/debug/Catalyst ./examples/hello.cb -o ./hello
+./.build/debug/bootstrap ./examples/hello.cb -o ./hello
 ```
 
 ## Diagnostics
@@ -76,14 +81,8 @@ Color is enabled automatically on terminals unless `NO_COLOR` is set. Use `--dia
 
 Catalyst lowers programs to LLVM bitcode in memory, reads that bitcode back through LLVM's C++ API, and uses LLVM's native target backend to emit machine code. On Windows, it links executables in-process with LLD's COFF linker and uses the installed toolchain libraries from the environment; it does not launch `cl.exe`. On other platforms, it invokes the configured C++ toolchain's linker driver. Choose a `.bc` output path to keep the LLVM bitcode, or `.o`/`.obj` to write a native object file. Any other output path produces an executable for the host target.
 
-## Bootstrapping `cb`
+## Self-hosting
 
-`src/` is the source tree for the compiler written in Cinnabar. It is intentionally separate from `bootstrap/`, which remains the C++ seed used to build the self-hosted compiler as the language gains the features needed for bootstrapping.
+`bootstrap/` contains the C++ seed compiler. `src/` contains Catalyst's Cinnabar implementation. Build/install each with `cmake --build .build/debug --target bootstrap` and `cmake --build .build/debug --target Catalyst`.
 
-Build the current Cinnabar entry point with the C++ seed using:
-
-```sh
-cmake --build .build/debug --target CinnabarBootstrap
-```
-
-This writes `.build/debug/cinnabar-bootstrap` (with the platform executable suffix). The current entry point is only a smoke program; the next bootstrap work is to add source-file input and a lexer in Cinnabar.
+The Cinnabar implementation is currently a scaffold and is not yet a self-hosted compiler. Each milestone should be built with `bootstrap`, then the resulting `Catalyst` should be able to build the same sources.

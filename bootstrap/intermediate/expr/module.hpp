@@ -8,6 +8,7 @@ namespace intermediate {
         frontend::Token::Symbol name{};
         core::SourceSpan span{};
         std::vector<Expr::ID> directives;
+        std::vector<Expr::ID> nested_modules;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
 
@@ -26,16 +27,30 @@ namespace intermediate {
             if (!name) {
                 return std::unexpected(name.error());
             }
+            std::string local_name(parser.token_buffer().string_interner().find(name->text));
+            while (parser.match(Kind::punc_coloncolon)) {
+                auto component = parser.expect(Kind::identifier);
+                if (!component) return std::unexpected(component.error());
+                local_name += "::";
+                local_name += parser.token_buffer().string_interner().find(component->text);
+            }
             auto open = parser.expect(Kind::punc_lbrace);
             if (!open) {
                 return std::unexpected(open.error());
             }
 
             ModuleDecl declaration;
-            declaration.name = name->text;
+            declaration.name = parser.qualify_module(local_name);
+            auto module_scope = parser.module_scope(declaration.name);
             auto directive_context = parser.source_directives(true);
             while (!parser.eof() && !parser.check(Kind::punc_rbrace)) {
                 const auto kind = parser.peek_kind();
+                if (kind == Kind::kw_module) {
+                    auto nested = parse(parser, ast);
+                    if (!nested) return std::unexpected(nested.error());
+                    declaration.nested_modules.push_back(*nested);
+                    continue;
+                }
                 if (kind != Kind::kw_include && kind != Kind::kw_import) {
                     return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
                                                        "Expected a source registration or import in module body"));

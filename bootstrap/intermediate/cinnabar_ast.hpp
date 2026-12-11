@@ -13,6 +13,8 @@
 #include "expr/integer.hpp"
 #include "expr/member.hpp"
 #include "expr/module.hpp"
+#include "expr/new.hpp"
+#include "expr/namespace.hpp"
 #include "expr/name.hpp"
 #include "expr/return.hpp"
 #include "expr/source_directive.hpp"
@@ -25,30 +27,32 @@
 namespace intermediate {
 
     using CinnabarAST =
-        AbstractSyntaxTree<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
+        AbstractSyntaxTree<IntegerExpr, NullptrExpr, NewExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                            OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl,
                            VariableDeclGroup, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr,
                            ConditionalExpr, BlockStmt, IfStmt, WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt,
-                           DiscardStmt, AbandonStmt, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl,
-                           TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl>;
+                           DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl,
+                           TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl, NamespaceDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens,
                                                    core::SourceFileId source_file = {}) {
-        return parse<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
+        return parse<IntegerExpr, NullptrExpr, NewExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                      OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                      ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
-                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
+                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
                      FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl, SourceDirective, ExportDecl,
-                     ModuleDecl>(tokens, source_file);
+                     ModuleDecl, NamespaceDecl>(tokens, source_file);
     }
 
     inline void parse_cinnabar_into(const frontend::TokenBuffer& tokens, CinnabarAST& ast, core::Diagnostics& diagnostics,
                                     core::SourceFileId source_file) {
-        parse_into<IntegerExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
+        parse_into<IntegerExpr, NullptrExpr, NewExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                    OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                    ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
-                   WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, ConceptDecl,
-                   FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl>(
+                   WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt,
+                   ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
+                   FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl,
+                   NamespaceDecl>(
             tokens, ast, diagnostics, source_file);
     }
 

@@ -116,7 +116,7 @@ namespace intermediate {
                 return std::unexpected(semicolon.error());
             }
             declaration.name = name->text;
-            declaration.symbol = name->text;
+            declaration.symbol = parser.qualify_symbol(name->text);
             declaration.name_span = parser.span(*name);
             declaration.target = std::move(*target);
             return ast.template emplace<TypeAliasDecl>(std::move(declaration));

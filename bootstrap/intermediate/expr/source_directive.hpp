@@ -45,12 +45,21 @@ namespace intermediate {
                 if (!name) {
                     return std::unexpected(name.error());
                 }
+                std::string qualified_name(parser.token_buffer().string_interner().find(name->text));
+                if (!is_include) {
+                    while (parser.match(Kind::punc_coloncolon)) {
+                        auto component = parser.expect(Kind::identifier);
+                        if (!component) return std::unexpected(component.error());
+                        qualified_name += "::";
+                        qualified_name += parser.token_buffer().string_interner().find(component->text);
+                    }
+                }
                 auto close = parser.expect(Kind::punc_rchevron);
                 if (!close) {
                     return std::unexpected(close.error());
                 }
                 directive.kind = is_include ? SourceDirective::Kind::include_library : SourceDirective::Kind::import_module;
-                directive.operand = name->text;
+                directive.operand = is_include ? name->text : parser.token_buffer().intern(qualified_name);
             }
 
             auto semicolon = parser.expect(Kind::punc_semicolon);
@@ -69,7 +78,7 @@ namespace intermediate {
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
 
         static bool matches_special_prefix(detail::Parser& parser) {
-            return parser.source_directives_are_allowed() && parser.peek_kind() == frontend::Token::Kind::kw_export;
+            return parser.peek_kind() == frontend::Token::Kind::kw_export;
         }
 
         template <typename AST>
@@ -85,18 +94,11 @@ namespace intermediate {
                 return std::unexpected(target.error());
             }
 
-            const bool exportable_declaration =
-                ast.template is<VariableDecl>(*target) || ast.template is<VariableDeclGroup>(*target) ||
-                ast.template is<ClassDecl>(*target) || ast.template is<TypeAliasDecl>(*target) ||
-                ast.template is<ConceptDecl>(*target) || ast.template is<FunctionDecl>(*target) ||
-                ast.template is<OperatorDecl>(*target) || ast.template is<ExternalFunctionDecl>(*target);
-            const bool reexported_import =
-                ast.template is<SourceDirective>(*target) &&
-                ast.template get<SourceDirective>(*target).kind != SourceDirective::Kind::include_file &&
-                ast.template get<SourceDirective>(*target).kind != SourceDirective::Kind::include_library;
-            if (!exportable_declaration && !reexported_import) {
+            if (ast.template is<SourceDirective>(*target) &&
+                (ast.template get<SourceDirective>(*target).kind == SourceDirective::Kind::include_file ||
+                 ast.template get<SourceDirective>(*target).kind == SourceDirective::Kind::include_library)) {
                 return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, target->span,
-                                                   "Expected an exportable declaration or import after 'export'"));
+                                                   "A source registration directive cannot be exported"));
             }
 
             ExportDecl declaration;

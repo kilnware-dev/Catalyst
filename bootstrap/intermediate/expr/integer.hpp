@@ -5,6 +5,17 @@
 
 namespace intermediate {
 
+    struct NullptrExpr {
+        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_nullptr>();
+
+        template <typename AST>
+        static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
+            auto token = parser.expect(frontend::Token::Kind::kw_nullptr);
+            if (!token) return std::unexpected(token.error());
+            return ast.template emplace<NullptrExpr>();
+        }
+    };
+
     struct BooleanExpr {
         bool value = false;
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_true>();

@@ -1,48 +1,189 @@
+import "memory.cb";
 import "error.cb";
 
-
-
-
-namespace std::detail {
-
-    template<typename char_t, usize slots>
-    class basic_string {
-      public:
-        fn basic_string() : capacity = slots, size = 0 {
-            make_inline();
-        }
-        fn ~basic_string() {
-            reset();
-        }
-
-
-        fn reset() {
-            if (is_inline()) {
-                for (usize i = 0; i < size; i + sizeof(char_t)) {
-                    discard $storage.inl[i];
-                }
-            } 
-            else {
-                free($storage.ptr);
-            }
-        }
-
-      private:
-        usize capacity;
-        usize size;
-        union Storage {
-            char_t* ptr;
-            char_t inl[slots];
-        }
-        Storage storage;
-
-        fn is_inline() bool { return capacity == (slots - 1); }
-
-
-    }
-
+namespace std {
+template<typename obj_t>
+requires concept { fn obj_t::to_string(obj_t) -> string; }
+export fn to_string(obj_t obj) -> string {
+    return obj_t::to_string(obj);
 }
 
-namespace std {
-    using string = std::detail::basic_string<char, 24>;
+    template<typename char_t>
+    export class basic_string {
+      public:
+        fn basic_string(mut this) {}
+
+        fn basic_string(mut this, char_t* data, usize length) ! allocation_failure | overflow {
+            @this.append(data, length) ?? {
+                case void: yield;
+                case allocation_failure failure: raise $failure;
+                case overflow failure: raise $failure;
+            };
+        }
+
+        fn basic_string(mut this, basic_string& other) ! allocation_failure | overflow {
+            @this.append(other) ?? {
+                case void: yield;
+                case allocation_failure failure: raise $failure;
+                case overflow failure: raise $failure;
+            };
+        }
+
+        fn ~basic_string(this) {
+            for (usize i = this.length; i > 0; --i) {
+                discard $this.data[i - 1];
+            }
+
+            if (this.data != nullptr) { free(this.data); }
+        }
+
+        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+            if (capacity <= this.capacity) { return; }
+            if (capacity > usize::max / sizeof(char_t)) { return overflow(); }
+
+            usize bytes = capacity * sizeof(char_t);
+            usize alignment = alignof(char_t);
+
+            mut char_t* storage = (mut char_t*)(malloc(bytes, alignment) ?? mut void*);
+
+            for (usize i = 0; i < this.length; ++i) {
+                new char_t(this.data[i]) @ (storage + i);
+                discard $this.data[i];
+            }
+
+            if (this.data != nullptr) { free(this.data); }
+
+            this.data = storage;
+            this.capacity = capacity;
+        }
+
+        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+            if (length > this.length) {
+                @this.reserve(length) ?? void;
+
+                for (usize i = this.length; i < length; ++i) {
+                    new char_t() @ (this.data + i);
+                }
+            } else {
+                for (usize i = this.length; i > length; --i) {
+                    discard $this.data[i - 1];
+                }
+            }
+
+            this.length = length;
+        }
+
+        fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+            if (length == 0) { return; }
+            if (length > usize::max - this.length) { return overflow(); }
+
+            usize required = this.length + length;
+
+            if (required > this.capacity) {
+                usize offset = this.length;
+
+                for (usize i = 0; i < this.length; ++i) {
+                    if (data == this.data + i) {
+                        offset = i;
+                        break;
+                    }
+                }
+
+                @this.reserve(required) ?? void;
+
+                if (offset < this.length) { data = this.data + offset; }
+            }
+
+            for (usize i = 0; i < length; ++i) {
+                new char_t(data[i]) @ (this.data + this.length + i);
+            }
+
+            this.length = required;
+        }
+
+        fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
+            @this.append(other.data, other.length) ?? void;
+        }
+
+        fn append(mut this, char_t* data) -> void | allocation_failure | overflow {
+            usize length = 0;
+            for (; data[length] != char_t(); ++length) {}
+
+            @this.append(data, length) ?? void;
+        }
+
+        fn operator+(this, basic_string& other) -> basic_string | allocation_failure | overflow {
+            basic_string result;
+
+            if (other.length > usize::max - this.length) { return overflow(); }
+
+            @result.reserve(this.length + other.length) ?? void;
+            @result.append(this) ?? void;
+            @result.append(other) ?? void;
+
+            return $result;
+        }
+
+        fn operator+(this, char_t* other) -> basic_string | allocation_failure | overflow {
+            basic_string result;
+
+            @result.append(this) ?? void;
+            @result.append(other) ?? void;
+
+            return $result;
+        }
+
+        fn push_back(mut this, char_t value) -> void | allocation_failure | overflow {
+            @this.append(&value, 1) ?? void;
+        }
+
+        fn pop_back(mut this) {
+            if (this.length == 0) { return; }
+
+            discard $this.data[--this.length];
+        }
+
+        fn clear(mut this) {
+            for (usize i = this.length; i > 0; --i) {
+                discard $this.data[i - 1];
+            }
+
+            this.length = 0;
+        }
+
+        fn operator[](this, usize index) -> char_t& | out_of_range {
+            if (index >= this.length) { return out_of_range(index, this.length); }
+
+            return this.data[index];
+        }
+
+        fn operator[](mut this, usize index) -> mut char_t& | out_of_range {
+            if (index >= this.length) { return out_of_range(index, this.length); }
+
+            return this.data[index];
+        }
+
+        fn length(this) -> usize { return this.length; }
+        fn capacity(this) -> usize { return this.capacity; }
+        fn empty(this) -> bool { return this.length == 0; }
+
+        fn get(this) -> char_t* { return this.data; }
+        fn get(mut this) -> mut char_t* { return this.data; }
+
+      private:
+        mut char_t* data;
+        usize capacity;
+        usize length;
+    };
+
+    export using string = basic_string<char>;
+
+    export fn operator+(char* lhs, string& rhs) -> string | allocation_failure | overflow {
+        string result;
+
+        @result.append(lhs) ?? void;
+        @result.append(rhs) ?? void;
+
+        return $result;
+    }
 }

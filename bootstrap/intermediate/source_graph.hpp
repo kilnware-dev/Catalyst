@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -48,23 +49,36 @@ namespace intermediate {
 
         void build(const std::filesystem::path& entry) {
             if (const auto id = load_file(entry, {})) {
-                enqueue(*id);
+                discover_registered_sources(*id);
             }
 
-            for (usize index = 0; index < pending.size(); ++index) {
-                parse_file(pending[index]);
-                register_file_directives(pending[index]);
+            std::vector<core::SourceFileId> parse_order;
+            std::unordered_set<u32> visited;
+            std::function<void(core::SourceFileId)> visit = [&](core::SourceFileId id) {
+                if (!visited.insert(static_cast<u32>(id.index())).second) return;
+                const auto dependencies = included_sources.find(id.index());
+                if (dependencies != included_sources.end()) {
+                    for (const core::SourceFileId dependency : dependencies->second) visit(dependency);
+                }
+                parse_order.push_back(id);
+            };
+            for (const core::SourceFileId id : pending) visit(id);
+
+            for (const core::SourceFileId id : parse_order) {
+                parse_file(id);
+                register_file_directives(id);
             }
 
             resolve_imports();
             compute_exported_functions();
+            compute_exported_classes();
+            validate_class_visibility();
         }
 
         const std::vector<core::SourceFileId>& registered_sources() const noexcept { return pending; }
         const std::vector<ResolvedFileImport>& file_imports() const noexcept { return imports; }
         const std::vector<RegisteredLibrary>& libraries() const noexcept { return registered_libraries; }
         const std::vector<UnresolvedModuleImport>& module_imports() const noexcept { return unresolved_module_imports; }
-
         bool function_visible(core::SourceFileId source, usize use_offset,
                               std::span<const FunctionDecl* const> entity_declarations) const {
             if (!source) {
@@ -119,6 +133,8 @@ namespace intermediate {
         std::vector<core::SourceFileId> pending;
         std::unordered_set<u32> queued_files;
         std::unordered_set<u32> parsed_files;
+        std::unordered_set<u32> discovered_files;
+        std::unordered_map<usize, std::vector<core::SourceFileId>> included_sources;
         std::vector<ResolvedFileImport> imports;
         std::vector<RegisteredLibrary> registered_libraries;
         std::vector<UnresolvedModuleImport> unresolved_module_imports;
@@ -126,6 +142,8 @@ namespace intermediate {
         std::unordered_set<u32> reexported_directives;
         std::unordered_map<usize, std::unordered_set<u32>> exported_functions_by_file;
         std::unordered_map<std::string, std::unordered_set<u32>> exported_functions_by_module;
+        std::unordered_map<usize, std::unordered_set<u32>> exported_classes_by_file;
+        std::unordered_map<std::string, std::unordered_set<u32>> exported_classes_by_module;
 
         usize function_pool_index(const FunctionDecl* function) const {
             const auto& declarations = ast.pool<FunctionDecl>();
@@ -351,6 +369,30 @@ namespace intermediate {
             }
         }
 
+        void discover_registered_sources(core::SourceFileId id) {
+            const u32 key = static_cast<u32>(id.index());
+            if (!discovered_files.insert(key).second) return;
+            enqueue(id);
+            // Loading a dependency can reallocate SourceFileTable::files, so keep
+            // a token-buffer copy while recursively discovering more sources.
+            const frontend::TokenBuffer tokens = files.get(id).tokens;
+            for (usize index = 0; index + 1 < tokens.size(); ++index) {
+                if (tokens[index].kind != frontend::Token::Kind::kw_include ||
+                    tokens[index + 1].kind != frontend::Token::Kind::string_literal) {
+                    continue;
+                }
+                const core::SourceSpan span{tokens[index].offset, tokens[index + 1].offset + tokens[index + 1].length -
+                                                                        tokens[index].offset,
+                                            id};
+                if (const auto path = resolve_quoted_path(id, tokens[index + 1].text, span)) {
+                    if (const auto dependency = load_file(*path, span)) {
+                        included_sources[id.index()].push_back(*dependency);
+                        discover_registered_sources(*dependency);
+                    }
+                }
+            }
+        }
+
         void register_file_directives(core::SourceFileId id) {
             for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
                 if (module.span.file != id) {
@@ -373,11 +415,9 @@ namespace intermediate {
                     continue;
                 }
                 if (directive.kind == SourceDirective::Kind::include_file) {
-                    if (const auto path = resolve_quoted_path(id, directive.operand, directive.span)) {
-                        if (const auto included = load_file(*path, directive.span)) {
-                            enqueue(*included);
-                        }
-                    }
+                    // The registration closure was discovered from lexed include
+                    // directives before parsing so included declarations are known
+                    // while parsing their users.
                 } else if (directive.kind == SourceDirective::Kind::include_library) {
                     registered_libraries.push_back(
                         RegisteredLibrary{id, directive.operand, directive.span,
@@ -443,6 +483,13 @@ namespace intermediate {
 
         void compute_exported_functions() {
             exported_functions_by_file.clear();
+            const auto& functions = ast.pool<FunctionDecl>();
+            for (usize index = 0; index < functions.size(); ++index) {
+                const FunctionDecl& function = functions[index];
+                if (function.is_exported) {
+                    exported_functions_by_file[function.name_span.file.index()].insert(static_cast<u32>(index + 1));
+                }
+            }
             for (const ExportDecl& exported : ast.pool<ExportDecl>()) {
                 if (!ast.is<FunctionDecl>(exported.declaration)) {
                     continue;
@@ -492,6 +539,112 @@ namespace intermediate {
                     auto& to = exported_functions_by_module[std::string(files.string_interner().find(*import.module))];
                     for (const u32 declaration : from->second) changed = to.insert(declaration).second || changed;
                 }
+            }
+        }
+
+        void compute_exported_classes() {
+            exported_classes_by_file.clear();
+            for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
+                if (declaration.is_exported) {
+                    exported_classes_by_file[declaration.name_span.file.index()].insert(
+                        static_cast<u32>(declaration.symbol.index() + 1));
+                }
+            }
+            for (const ExportDecl& exported : ast.pool<ExportDecl>()) {
+                if (!ast.is<ClassDecl>(exported.declaration)) continue;
+                const ClassDecl& declaration = ast.get<ClassDecl>(exported.declaration);
+                exported_classes_by_file[declaration.name_span.file.index()].insert(
+                    static_cast<u32>(declaration.symbol.index() + 1));
+            }
+
+            bool changed = true;
+            while (changed) {
+                changed = false;
+                for (const ResolvedFileImport& import : imports) {
+                    if (!import.reexported || import.module) continue;
+                    const auto from = exported_classes_by_file.find(import.imported.index());
+                    if (from == exported_classes_by_file.end()) continue;
+                    auto& to = exported_classes_by_file[import.importer.index()];
+                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                }
+            }
+
+            for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
+                exported_classes_by_module.try_emplace(std::string(files.string_interner().find(module.name)));
+            }
+            changed = true;
+            while (changed) {
+                changed = false;
+                for (const ResolvedFileImport& import : imports) {
+                    if (!import.module) continue;
+                    const auto from = exported_classes_by_file.find(import.imported.index());
+                    if (from == exported_classes_by_file.end()) continue;
+                    auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
+                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                }
+                for (const UnresolvedModuleImport& import : unresolved_module_imports) {
+                    if (!import.module) continue;
+                    const auto from = exported_classes_by_module.find(std::string(files.string_interner().find(import.name)));
+                    if (from == exported_classes_by_module.end()) continue;
+                    auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
+                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                }
+            }
+        }
+
+        bool class_visible(core::SourceFileId source, usize use_offset, const ClassDecl& declaration) const {
+            if (declaration.name_span.file == source) return true;
+            const u32 symbol = static_cast<u32>(declaration.symbol.index() + 1);
+            const auto exported = exported_classes_by_file.find(declaration.name_span.file.index());
+            if (exported == exported_classes_by_file.end() || !exported->second.contains(symbol)) return false;
+
+            for (const ResolvedFileImport& import : imports) {
+                if (import.importer == source && !import.module && import.imported == declaration.name_span.file &&
+                    import.span.offset <= use_offset) return true;
+            }
+            for (const UnresolvedModuleImport& import : unresolved_module_imports) {
+                if (import.importer != source || import.module || import.span.offset > use_offset) continue;
+                const auto module = exported_classes_by_module.find(std::string(files.string_interner().find(import.name)));
+                if (module != exported_classes_by_module.end() && module->second.contains(symbol)) return true;
+            }
+            return false;
+        }
+
+        void validate_class_visibility() {
+            const auto validate_type = [&](auto&& self, const TypeSyntax& type, core::SourceSpan use) -> void {
+                if (type.builtin == core::BuiltinType::none && !type.template_parameter) {
+                    for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
+                        if (declaration.symbol == type.symbol && !class_visible(use.file, use.offset, declaration)) {
+                            add_error(use, "Class type is not visible here; export it and import its source or module");
+                            break;
+                        }
+                    }
+                }
+                for (const TypeSyntax& argument : type.type_arguments) self(self, argument, use);
+            };
+
+            for (const FunctionDecl& function : ast.pool<FunctionDecl>()) {
+                validate_type(validate_type, function.return_type, function.name_span);
+                for (const FunctionParameter& parameter : function.parameters) {
+                    validate_type(validate_type, parameter.type, parameter.span);
+                }
+            }
+            for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
+                for (const BaseClassDecl& base : declaration.base_classes) {
+                    validate_type(validate_type, base.type, base.span);
+                }
+                for (const DataMemberDecl& member : declaration.data_members) {
+                    validate_type(validate_type, member.type, member.span);
+                }
+            }
+            for (const TypeAliasDecl& declaration : ast.pool<TypeAliasDecl>()) {
+                validate_type(validate_type, declaration.target, declaration.name_span);
+            }
+            for (const VariableDecl& declaration : ast.pool<VariableDecl>()) {
+                if (!declaration.is_inferred) validate_type(validate_type, declaration.type, declaration.name_span);
+            }
+            for (const CastExpr& expression : ast.pool<CastExpr>()) {
+                validate_type(validate_type, expression.target_type, expression.operand.span);
             }
         }
 

@@ -1,0 +1,30 @@
+namespace std {
+    class error { };
+}
+
+class Counter {
+public:
+    i32 value;
+
+    fn Counter(mut this, i32 initial) : this.value = initial { }
+
+    fn operator=(mut this, Counter other) -> i32 {
+        this.value = other.value;
+        return this.value;
+    }
+
+    fn operator+=(mut this, i32 rhs) -> i32 {
+        this.value = rhs;
+        return this.value;
+    }
+
+    fn operator std::error();
+}
+
+fn main() -> i32 {
+    Counter left(0);
+    Counter right(40);
+    i32 assigned = left = right;
+    i32 compounded = left += 42;
+    return assigned + compounded - 82;
+}

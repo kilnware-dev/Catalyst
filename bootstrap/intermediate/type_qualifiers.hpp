@@ -5,6 +5,7 @@ namespace intermediate {
     enum class ObjectConstness { mutable_object, const_object };
     enum class AccessQualification { read_only, mutable_access };
     enum class BindingConstness { mutable_binding, const_binding };
+    enum class ReferenceKind { none, ordinary, temporary };
     enum class TypeShape { scalar_or_array, slice };
 
     struct TypeQualifiers {

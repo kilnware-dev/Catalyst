@@ -140,7 +140,16 @@ namespace backend {
             }
 
             std::vector<llvm::Type*> fields;
-            fields.reserve(declaration.fields.size());
+            const intermediate::ClassDecl& syntax =
+                ast.get<intermediate::ClassDecl>(declaration.syntax_declaration);
+            fields.reserve(syntax.base_classes.size() + declaration.fields.size());
+            for (const intermediate::BaseClassDecl& base : syntax.base_classes) {
+                const auto base_type = class_types.find(base.type.symbol);
+                if (base_type == class_types.end()) {
+                    return std::unexpected(unsupported("Base class layout is incomplete in " + name));
+                }
+                fields.push_back(base_type->second);
+            }
             for (const intermediate::ir::ClassField& member : declaration.fields) {
                 if (member.is_static) {
                     continue;
@@ -420,18 +429,85 @@ namespace backend {
                 return nullptr;
             };
             auto member_index = [&](const intermediate::ClassDecl& declaration,
-                                    frontend::Token::Symbol member) -> std::optional<usize> {
-                usize index = 0;
+                                    frontend::Token::Symbol member,
+                                    intermediate::MemberAccess access) -> std::optional<usize> {
+                usize index = declaration.base_classes.size();
                 for (const intermediate::DataMemberDecl& field : declaration.data_members) {
                     if (field.is_static) {
                         continue;
                     }
-                    if (interner.find(field.name) == interner.find(member)) {
+                    if (interner.find(field.name) == interner.find(member) && field.access == access) {
                         return index;
                     }
                     ++index;
                 }
                 return std::nullopt;
+            };
+            auto member_path = [&](const intermediate::ClassDecl& root,
+                                   frontend::Token::Symbol member,
+                                   std::optional<intermediate::MemberAccess> access = std::nullopt)
+                -> std::optional<std::vector<usize>> {
+                auto find_paths = [&](auto&& self, const intermediate::ClassDecl& declaration,
+                                      std::unordered_set<frontend::Token::Symbol,
+                                                         frontend::Token::Symbol::Hash>& active,
+                                      bool is_root)
+                    -> std::vector<std::vector<usize>> {
+                    if (!active.insert(declaration.symbol).second) return {};
+                    usize field_index = declaration.base_classes.size();
+                    for (const intermediate::DataMemberDecl& field : declaration.data_members) {
+                        if (field.is_static) continue;
+                        if (interner.find(field.name) == interner.find(member) &&
+                            (!is_root || !access || field.access == *access)) {
+                            active.erase(declaration.symbol);
+                            return {{field_index}};
+                        }
+                        ++field_index;
+                    }
+                    std::vector<std::vector<usize>> result;
+                    for (usize index = 0; index < declaration.base_classes.size(); ++index) {
+                        const intermediate::ClassDecl* base = class_declaration(declaration.base_classes[index].type.symbol);
+                        if (!base) continue;
+                        for (auto path : self(self, *base, active, false)) {
+                            path.insert(path.begin(), index);
+                            result.push_back(std::move(path));
+                        }
+                    }
+                    active.erase(declaration.symbol);
+                    return result;
+                };
+                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active;
+                auto paths = find_paths(find_paths, root, active, true);
+                if (paths.size() != 1) return std::nullopt;
+                return paths.front();
+            };
+            auto class_base_path = [&](frontend::Token::Symbol derived,
+                                       frontend::Token::Symbol base) -> std::optional<std::vector<usize>> {
+                auto find_paths = [&](auto&& self, frontend::Token::Symbol current,
+                                      std::unordered_set<frontend::Token::Symbol,
+                                                         frontend::Token::Symbol::Hash>& active)
+                    -> std::vector<std::vector<usize>> {
+                    if (!active.insert(current).second) return {};
+                    const intermediate::ClassDecl* declaration = class_declaration(current);
+                    if (!declaration) { active.erase(current); return {}; }
+                    std::vector<std::vector<usize>> result;
+                    for (usize index = 0; index < declaration->base_classes.size(); ++index) {
+                        const frontend::Token::Symbol direct = declaration->base_classes[index].type.symbol;
+                        if (direct == base) {
+                            result.push_back({index});
+                            continue;
+                        }
+                        for (auto path : self(self, direct, active)) {
+                            path.insert(path.begin(), index);
+                            result.push_back(std::move(path));
+                        }
+                    }
+                    active.erase(current);
+                    return result;
+                };
+                std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active;
+                auto paths = find_paths(find_paths, derived, active);
+                if (paths.size() != 1) return std::nullopt;
+                return paths.front();
             };
             std::unordered_map<frontend::Token::Symbol, bool, frontend::Token::Symbol::Hash> destruction_cache;
             std::unordered_set<frontend::Token::Symbol, frontend::Token::Symbol::Hash> active_destruction_checks;
@@ -468,7 +544,14 @@ namespace backend {
 
                 active_destruction_checks.insert(type.symbol);
                 bool result = false;
+                for (const intermediate::BaseClassDecl& base : declaration->base_classes) {
+                    if (needs_destruction(base.type)) {
+                        result = true;
+                        break;
+                    }
+                }
                 for (const intermediate::DataMemberDecl& member : declaration->data_members) {
+                    if (result) break;
                     if (!member.is_static && needs_destruction(member.type)) {
                         result = true;
                         break;
@@ -533,7 +616,7 @@ namespace backend {
                     if (member.is_static) {
                         continue;
                     }
-                    const auto field_index = member_index(*declaration, member.name);
+                    const auto field_index = member_index(*declaration, member.name, member.access);
                     if (!field_index) {
                         return std::unexpected(unsupported("Missing class member layout index"));
                     }
@@ -546,6 +629,17 @@ namespace backend {
                     if (!destroyed) {
                         return std::unexpected(destroyed.error());
                     }
+                }
+                for (usize reverse_index = declaration->base_classes.size(); reverse_index > 0; --reverse_index) {
+                    const usize base_index = reverse_index - 1;
+                    const intermediate::TypeSyntax& base_type = declaration->base_classes[base_index].type;
+                    const std::array<llvm::Value*, 2> indices{
+                        pointer_index_constant(module, context, 0),
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), base_index)};
+                    llvm::Value* base_address =
+                        builder.CreateInBoundsGEP(class_type, address, indices, "class.base.destroy");
+                    auto destroyed = destroy_subobject(base_type, base_address);
+                    if (!destroyed) return std::unexpected(destroyed.error());
                 }
                 return {};
             };
@@ -587,6 +681,18 @@ namespace backend {
                 if (ast.is<intermediate::BooleanExpr>(id)) {
                     return intermediate::TypeSyntax(BuiltinType::bool_type);
                 }
+                if (ast.is<intermediate::NullptrExpr>(id)) {
+                    intermediate::TypeSyntax type(BuiltinType::void_type);
+                    type.pointer_depth = 1;
+                    type.qualifiers.object_constness = intermediate::ObjectConstness::mutable_object;
+                    type.qualifiers.access = intermediate::AccessQualification::mutable_access;
+                    return type;
+                }
+                if (ast.is<intermediate::NewExpr>(id)) {
+                    intermediate::TypeSyntax type = ast.get<intermediate::NewExpr>(id).type;
+                    type.reference_kind = intermediate::ReferenceKind::ordinary;
+                    return type;
+                }
                 if (ast.is<intermediate::NameExpr>(id)) {
                     const std::string name(interner.find(ast.get<intermediate::NameExpr>(id).name));
                     const auto local = locals.find(name);
@@ -597,6 +703,9 @@ namespace backend {
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
                     const auto& call = ast.get<intermediate::CallExpr>(id);
+                    if (call.selected_constructor_id && call.resolved_return_type) {
+                        return *call.resolved_return_type;
+                    }
                     if (call.selected_function) {
                         if (const auto* declaration = find_function_declaration(*call.selected_function)) {
                             return declaration->return_type;
@@ -605,7 +714,13 @@ namespace backend {
                     return std::unexpected(unsupported("Unknown function result type"));
                 }
                 if (ast.is<intermediate::AssignmentExpr>(id)) {
-                    return type_of(ast.get<intermediate::AssignmentExpr>(id).target);
+                    const auto& assignment = ast.get<intermediate::AssignmentExpr>(id);
+                    if (assignment.selected_function) {
+                        if (const auto* declaration = find_function_declaration(*assignment.selected_function)) {
+                            return declaration->return_type;
+                        }
+                    }
+                    return type_of(assignment.target);
                 }
                 if (ast.is<intermediate::BinaryExpr>(id)) {
                     const auto& binary = ast.get<intermediate::BinaryExpr>(id);
@@ -737,10 +852,25 @@ namespace backend {
                     if (!declaration) {
                         return std::unexpected(unsupported("Member access requires a class object"));
                     }
-                    for (const intermediate::DataMemberDecl& field : declaration->data_members) {
-                        if (interner.find(field.name) == interner.find(member.member)) {
-                            return field.type;
+                    const auto path = member_path(*declaration, member.member, member.access);
+                    if (path) {
+                        frontend::Token::Symbol owner = object_type->symbol;
+                        const intermediate::DataMemberDecl* found = nullptr;
+                        for (usize index : *path) {
+                            const intermediate::ClassDecl* current = class_declaration(owner);
+                            if (!current) break;
+                            if (index >= current->base_classes.size()) {
+                                const usize field_index = index - current->base_classes.size();
+                                usize seen = 0;
+                                for (const auto& field : current->data_members) {
+                                    if (field.is_static) continue;
+                                    if (seen++ == field_index) { found = &field; break; }
+                                }
+                                break;
+                            }
+                            owner = current->base_classes[index].type.symbol;
                         }
+                        if (found) return found->type;
                     }
                     return std::unexpected(
                         unsupported("Unknown class member: " + std::string(interner.find(member.member))));
@@ -816,6 +946,31 @@ namespace backend {
                         source_syntax = *source_result;
                     }
                 }
+                if (source_syntax && source_syntax->pointer_depth == 1 && target_syntax.pointer_depth == 1 &&
+                    source_syntax->array_extents.empty() && target_syntax.array_extents.empty() &&
+                    class_types.contains(source_syntax->symbol) && class_types.contains(target_syntax.symbol) &&
+                    source_syntax->symbol != target_syntax.symbol) {
+                    const auto path = class_base_path(source_syntax->symbol, target_syntax.symbol);
+                    if (path) {
+                        llvm::Type* source_type = lower_type(*source_syntax, context, class_types);
+                        auto value = emit(id, source_type);
+                        if (!value) return std::unexpected(value.error());
+                        llvm::Value* adjusted = *value;
+                        const intermediate::ClassDecl* current_decl = class_declaration(source_syntax->symbol);
+                        auto current_type = class_types.find(source_syntax->symbol);
+                        for (usize index : *path) {
+                            if (!current_decl || current_type == class_types.end() ||
+                                index >= current_decl->base_classes.size()) {
+                                return std::unexpected(unsupported("Invalid derived-to-base pointer conversion path"));
+                            }
+                            adjusted = builder.CreateStructGEP(current_type->second, adjusted,
+                                                               static_cast<unsigned>(index), "base.pointer.adjust");
+                            current_decl = class_declaration(current_decl->base_classes[index].type.symbol);
+                            if (current_decl) current_type = class_types.find(current_decl->symbol);
+                        }
+                        return adjusted;
+                    }
+                }
                 if (!source_syntax || source_syntax->pointer_depth != 0 || !source_syntax->array_extents.empty() ||
                     source_syntax->qualifiers.is_slice() || target_syntax.pointer_depth != 0 ||
                     !target_syntax.array_extents.empty() || target_syntax.qualifiers.is_slice() || !target_type ||
@@ -842,7 +997,8 @@ namespace backend {
                 const auto target_integer = core::find_integer_type(target_syntax.builtin);
                 if (!source_integer || !target_integer ||
                     !core::can_represent_all_values(*source_integer, *target_integer)) {
-                    return std::unexpected(unsupported("Invalid integer promotion reached LLVM lowering"));
+                    return std::unexpected(unsupported("Invalid integer promotion from " + source_syntax->name +
+                                                       " to " + target_syntax.name + " reached LLVM lowering"));
                 }
 
                 if (source_integer->id == target_integer->id) {
@@ -1075,14 +1231,23 @@ namespace backend {
                     object_pointer = object_lvalue->first;
                 }
                 const intermediate::ClassDecl* declaration = class_declaration(object_type->symbol);
-                const auto index = declaration ? member_index(*declaration, member.member) : std::nullopt;
+                const auto path = declaration ? member_path(*declaration, member.member, member.access) : std::nullopt;
                 const auto llvm_class = class_types.find(object_type->symbol);
-                if (!declaration || !index || llvm_class == class_types.end()) {
+                if (!declaration || !path || llvm_class == class_types.end()) {
                     return std::unexpected(
                         unsupported("Unknown class member: " + std::string(interner.find(member.member))));
                 }
-                llvm::Value* field = builder.CreateStructGEP(llvm_class->second, object_pointer,
-                                                             static_cast<unsigned>(*index), "member.addr");
+                llvm::StructType* current_type = llvm_class->second;
+                llvm::Value* field = object_pointer;
+                const intermediate::ClassDecl* current_decl = declaration;
+                for (usize index : *path) {
+                    field = builder.CreateStructGEP(current_type, field, static_cast<unsigned>(index), "member.base");
+                    if (index < current_decl->base_classes.size()) {
+                        current_decl = class_declaration(current_decl->base_classes[index].type.symbol);
+                        if (!current_decl) return std::unexpected(unsupported("Missing base class during member access"));
+                        current_type = class_types.at(current_decl->symbol);
+                    }
+                }
                 auto field_type = type_of(id);
                 if (!field_type) {
                     return std::unexpected(field_type.error());
@@ -1135,6 +1300,15 @@ namespace backend {
                     }
                     return value;
                 }
+                if (ast.is<intermediate::NullptrExpr>(id)) {
+                    if (!expected || !expected->isPointerTy()) {
+                        return std::unexpected(unsupported("nullptr requires a pointer context"));
+                    }
+                    return llvm::ConstantPointerNull::get(llvm::cast<llvm::PointerType>(expected));
+                }
+                if (ast.is<intermediate::NewExpr>(id)) {
+                    return std::unexpected(unsupported("new-expression lowering is not implemented yet"));
+                }
                 if (ast.is<intermediate::IntegerExpr>(id)) {
                     const u64 literal = ast.get<intermediate::IntegerExpr>(id).value;
                     const unsigned width = expected && expected->isIntegerTy()
@@ -1142,6 +1316,36 @@ namespace backend {
                                                : static_cast<unsigned>(std::max(1, std::bit_width(literal) + 1));
                     llvm::Type* type = llvm::IntegerType::get(context, width);
                     return llvm::ConstantInt::get(type, literal);
+                }
+                if (ast.is<intermediate::IntegerMetaValueExpr>(id)) {
+                    const auto& meta = ast.get<intermediate::IntegerMetaValueExpr>(id);
+                    const auto integer_type = core::find_integer_type(meta.type);
+                    if (!integer_type) {
+                        return std::unexpected(unsupported("Invalid integer primitive meta value type"));
+                    }
+                    llvm::APInt value(integer_type->bit_width, 0);
+                    if (meta.is_max) {
+                        value = integer_type->is_signed ? llvm::APInt::getSignedMaxValue(integer_type->bit_width)
+                                                        : llvm::APInt::getMaxValue(integer_type->bit_width);
+                    } else if (integer_type->is_signed) {
+                        value = llvm::APInt::getSignedMinValue(integer_type->bit_width);
+                    }
+                    return llvm::ConstantInt::get(context, value);
+                }
+                if (ast.is<intermediate::TypeTraitExpr>(id)) {
+                    const auto& trait = ast.get<intermediate::TypeTraitExpr>(id);
+                    llvm::Type* operand_type = lower_type(trait.type, context, class_types);
+                    if (!operand_type->isSized()) {
+                        return std::unexpected(unsupported("sizeof and alignof require a complete object type"));
+                    }
+                    const llvm::DataLayout& layout = module.getDataLayout();
+                    const u64 value = trait.kind == intermediate::TypeTraitExpr::Kind::size
+                                          ? layout.getTypeAllocSize(operand_type).getFixedValue()
+                                          : layout.getABITypeAlign(operand_type).value();
+                    const auto usize_type = core::find_integer_type(BuiltinType::usize);
+                    if (!usize_type) return std::unexpected(unsupported("Missing usize type"));
+                    llvm::Type* result_type = llvm::IntegerType::get(context, usize_type->bit_width);
+                    return llvm::ConstantInt::get(result_type, value);
                 }
                 if (ast.is<intermediate::StringExpr>(id)) {
                     llvm::Value* value = lower_string(interner.find(ast.get<intermediate::StringExpr>(id).value), module);
@@ -1519,6 +1723,36 @@ namespace backend {
                     auto location = emit_lvalue(assignment.target);
                     if (!location) {
                         return std::unexpected(location.error());
+                    }
+                    if (assignment.selected_function) {
+                        const std::string* name = find_function_link_name(*assignment.selected_function);
+                        const intermediate::FunctionDecl* declaration =
+                            find_function_declaration(*assignment.selected_function);
+                        llvm::Function* target = name ? module.getFunction(*name) : nullptr;
+                        if (!target || !declaration || !declaration->has_object_parameter || target->arg_size() != 2) {
+                            return std::unexpected(unsupported(std::string("Selected assignment operator has invalid call metadata: target=") +
+                                                              (target ? "yes" : "no") + ", declaration=" +
+                                                              (declaration ? "yes" : "no") + ", object=" +
+                                                              (declaration && declaration->has_object_parameter ? "yes" : "no") +
+                                                              ", arity=" + (target ? std::to_string(target->arg_size()) : "n/a")));
+                        }
+                        llvm::Value* right = nullptr;
+                        if (ast.is<intermediate::IntegerExpr>(assignment.value)) {
+                            llvm::Type* right_type = target->getFunctionType()->getParamType(1);
+                            auto converted = emit_integer_conversion(assignment.value, declaration->parameters[1].type,
+                                                                    right_type);
+                            if (!converted) return std::unexpected(converted.error());
+                            right = *converted;
+                        } else {
+                            auto emitted = emit(assignment.value, target->getFunctionType()->getParamType(1));
+                            if (!emitted) return std::unexpected(emitted.error());
+                            right = *emitted;
+                        }
+                        llvm::Value* result = builder.CreateCall(target, {location->first, right}, "assign.overload");
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Assignment operator result type mismatch"));
+                        }
+                        return result;
                     }
                     llvm::Type* type = lower_type(location->second, context, class_types);
                     core::Result<llvm::Value*> value = std::unexpected(unsupported("Could not lower assignment value"));
@@ -1961,6 +2195,50 @@ namespace backend {
                 }
                 if (ast.is<intermediate::CallExpr>(id)) {
                     const auto& call = ast.get<intermediate::CallExpr>(id);
+                    if (call.selected_constructor_id) {
+                        const intermediate::FunctionDecl* constructor =
+                            find_function_declaration(*call.selected_constructor_id);
+                        const std::string* selected_name = find_function_link_name(*call.selected_constructor_id);
+                        llvm::Function* target = selected_name ? module.getFunction(*selected_name) : nullptr;
+                        if (!constructor || !constructor->is_constructor || !constructor->has_object_parameter || !target) {
+                            return std::unexpected(unsupported("Selected constructor metadata is missing"));
+                        }
+                        if (call.arguments.size() + 1 != target->arg_size() ||
+                            call.mutable_arguments.size() != call.arguments.size() ||
+                            constructor->parameters.size() != target->arg_size()) {
+                            return std::unexpected(unsupported("Constructor argument metadata does not match its signature"));
+                        }
+                        if (!call.resolved_return_type) {
+                            return std::unexpected(unsupported("Constructed class type is missing"));
+                        }
+                        llvm::Type* object_type = lower_type(*call.resolved_return_type, context, class_types);
+                        if (!object_type || !object_type->isStructTy()) {
+                            return std::unexpected(unsupported("Constructor call does not produce a class value"));
+                        }
+                        llvm::AllocaInst* object = create_entry_alloca(object_type, "constructor.result");
+                        std::vector<llvm::Value*> arguments{object};
+                        for (usize index = 0; index < call.arguments.size(); ++index) {
+                            const usize parameter_index = index + 1;
+                            const intermediate::TypeSyntax& parameter = constructor->parameters[parameter_index].type;
+                            llvm::Type* llvm_parameter =
+                                target->getFunctionType()->getParamType(static_cast<unsigned>(parameter_index));
+                            if (parameter.qualifiers.has_mutable_access() && !parameter.qualifiers.is_slice()) {
+                                auto location = emit_lvalue(call.arguments[index]);
+                                if (!location) return std::unexpected(location.error());
+                                arguments.push_back(location->first);
+                            } else {
+                                auto value = emit_integer_conversion(call.arguments[index], parameter, llvm_parameter);
+                                if (!value) return std::unexpected(value.error());
+                                arguments.push_back(*value);
+                            }
+                        }
+                        builder.CreateCall(target, arguments);
+                        llvm::Value* result = builder.CreateLoad(object_type, object, "constructor.value");
+                        if (expected && result->getType() != expected) {
+                            return std::unexpected(unsupported("Constructor result type does not match its context"));
+                        }
+                        return result;
+                    }
                     if (!call.selected_function) {
                         return std::unexpected(unsupported("Function call has no selected overload"));
                     }
@@ -2049,6 +2327,30 @@ namespace backend {
                                 return std::unexpected(object.error());
                             }
                             receiver = object->first;
+                        }
+                        if (!call.receiver_base_path.empty()) {
+                            auto receiver_type = type_of(call.object);
+                            if (!receiver_type) return std::unexpected(receiver_type.error());
+                            const intermediate::ClassDecl* current_decl = class_declaration(receiver_type->symbol);
+                            auto current_type = class_types.find(receiver_type->symbol);
+                            if (!current_decl || current_type == class_types.end()) {
+                                return std::unexpected(unsupported("Missing derived class type for inherited call"));
+                            }
+                            for (usize base_index : call.receiver_base_path) {
+                                if (base_index >= current_decl->base_classes.size()) {
+                                    return std::unexpected(unsupported("Invalid inherited method receiver path"));
+                                }
+                                receiver = builder.CreateStructGEP(current_type->second, receiver,
+                                                                   static_cast<unsigned>(base_index), "method.base");
+                                current_decl = class_declaration(current_decl->base_classes[base_index].type.symbol);
+                                if (!current_decl) {
+                                    return std::unexpected(unsupported("Missing base class for inherited call"));
+                                }
+                                current_type = class_types.find(current_decl->symbol);
+                                if (current_type == class_types.end()) {
+                                    return std::unexpected(unsupported("Missing base class layout for inherited call"));
+                                }
+                            }
                         }
                         arguments.push_back(receiver);
                         ++parameter_index;
@@ -2218,11 +2520,32 @@ namespace backend {
                 };
 
                 llvm::StructType* class_type = class_types.at(*function.owner_class);
+                for (usize base_index = 0; base_index < declaration->base_classes.size(); ++base_index) {
+                    const intermediate::BaseClassDecl& base = declaration->base_classes[base_index];
+                    const auto initialization =
+                        std::find_if(function.base_initialization_plan.begin(), function.base_initialization_plan.end(),
+                                     [&](const intermediate::BaseInitializationPlan& candidate) {
+                                         return candidate.base == base.type.symbol;
+                                     });
+                    if (initialization == function.base_initialization_plan.end()) {
+                        return std::unexpected(unsupported("Semantic analysis did not produce a base initialization plan"));
+                    }
+                    const std::array<llvm::Value*, 2> indices{
+                        pointer_index_constant(module, context, 0),
+                        llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), base_index)};
+                    llvm::Value* base_address =
+                        builder.CreateInBoundsGEP(class_type, receiver->second.slot, indices, "class.base.initialize");
+                    auto initialized = initialize_subobject(base.type, base_address, std::nullopt,
+                                                            initialization->selected_constructor_id,
+                                                            initialization->constructor_arguments,
+                                                            initialization->mutable_arguments);
+                    if (!initialized) return std::unexpected(initialized.error());
+                }
                 for (const intermediate::DataMemberDecl& member : declaration->data_members) {
                     if (member.is_static) {
                         continue;
                     }
-                    const auto field_index = member_index(*declaration, member.name);
+                    const auto field_index = member_index(*declaration, member.name, member.access);
                     if (!field_index) {
                         return std::unexpected(unsupported("Missing class member layout index"));
                     }
@@ -2234,7 +2557,8 @@ namespace backend {
                     const auto initialization =
                         std::find_if(function.member_initialization_plan.begin(), function.member_initialization_plan.end(),
                                      [&](const intermediate::MemberInitializationPlan& candidate) {
-                                         return interner.find(candidate.member) == interner.find(member.name);
+                                         return interner.find(candidate.member) == interner.find(member.name) &&
+                                                candidate.access == member.access;
                                      });
                     if (initialization == function.member_initialization_plan.end()) {
                         return std::unexpected(

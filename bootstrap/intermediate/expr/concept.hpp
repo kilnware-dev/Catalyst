@@ -71,7 +71,7 @@ namespace intermediate {
             if (!name) {
                 return std::unexpected(name.error());
             }
-            declaration.name = name->text;
+            declaration.name = parser.qualify_symbol(name->text);
             declaration.name_span = parser.span(*name);
             auto open_brace = parser.expect(Kind::punc_lbrace);
             if (!open_brace) {
@@ -92,7 +92,7 @@ namespace intermediate {
             return ast.template emplace<ConceptDecl>(std::move(declaration));
         }
 
-      private:
+      public:
         static core::Result<OperationRequirement> parse_requirement(detail::Parser& parser) {
             using Kind = frontend::Token::Kind;
             OperationRequirement requirement;
@@ -100,21 +100,38 @@ namespace intermediate {
             if (parser.match(Kind::kw_fn)) {
                 requirement.kind = OperationRequirement::Kind::function;
                 if (parser.peek_kind() == Kind::identifier && parser.peek_kind(1) == Kind::punc_coloncolon) {
-                    auto owner = detail::parse_type_name(parser);
-                    if (!owner) {
-                        return std::unexpected(owner.error());
+                    std::vector<frontend::Token::Symbol> components;
+                    auto component = parser.expect(Kind::identifier);
+                    if (!component) return std::unexpected(component.error());
+                    components.push_back(component->text);
+                    while (parser.match(Kind::punc_coloncolon)) {
+                        component = parser.expect(Kind::identifier);
+                        if (!component) return std::unexpected(component.error());
+                        components.push_back(component->text);
                     }
-                    auto separator = parser.expect(Kind::punc_coloncolon);
-                    if (!separator) {
-                        return std::unexpected(separator.error());
+                    if (components.size() < 2) {
+                        return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                           "Expected an operation name after '::'"));
                     }
-                    requirement.member_owner = std::move(*owner);
+                    std::string owner_name;
+                    for (usize index = 0; index + 1 < components.size(); ++index) {
+                        if (index != 0) owner_name += "::";
+                        owner_name += parser.token_buffer().string_interner().find(components[index]);
+                    }
+                    const frontend::Token::Symbol owner_symbol = components.size() == 2
+                        ? parser.qualify_symbol(components.front())
+                        : parser.intern_name(owner_name);
+                    TypeSyntax owner(owner_name, owner_symbol);
+                    if (components.size() == 2) {
+                        owner.template_parameter = parser.find_template_parameter(components.front());
+                    }
+                    requirement.member_owner = std::move(owner);
+                    requirement.name = components.back();
+                } else {
+                    auto name = parser.expect(Kind::identifier);
+                    if (!name) return std::unexpected(name.error());
+                    requirement.name = parser.qualify_symbol(name->text);
                 }
-                auto name = parser.expect(Kind::identifier);
-                if (!name) {
-                    return std::unexpected(name.error());
-                }
-                requirement.name = name->text;
                 auto open_paren = parser.expect(Kind::punc_lparen);
                 if (!open_paren) {
                     return std::unexpected(open_paren.error());
@@ -217,5 +234,39 @@ namespace intermediate {
             return requirement;
         }
     };
+
+    namespace detail {
+
+        template <typename AST>
+        core::Result<std::pair<frontend::Token::Symbol, std::vector<TypeSyntax>>> parse_inline_concept(
+            Parser& parser, AST& ast, core::SourceSpan start) {
+            static std::atomic<u64> next_inline_concept_id = 1;
+            ConceptDecl declaration;
+            std::vector<TypeSyntax> arguments;
+            declaration.name = parser.intern_name(
+                "__cinnabar_inline_concept_" + std::to_string(next_inline_concept_id.fetch_add(1)));
+            for (const auto& [name, id] : parser.visible_template_parameters()) {
+                declaration.template_parameters.push_back(
+                    TemplateParameterDecl{id, name, start, std::nullopt, parser.is_template_parameter_pack(id)});
+                TypeSyntax argument(std::string(parser.token_buffer().string_interner().find(name)), name);
+                argument.template_parameter = id;
+                arguments.push_back(std::move(argument));
+            }
+            auto open = parser.expect(frontend::Token::Kind::punc_lbrace);
+            if (!open) return std::unexpected(open.error());
+            while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
+                auto requirement = ConceptDecl::parse_requirement(parser);
+                if (!requirement) return std::unexpected(requirement.error());
+                declaration.requirements.push_back(std::move(*requirement));
+            }
+            auto close = parser.expect(frontend::Token::Kind::punc_rbrace);
+            if (!close) return std::unexpected(close.error());
+            declaration.name_span = {start.offset, close->offset + close->length - start.offset, start.file};
+            const auto name = declaration.name;
+            (void)ast.template emplace<ConceptDecl>(std::move(declaration));
+            return std::pair{name, std::move(arguments)};
+        }
+
+    } // namespace detail
 
 } // namespace intermediate

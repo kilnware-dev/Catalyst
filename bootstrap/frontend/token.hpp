@@ -70,6 +70,8 @@ namespace frontend {
             kw_protected,    // "protected"
             kw_public,       // "public"
             kw_return,       // "return"
+            kw_raise,        // "raise"
+            kw_yield,        // "yield"
             kw_requires,     // "requires"
             kw_sizeof,       // "sizeof"
             kw_static,       // "static"
@@ -83,6 +85,7 @@ namespace frontend {
             kw_typeid,       // "typeid"
             kw_typename,     // "typename"
             kw_union,        // "union"
+            kw_virtual,      // "virtual"
             kw_u08,          // "u08"
             kw_u16,          // "u16"
             kw_u32,          // "u32"
@@ -197,6 +200,8 @@ namespace frontend {
 
         const StringInterner& string_interner() const noexcept { return *interner; }
 
+        Token::Symbol intern(std::string_view text) const { return interner->intern(text); }
+
         void push_back(Token token) { tokens.push_back(std::move(token)); }
 
         iterator begin() noexcept { return tokens.begin(); }
@@ -204,7 +209,7 @@ namespace frontend {
         const_iterator begin() const noexcept { return tokens.begin(); }
         const_iterator end() const noexcept { return tokens.end(); }
 
-        const Token& operator[](usize index) const { return tokens[index]; }
+        const Token& operator[](usize index) const { return tokens.at(index); }
 
         usize size() const noexcept { return tokens.size(); }
         bool empty() const noexcept { return tokens.empty(); }

@@ -14,6 +14,10 @@ namespace intermediate {
         template <typename AST>
         core::Result<void> parse_type_suffixes(Parser& parser, AST& ast, TypeSyntax& type) {
             while (parser.match(frontend::Token::Kind::punc_lbracket)) {
+                if (type.reference_kind != ReferenceKind::none) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                       "A reference type cannot be an array element type"));
+                }
                 if (parser.match(frontend::Token::Kind::punc_rbracket)) {
                     if (type.qualifiers.is_slice()) {
                         return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
@@ -52,17 +56,34 @@ namespace intermediate {
         TypeSyntax type;
         frontend::Token::Symbol name{};
         core::SourceSpan span{};
+        std::optional<Expr::ID> default_value;
     };
 
     struct MemberInitializer {
         frontend::Token::Symbol member{};
         Expr::ID value{};
         core::SourceSpan span{};
+        std::optional<MemberAccess> access;
     };
 
     struct MemberInitializationPlan {
         frontend::Token::Symbol member{};
+        MemberAccess access = MemberAccess::none;
         std::optional<Expr::ID> value;
+        std::optional<FunctionDeclId> selected_constructor_id;
+        std::vector<Expr::ID> constructor_arguments;
+        std::vector<bool> mutable_arguments;
+    };
+
+    struct BaseInitializer {
+        TypeSyntax type;
+        std::vector<Expr::ID> arguments;
+        std::vector<bool> mutable_arguments;
+        core::SourceSpan span{};
+    };
+
+    struct BaseInitializationPlan {
+        frontend::Token::Symbol base{};
         std::optional<FunctionDeclId> selected_constructor_id;
         std::vector<Expr::ID> constructor_arguments;
         std::vector<bool> mutable_arguments;
@@ -72,21 +93,28 @@ namespace intermediate {
         using Name = frontend::Token::Symbol;
 
         Name name{};
+        Name c_linkage_name{};
         std::optional<Name> owner_class;
         core::SourceSpan name_span{};
         bool is_template_instance = false;
+        bool is_exported = false;
         std::optional<FunctionDeclId> template_origin;
         std::vector<TypeSyntax> template_arguments;
         std::string template_instance_link_name;
         std::vector<TemplateParameterDecl> template_parameters;
         std::optional<ConstraintExpression> constraint;
         TypeSyntax return_type{core::BuiltinType::void_type};
+        std::vector<TypeSyntax> return_alternatives;
+        std::vector<TypeSyntax> constructor_failures;
         ExpressionDiscardability return_discardability = ExpressionDiscardability::requires_explicit_discard;
         std::vector<FunctionParameter> parameters;
         std::vector<MemberInitializer> member_initializers;
         std::vector<MemberInitializationPlan> member_initialization_plan;
+        std::vector<BaseInitializer> base_initializers;
+        std::vector<BaseInitializationPlan> base_initialization_plan;
         std::vector<Expr::ID> body;
         bool is_definition = false;
+        bool is_deleted = false;
         bool c_linkage = false;
         bool is_variadic = false;
         bool has_object_parameter = false;
@@ -95,6 +123,8 @@ namespace intermediate {
         bool is_destructor = false;
         bool is_implicit = false;
         std::optional<frontend::Token::Kind> operator_kind;
+        bool is_call_operator = false;
+        bool is_conversion_operator = false;
         std::string operator_link_name;
         std::string constraint_link_suffix;
 
@@ -114,6 +144,8 @@ namespace intermediate {
                 result += "_t" + std::to_string(type.name.size()) + "_" + type.name;
             }
             result += "_p" + std::to_string(type.pointer_depth);
+            if (type.reference_kind == ReferenceKind::ordinary) result += "_ref";
+            else if (type.reference_kind == ReferenceKind::temporary) result += "_tmpref";
             if ((type.pointer_depth != 0 || type.qualifiers.is_slice()) && type.qualifiers.object_is_const()) {
                 result += "_c";
             }
@@ -148,7 +180,7 @@ namespace intermediate {
             if (is_template_instance && template_origin) {
                 return template_instance_link_name;
             }
-            if (operator_kind) {
+            if (operator_kind || is_conversion_operator || is_call_operator) {
                 return operator_link_name;
             }
             const std::string function_name(interner.find(name));
@@ -182,7 +214,7 @@ namespace intermediate {
             }
             if (!owner_class) {
                 if (c_linkage || function_name == "main") {
-                    return function_name;
+                    return c_linkage ? std::string(interner.find(c_linkage_name)) : function_name;
                 }
 
                 std::string result = "__cinnabar_fn_" + std::to_string(function_name.size()) + "_" + function_name +
@@ -241,12 +273,19 @@ namespace intermediate {
             if (parser.peek_kind(offset) != Kind::kw_requires && parser.peek_kind() != Kind::kw_requires) {
                 return false;
             }
+            usize inline_concept_depth = 0;
             while (const auto kind = parser.peek_kind(offset)) {
-                if (*kind == Kind::kw_fn) {
+                if (*kind == Kind::punc_lbrace) {
+                    ++inline_concept_depth;
+                } else if (*kind == Kind::punc_rbrace && inline_concept_depth != 0) {
+                    --inline_concept_depth;
+                }
+                if (*kind == Kind::kw_fn && inline_concept_depth == 0) {
                     return true;
                 }
-                if (*kind == Kind::kw_using || *kind == Kind::kw_class || *kind == Kind::punc_semicolon ||
-                    *kind == Kind::punc_lbrace) {
+                if (inline_concept_depth == 0 &&
+                    (*kind == Kind::kw_using || *kind == Kind::kw_class || *kind == Kind::punc_semicolon ||
+                     *kind == Kind::punc_lbrace)) {
                     return false;
                 }
                 ++offset;
@@ -272,8 +311,10 @@ namespace intermediate {
             if (!name) {
                 return std::unexpected(name.error());
             }
+            const std::string_view owner_name = parser.token_buffer().string_interner().find(owner_class);
+            const usize separator = owner_name.rfind("::");
             if (parser.token_buffer().string_interner().find(name->text) !=
-                parser.token_buffer().string_interner().find(owner_class)) {
+                (separator == std::string_view::npos ? owner_name : owner_name.substr(separator + 2))) {
                 return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*name),
                                                    "A destructor name must match its class name"));
             }
@@ -316,9 +357,16 @@ namespace intermediate {
         template <typename AST>
         static core::Result<Expr::ID> parse_operator(detail::Parser& parser, AST& ast,
                                                      std::optional<Name> owner_class = std::nullopt) {
-            auto keyword = parser.expect(frontend::Token::Kind::kw_op);
-            if (!keyword) {
-                return std::unexpected(keyword.error());
+            using Kind = frontend::Token::Kind;
+            const bool modern = parser.peek_kind() == Kind::kw_fn;
+            if (modern) {
+                parser.consume();
+                auto operator_name = parser.expect(Kind::identifier);
+                if (!operator_name || parser.token_buffer().string_interner().find(operator_name->text) != "operator")
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected operator name after 'fn'"));
+            } else {
+                auto keyword = parser.expect(Kind::kw_op);
+                if (!keyword) return std::unexpected(keyword.error());
             }
             auto operation = parser.consume();
             if (!operation) {
@@ -326,14 +374,50 @@ namespace intermediate {
             }
             using Kind = frontend::Token::Kind;
             const Kind kind = operation->kind;
+            const bool call_operator = kind == Kind::punc_lparen;
+            const bool subscript_operator = kind == Kind::punc_lbracket;
+            if (modern && kind == Kind::identifier) {
+                FunctionDecl conversion;
+                conversion.owner_class = owner_class;
+                conversion.is_conversion_operator = true;
+                conversion.name_span = parser.span(*operation);
+                std::string target_name(parser.token_buffer().string_interner().find(operation->text));
+                while (parser.match(Kind::punc_coloncolon)) {
+                    auto component = parser.expect(Kind::identifier);
+                    if (!component) return std::unexpected(component.error());
+                    target_name += "::";
+                    target_name += parser.token_buffer().string_interner().find(component->text);
+                }
+                auto target_symbol = parser.token_buffer().intern(target_name);
+                conversion.return_type = TypeSyntax(target_name, target_symbol);
+                if (!owner_class) return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.span(*operation), "Conversion operators must be declared in a class"));
+                auto open = parser.expect(Kind::punc_lparen);
+                if (!open) return std::unexpected(open.error());
+                auto close = parser.expect(Kind::punc_rparen);
+                if (!close) return std::unexpected(close.error());
+                conversion.name = parser.token_buffer().intern("__cinnabar_conversion_" + std::string(parser.token_buffer().string_interner().find(*owner_class)) + "_" + conversion.return_type.name);
+                conversion.operator_link_name = std::string(parser.token_buffer().string_interner().find(conversion.name));
+                TypeSyntax object_type(parser.token_buffer().string_interner().find(*owner_class), *owner_class);
+                object_type.qualifiers.object_constness = ObjectConstness::const_object;
+                conversion.has_object_parameter = true;
+                conversion.parameters.push_back(FunctionParameter{
+                    std::move(object_type), parser.token_buffer().intern("this"), parser.span(*operation)});
+                if (parser.match(Kind::punc_semicolon)) conversion.is_definition = false;
+                else { conversion.is_definition = true; std::monostate ignored; auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, conversion, conversion.body); if (!body) return std::unexpected(body.error()); }
+                return ast.template emplace<FunctionDecl>(std::move(conversion));
+            }
             const bool supported =
-                kind == Kind::punc_plus || kind == Kind::punc_minus || kind == Kind::punc_comma || kind == Kind::punc_star ||
+                call_operator || kind == Kind::punc_plus || kind == Kind::punc_minus || kind == Kind::punc_comma || kind == Kind::punc_star ||
                 kind == Kind::punc_slash || kind == Kind::punc_percent || kind == Kind::punc_ampersand ||
                 kind == Kind::punc_pipe || kind == Kind::punc_caret || kind == Kind::punc_exclamation ||
                 kind == Kind::punc_tilde || kind == Kind::punc_plusplus || kind == Kind::punc_minusminus ||
                 kind == Kind::punc_lchevron_lchevron || kind == Kind::punc_rchevron_rchevron ||
                 kind == Kind::punc_ampersandampersand || kind == Kind::punc_pipepipe || kind == Kind::punc_spaceship ||
-                kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal || kind == Kind::punc_lchevron ||
+                kind == Kind::punc_equal || kind == Kind::punc_plusequal || kind == Kind::punc_minusequal ||
+                kind == Kind::punc_starequal || kind == Kind::punc_slashequal || kind == Kind::punc_percentequal ||
+                kind == Kind::punc_ampersandequal || kind == Kind::punc_pipeequal || kind == Kind::punc_caretequal ||
+                kind == Kind::punc_lchevron_lchevron_equal || kind == Kind::punc_rchevron_rchevron_equal ||
+                kind == Kind::punc_equalequal || kind == Kind::punc_exclamationequal || kind == Kind::punc_lbracket || kind == Kind::punc_lchevron ||
                 kind == Kind::punc_rchevron || kind == Kind::punc_lchevron_equal || kind == Kind::punc_rchevron_equal;
             if (!supported) {
                 return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.span(*operation),
@@ -341,12 +425,21 @@ namespace intermediate {
             }
 
             FunctionDecl function;
-            function.operator_kind = kind;
+            function.is_call_operator = call_operator;
+            if (!call_operator) function.operator_kind = kind;
             function.owner_class = owner_class;
             function.name_span = parser.span(*operation);
-            std::string mangled_name = "__cinnabar_op_" + std::to_string(static_cast<unsigned>(kind));
+            std::string mangled_name = call_operator ? "__cinnabar_callop" :
+                                                       "__cinnabar_op_" + std::to_string(static_cast<unsigned>(kind));
             if (owner_class) {
                 mangled_name += "_class_" + std::string(parser.token_buffer().string_interner().find(*owner_class));
+            }
+            if (call_operator) {
+                auto close_operator = parser.expect(Kind::punc_rparen);
+                if (!close_operator) return std::unexpected(close_operator.error());
+            } else if (subscript_operator) {
+                auto close_operator = parser.expect(Kind::punc_rbracket);
+                if (!close_operator) return std::unexpected(close_operator.error());
             }
             auto open_paren = parser.expect(Kind::punc_lparen);
             if (!open_paren) {
@@ -392,6 +485,12 @@ namespace intermediate {
                 if (!parameter_name) {
                     return std::unexpected(parameter_name.error());
                 }
+                std::optional<Expr::ID> default_value;
+                if (parser.match(Kind::punc_equal)) {
+                    auto value = detail::parse_assignment_expression(parser, ast);
+                    if (!value) return std::unexpected(value.error());
+                    default_value = *value;
+                }
                 mangled_name += "_" + parameter_type->name + std::string(parameter_type->pointer_depth, 'p');
                 if (parameter_type->qualifiers.object_is_const()) {
                     mangled_name += "_c";
@@ -406,7 +505,8 @@ namespace intermediate {
                     mangled_name += "_s";
                 }
                 function.parameters.push_back(
-                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
+                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name),
+                                      default_value});
                 if (!parser.match(Kind::punc_comma)) {
                     break;
                 }
@@ -435,6 +535,25 @@ namespace intermediate {
                     return std::unexpected(suffixes.error());
                 }
                 function.return_type = std::move(*return_type);
+                while (parser.match(Kind::punc_pipe)) {
+                    auto alternative = detail::parse_type_name(parser);
+                    if (!alternative) return std::unexpected(alternative.error());
+                    auto alternative_suffixes = detail::parse_type_suffixes(parser, ast, *alternative);
+                    if (!alternative_suffixes) return std::unexpected(alternative_suffixes.error());
+                    function.return_alternatives.push_back(std::move(*alternative));
+                }
+            }
+            if (parser.match(Kind::punc_equal)) {
+                auto deleted = parser.expect(Kind::identifier);
+                if (!deleted || parser.token_buffer().string_interner().find(deleted->text) != "delete") {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "Expected 'delete' after '='"));
+                }
+                auto semicolon = parser.expect(Kind::punc_semicolon);
+                if (!semicolon) return std::unexpected(semicolon.error());
+                function.is_deleted = true;
+                function.is_definition = false;
+                return ast.template emplace<FunctionDecl>(std::move(function));
             }
             if (parser.match(Kind::punc_semicolon)) {
                 function.is_definition = false;
@@ -475,12 +594,13 @@ namespace intermediate {
                 }
             }
             if (parser.match(frontend::Token::Kind::kw_requires)) {
-                auto constraint = detail::parse_constraint_expression(parser);
+                auto constraint = detail::parse_constraint_expression(parser, ast);
                 if (!constraint) {
                     return std::unexpected(constraint.error());
                 }
                 function.constraint = std::move(*constraint);
             }
+            function.is_exported = parser.match(frontend::Token::Kind::kw_export);
             if (parser.match(frontend::Token::Kind::kw_extern)) {
                 auto linkage = parser.expect(frontend::Token::Kind::string_literal);
                 if (!linkage) {
@@ -502,7 +622,8 @@ namespace intermediate {
             if (!name) {
                 return std::unexpected(name.error());
             }
-            function.name = name->text;
+            function.name = owner_class ? name->text : parser.qualify_symbol(name->text);
+            if (function.c_linkage) function.c_linkage_name = name->text;
             function.name_span = parser.span(*name);
 
             auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
@@ -556,8 +677,15 @@ namespace intermediate {
                 if (!parameter_name) {
                     return std::unexpected(parameter_name.error());
                 }
+                std::optional<Expr::ID> default_value;
+                if (parser.match(frontend::Token::Kind::punc_equal)) {
+                    auto value = detail::parse_assignment_expression(parser, ast);
+                    if (!value) return std::unexpected(value.error());
+                    default_value = *value;
+                }
                 function.parameters.push_back(
-                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name)});
+                    FunctionParameter{std::move(*parameter_type), parameter_name->text, parser.span(*parameter_name),
+                                      default_value});
                 if (!parser.match(frontend::Token::Kind::punc_comma)) {
                     break;
                 }
@@ -580,10 +708,23 @@ namespace intermediate {
                     return std::unexpected(suffixes.error());
                 }
                 function.return_type = std::move(*return_type);
+                while (parser.match(frontend::Token::Kind::punc_pipe)) {
+                    auto alternative = detail::parse_type_name(parser);
+                    if (!alternative) return std::unexpected(alternative.error());
+                    auto alternative_suffixes = detail::parse_type_suffixes(parser, ast, *alternative);
+                    if (!alternative_suffixes) return std::unexpected(alternative_suffixes.error());
+                    function.return_alternatives.push_back(std::move(*alternative));
+                }
             }
 
-            if (owner_class && parser.token_buffer().string_interner().find(function.name) ==
-                                   parser.token_buffer().string_interner().find(*owner_class)) {
+            const std::string_view owner_name = owner_class
+                                                    ? parser.token_buffer().string_interner().find(*owner_class)
+                                                    : std::string_view{};
+            const usize owner_separator = owner_name.rfind("::");
+            const std::string_view unqualified_owner = owner_separator == std::string_view::npos
+                                                           ? owner_name
+                                                           : owner_name.substr(owner_separator + 2);
+            if (owner_class && parser.token_buffer().string_interner().find(function.name) == unqualified_owner) {
                 function.is_constructor = true;
                 if (!function.has_object_parameter || !function.object_is_mutable) {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
@@ -591,9 +732,19 @@ namespace intermediate {
                 }
                 if (function.return_type.builtin != core::BuiltinType::void_type ||
                     function.return_type.pointer_depth != 0 || !function.return_type.array_extents.empty() ||
-                    function.return_type.qualifiers.is_slice()) {
+                    function.return_type.reference_kind != ReferenceKind::none ||
+                    !function.return_alternatives.empty() || function.return_type.qualifiers.is_slice()) {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
                                                        "A constructor cannot declare a return type"));
+                }
+                if (parser.match(frontend::Token::Kind::punc_exclamation)) {
+                    do {
+                        auto failure_type = detail::parse_type_name(parser);
+                        if (!failure_type) return std::unexpected(failure_type.error());
+                        auto failure_suffixes = detail::parse_type_suffixes(parser, ast, *failure_type);
+                        if (!failure_suffixes) return std::unexpected(failure_suffixes.error());
+                        function.constructor_failures.push_back(std::move(*failure_type));
+                    } while (parser.match(frontend::Token::Kind::punc_pipe));
                 }
             } else if (is_implicit) {
                 return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
@@ -602,28 +753,66 @@ namespace intermediate {
 
             if (function.is_constructor && parser.match(frontend::Token::Kind::punc_colon)) {
                 do {
-                    auto object = parser.expect(frontend::Token::Kind::kw_this);
-                    if (!object) {
-                        return std::unexpected(object.error());
+                    std::optional<MemberAccess> member_access;
+                    if (parser.match(frontend::Token::Kind::kw_public)) member_access = MemberAccess::public_access;
+                    else if (parser.match(frontend::Token::Kind::kw_protected)) {
+                        member_access = MemberAccess::protected_access;
+                    } else if (parser.match(frontend::Token::Kind::kw_private)) {
+                        member_access = MemberAccess::private_access;
                     }
-                    auto dot = parser.expect(frontend::Token::Kind::punc_dot);
-                    if (!dot) {
-                        return std::unexpected(dot.error());
+                    if (member_access || parser.check(frontend::Token::Kind::kw_this)) {
+                        auto object = parser.expect(frontend::Token::Kind::kw_this);
+                        if (!object) return std::unexpected(object.error());
+                        auto dot = parser.expect(frontend::Token::Kind::punc_dot);
+                        if (!dot) return std::unexpected(dot.error());
+                        auto member = parser.expect(frontend::Token::Kind::identifier);
+                        if (!member) return std::unexpected(member.error());
+                        auto equal = parser.expect(frontend::Token::Kind::punc_equal);
+                        if (!equal) return std::unexpected(equal.error());
+                        auto value = detail::parse_assignment_expression(parser, ast);
+                        if (!value) return std::unexpected(value.error());
+                        function.member_initializers.push_back(
+                            MemberInitializer{member->text, *value, parser.span(*member), member_access});
+                    } else {
+                        auto base_type = detail::parse_type_name(parser);
+                        if (!base_type) return std::unexpected(base_type.error());
+                        if (base_type->pointer_depth != 0 || !base_type->array_extents.empty() ||
+                            base_type->qualifiers.is_slice() || base_type->builtin != core::BuiltinType::none) {
+                            return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                               "A base initializer must name a direct base class"));
+                        }
+                        const core::SourceSpan base_span = parser.current_span();
+                        auto open = parser.expect(frontend::Token::Kind::punc_lparen);
+                        if (!open) return std::unexpected(open.error());
+                        BaseInitializer initializer;
+                        initializer.type = std::move(*base_type);
+                        initializer.span = base_span;
+                        while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
+                            const bool mutable_argument = parser.match(frontend::Token::Kind::punc_at);
+                            auto argument = detail::parse_assignment_expression(parser, ast);
+                            if (!argument) return std::unexpected(argument.error());
+                            initializer.arguments.push_back(*argument);
+                            initializer.mutable_arguments.push_back(mutable_argument);
+                            if (!parser.match(frontend::Token::Kind::punc_comma)) break;
+                        }
+                        auto close = parser.expect(frontend::Token::Kind::punc_rparen);
+                        if (!close) return std::unexpected(close.error());
+                        function.base_initializers.push_back(std::move(initializer));
                     }
-                    auto member = parser.expect(frontend::Token::Kind::identifier);
-                    if (!member) {
-                        return std::unexpected(member.error());
-                    }
-                    auto equal = parser.expect(frontend::Token::Kind::punc_equal);
-                    if (!equal) {
-                        return std::unexpected(equal.error());
-                    }
-                    auto value = detail::parse_assignment_expression(parser, ast);
-                    if (!value) {
-                        return std::unexpected(value.error());
-                    }
-                    function.member_initializers.push_back(MemberInitializer{member->text, *value, parser.span(*member)});
                 } while (parser.match(frontend::Token::Kind::punc_comma));
+            }
+
+            if (parser.match(frontend::Token::Kind::punc_equal)) {
+                auto deleted = parser.expect(frontend::Token::Kind::identifier);
+                if (!deleted || parser.token_buffer().string_interner().find(deleted->text) != "delete") {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "Expected 'delete' after '='"));
+                }
+                auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
+                if (!semicolon) return std::unexpected(semicolon.error());
+                function.is_deleted = true;
+                function.is_definition = false;
+                return ast.template emplace<FunctionDecl>(std::move(function));
             }
 
             if (parser.match(frontend::Token::Kind::punc_semicolon)) {
@@ -642,6 +831,12 @@ namespace intermediate {
 
     struct OperatorDecl {
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_op>();
+
+        static bool matches_special_prefix(detail::Parser& parser) {
+            return parser.peek_kind() == frontend::Token::Kind::kw_op ||
+                   (parser.peek_kind() == frontend::Token::Kind::kw_fn && parser.peek_kind(1) == frontend::Token::Kind::identifier &&
+                    parser.token_buffer().string_interner().find(parser.peek(1).text) == "operator");
+        }
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
