@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <cassert>
 #include <charconv>
 #include <expected>
 #include <format>
@@ -108,6 +109,43 @@ namespace intermediate {
                 usize fragment_index;
                 usize fragment_count;
                 bool operator==(const Position&) const = default;
+            };
+
+            // Cursor-only rollback for grammar lookahead; it does not restore parser contexts,
+            // diagnostics, or interner additions. Keep it around parse_type_name-only probes.
+            class CursorCheckpoint {
+              public:
+                explicit CursorCheckpoint(Parser& parser)
+                    : parser(&parser), position(parser.position()), last_consumed_end(parser.last_consumed_end),
+                      fragments(parser.current_fragments),
+                      decomposition_rule_count(parser.token_decomposition_rules.size()) {}
+                CursorCheckpoint(const CursorCheckpoint&) = delete;
+                CursorCheckpoint& operator=(const CursorCheckpoint&) = delete;
+                CursorCheckpoint(CursorCheckpoint&& other) noexcept
+                    : parser(std::exchange(other.parser, nullptr)), position(other.position),
+                      last_consumed_end(other.last_consumed_end), fragments(std::move(other.fragments)),
+                      decomposition_rule_count(other.decomposition_rule_count) {}
+                ~CursorCheckpoint() noexcept {
+                    if (parser != nullptr) {
+                        assert(parser->token_decomposition_rules.size() >= decomposition_rule_count);
+                        assert(fragments.size() == position.fragment_count);
+                        assert(position.fragment_index <= fragments.size());
+                        while (parser->token_decomposition_rules.size() > decomposition_rule_count) {
+                            parser->token_decomposition_rules.pop_back();
+                        }
+                        parser->current = parser->tokens.begin() + position.raw_index;
+                        parser->current_fragments = std::move(fragments);
+                        parser->current_fragment_index = position.fragment_index;
+                        parser->last_consumed_end = last_consumed_end;
+                    }
+                }
+
+              private:
+                Parser* parser;
+                Position position;
+                std::optional<usize> last_consumed_end;
+                std::vector<frontend::Token> fragments;
+                usize decomposition_rule_count;
             };
 
             class TemplateParameterScope {
@@ -344,6 +382,7 @@ namespace intermediate {
                 return Position{static_cast<usize>(current - tokens.begin()), current_fragment_index,
                                 current_fragments.size()};
             }
+            CursorCheckpoint cursor_checkpoint() { return CursorCheckpoint(*this); }
             std::optional<TokenKind> peek_kind(usize lookahead = 0) const {
                 const auto token = peek_view(lookahead);
                 if (!token || token->token.kind == eof_kind) {

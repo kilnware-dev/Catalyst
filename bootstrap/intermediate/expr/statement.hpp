@@ -10,8 +10,9 @@
 namespace intermediate {
 
     namespace detail {
+        bool starts_unambiguous_variable_declaration(Parser& parser);
         template <typename AST>
-        bool starts_variable_declaration(Parser& parser, const AST& ast);
+        bool starts_legacy_ambiguous_variable_declaration(Parser& parser, const AST& ast);
     }
 
     struct DiscardStmt {
@@ -265,7 +266,8 @@ namespace intermediate {
             }
             ForStmt statement = ForStmt();
             if (!parser.check(frontend::Token::Kind::punc_semicolon)) {
-                if (detail::starts_variable_declaration(parser, ast)) {
+                if (detail::starts_unambiguous_variable_declaration(parser) ||
+                    detail::starts_legacy_ambiguous_variable_declaration(parser, ast)) {
                     auto initializer = detail::parse_variable_decl(parser, ast);
                     if (!initializer) {
                         return std::unexpected(initializer.error());
@@ -412,8 +414,25 @@ namespace intermediate {
 
     namespace detail {
 
+        inline bool starts_unambiguous_variable_declaration(Parser& parser) {
+            using Kind = frontend::Token::Kind;
+            if (parser.check(Kind::kw_var) ||
+                (parser.check(Kind::kw_const) && parser.peek_kind(1) == Kind::kw_var)) {
+                return true;
+            }
+
+            auto checkpoint = parser.cursor_checkpoint();
+            auto type = parse_type_name(parser);
+            // A template-id can also be a relational expression such as `a < b > c`.
+            return type && !type->has_template_argument_list && type->pointer_depth == 0 &&
+                   type->reference_kind == ReferenceKind::none &&
+                   parser.peek_kind() == Kind::identifier;
+        }
+
         template <typename AST>
-        bool starts_variable_declaration(Parser& parser, const AST& ast) {
+        bool starts_legacy_ambiguous_variable_declaration(Parser& parser, const AST& ast) {
+            // This preserves the existing type-sensitive decision for overlapping
+            // declaration/expression forms until semantic disambiguation is available.
             auto token_decomposition = parser.template_angle_token_scope();
             usize offset = parser.peek_kind() == frontend::Token::Kind::kw_const ? 1 : 0;
             const auto kind = parser.peek_kind(offset);
@@ -515,7 +534,8 @@ namespace intermediate {
                 return YieldStmt::parse(parser, ast);
             }
 
-            if (starts_variable_declaration(parser, ast)) {
+            if (starts_unambiguous_variable_declaration(parser) ||
+                starts_legacy_ambiguous_variable_declaration(parser, ast)) {
                 return parse_variable_decl(parser, ast);
             }
 
