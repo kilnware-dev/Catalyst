@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace intermediate {
 
@@ -25,13 +26,47 @@ namespace intermediate {
         std::optional<frontend::Token::Symbol> module;
     };
 
+    class SourceGraphBuilder;
+
+    class SourceGraph {
+      public:
+        SourceGraph(const SourceGraph&) = delete;
+        SourceGraph& operator=(const SourceGraph&) = delete;
+        SourceGraph(SourceGraph&&) = default;
+        SourceGraph& operator=(SourceGraph&&) = default;
+
+        const std::vector<core::SourceFileId>& registered_sources() const noexcept { return registered_sources_; }
+        const std::vector<ResolvedFileImport>& file_imports() const noexcept {
+            return function_visibility_.file_imports();
+        }
+        const std::vector<RegisteredLibrary>& libraries() const noexcept { return libraries_; }
+        const std::vector<UnresolvedModuleImport>& module_imports() const noexcept {
+            return function_visibility_.module_imports();
+        }
+        const FunctionVisibilityIndex& function_visibility() const noexcept { return function_visibility_; }
+
+      private:
+        friend class SourceGraphBuilder;
+
+        SourceGraph(std::vector<core::SourceFileId> registered_sources, std::vector<RegisteredLibrary> libraries,
+                    FunctionVisibilityIndex function_visibility)
+            : registered_sources_(std::move(registered_sources)), libraries_(std::move(libraries)),
+              function_visibility_(std::move(function_visibility)) {}
+
+        // IDs and symbols in this value are scoped to the compilation whose AST,
+        // source table, and token interner remain alive in the compile pipeline.
+        std::vector<core::SourceFileId> registered_sources_;
+        std::vector<RegisteredLibrary> libraries_;
+        FunctionVisibilityIndex function_visibility_;
+    };
+
     class SourceGraphBuilder {
       public:
         SourceGraphBuilder(frontend::SourceFileTable& files, CinnabarAST& ast, core::Diagnostics& diagnostics,
                            std::vector<std::filesystem::path> source_paths = {})
             : files(files), ast(ast), diagnostics(diagnostics), source_paths(std::move(source_paths)) {}
 
-        void build(const std::filesystem::path& entry) {
+        SourceGraph build(const std::filesystem::path& entry) {
             if (const auto id = load_file(entry, {})) {
                 discover_registered_sources(*id);
             }
@@ -58,13 +93,10 @@ namespace intermediate {
             compute_exported_functions();
             compute_exported_classes();
             validate_class_visibility();
-        }
 
-        const std::vector<core::SourceFileId>& registered_sources() const noexcept { return pending; }
-        const std::vector<ResolvedFileImport>& file_imports() const noexcept { return imports; }
-        const FunctionVisibilityIndex& function_visibility() const noexcept { return function_visibility_view; }
-        const std::vector<RegisteredLibrary>& libraries() const noexcept { return registered_libraries; }
-        const std::vector<UnresolvedModuleImport>& module_imports() const noexcept { return unresolved_module_imports; }
+            return SourceGraph(std::move(pending), std::move(registered_libraries),
+                               std::move(function_visibility_view));
+        }
 
       private:
         frontend::SourceFileTable& files;

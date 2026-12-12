@@ -365,10 +365,12 @@ int run_compiler(int argc, CharT** argv) {
         stage = "parsing";
         intermediate::CinnabarAST ast;
         core::Diagnostics parse_diagnostics;
-        intermediate::SourceGraphBuilder source_graph(source_files, ast, parse_diagnostics, source_paths);
-        [&]() {
+        // The graph's syntax IDs and symbols belong to this AST and source table;
+        // keep all three alive while semantic analysis and code generation use them.
+        intermediate::SourceGraph source_graph = [&]() {
+            intermediate::SourceGraphBuilder source_graph_builder(source_files, ast, parse_diagnostics, source_paths);
             StageTimer timer("source registration and parsing");
-            source_graph.build(input_path);
+            return source_graph_builder.build(input_path);
         }();
         for (frontend::SourceFile& file : source_files.all()) {
             if (file.highlights.empty()) {
