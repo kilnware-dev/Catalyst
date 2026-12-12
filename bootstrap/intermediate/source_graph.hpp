@@ -2,6 +2,7 @@
 
 #include "cinnabar_ast.hpp"
 #include "frontend/source_file.hpp"
+#include "function_visibility.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -10,7 +11,6 @@
 #include <iterator>
 #include <limits>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -18,26 +18,10 @@
 
 namespace intermediate {
 
-    struct ResolvedFileImport {
-        core::SourceFileId importer;
-        core::SourceFileId imported;
-        core::SourceSpan span;
-        bool reexported = false;
-        std::optional<frontend::Token::Symbol> module;
-    };
-
     struct RegisteredLibrary {
         core::SourceFileId importer;
         frontend::Token::Symbol name;
         core::SourceSpan span;
-        std::optional<frontend::Token::Symbol> module;
-    };
-
-    struct UnresolvedModuleImport {
-        core::SourceFileId importer;
-        frontend::Token::Symbol name;
-        core::SourceSpan span;
-        bool reexported = false;
         std::optional<frontend::Token::Symbol> module;
     };
 
@@ -70,6 +54,7 @@ namespace intermediate {
             }
 
             resolve_imports();
+            function_declarations = FunctionDeclarationCatalog(ast);
             compute_exported_functions();
             compute_exported_classes();
             validate_class_visibility();
@@ -77,53 +62,9 @@ namespace intermediate {
 
         const std::vector<core::SourceFileId>& registered_sources() const noexcept { return pending; }
         const std::vector<ResolvedFileImport>& file_imports() const noexcept { return imports; }
+        const FunctionVisibilityIndex& function_visibility() const noexcept { return function_visibility_view; }
         const std::vector<RegisteredLibrary>& libraries() const noexcept { return registered_libraries; }
         const std::vector<UnresolvedModuleImport>& module_imports() const noexcept { return unresolved_module_imports; }
-        bool function_visible(core::SourceFileId source, usize use_offset,
-                              std::span<const FunctionDecl* const> entity_declarations) const {
-            if (!source) {
-                return true;
-            }
-            for (const FunctionDecl* declaration : entity_declarations) {
-                if (declaration->name_span.file == source) {
-                    return true;
-                }
-            }
-            for (const ResolvedFileImport& import : imports) {
-                if (import.importer != source || import.module || import.span.offset > use_offset) {
-                    continue;
-                }
-                const auto exported = exported_functions_by_file.find(import.imported.index());
-                if (exported == exported_functions_by_file.end()) {
-                    continue;
-                }
-                for (const FunctionDecl* declaration : entity_declarations) {
-                    const usize index = function_pool_index(declaration);
-                    if (index != std::numeric_limits<usize>::max() &&
-                        exported->second.contains(static_cast<u32>(index + 1))) {
-                        return true;
-                    }
-                }
-            }
-            for (const UnresolvedModuleImport& import : unresolved_module_imports) {
-                if (import.importer != source || import.module || import.span.offset > use_offset) {
-                    continue;
-                }
-                const std::string module_name(files.string_interner().find(import.name));
-                const auto exported = exported_functions_by_module.find(module_name);
-                if (exported == exported_functions_by_module.end()) {
-                    continue;
-                }
-                for (const FunctionDecl* declaration : entity_declarations) {
-                    const usize index = function_pool_index(declaration);
-                    if (index != std::numeric_limits<usize>::max() &&
-                        exported->second.contains(static_cast<u32>(index + 1))) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
 
       private:
         frontend::SourceFileTable& files;
@@ -140,18 +81,12 @@ namespace intermediate {
         std::vector<UnresolvedModuleImport> unresolved_module_imports;
         std::unordered_set<u32> module_directives;
         std::unordered_set<u32> reexported_directives;
-        std::unordered_map<usize, std::unordered_set<u32>> exported_functions_by_file;
-        std::unordered_map<std::string, std::unordered_set<u32>> exported_functions_by_module;
+        FunctionDeclarationCatalog function_declarations;
+        FunctionVisibilityIndex function_visibility_view;
+        FunctionVisibilityIndex::FileExports exported_functions_by_file;
+        FunctionVisibilityIndex::ModuleExports exported_functions_by_module;
         std::unordered_map<usize, std::unordered_set<u32>> exported_classes_by_file;
         std::unordered_map<std::string, std::unordered_set<u32>> exported_classes_by_module;
-
-        usize function_pool_index(const FunctionDecl* function) const {
-            const auto& declarations = ast.pool<FunctionDecl>();
-            const auto found = std::find_if(declarations.begin(), declarations.end(),
-                                            [&](const FunctionDecl& declaration) { return &declaration == function; });
-            return found == declarations.end() ? std::numeric_limits<usize>::max()
-                                               : static_cast<usize>(found - declarations.begin());
-        }
 
         static std::string decode_path_literal(std::string_view spelling) {
             const usize quote = spelling.find('"');
@@ -483,20 +418,11 @@ namespace intermediate {
 
         void compute_exported_functions() {
             exported_functions_by_file.clear();
-            const auto& functions = ast.pool<FunctionDecl>();
-            for (usize index = 0; index < functions.size(); ++index) {
-                const FunctionDecl& function = functions[index];
-                if (function.is_exported) {
-                    exported_functions_by_file[function.name_span.file.index()].insert(static_cast<u32>(index + 1));
+            exported_functions_by_module.clear();
+            for (const FunctionDeclarationOccurrence& declaration : function_declarations.occurrences()) {
+                if (declaration.directly_exported) {
+                    exported_functions_by_file[declaration.name_span.file.index()].insert(declaration.id);
                 }
-            }
-            for (const ExportDecl& exported : ast.pool<ExportDecl>()) {
-                if (!ast.is<FunctionDecl>(exported.declaration)) {
-                    continue;
-                }
-                const FunctionDecl& function = ast.get<FunctionDecl>(exported.declaration);
-                exported_functions_by_file[function.name_span.file.index()].insert(
-                    static_cast<u32>(exported.declaration.index.index() + 1));
             }
 
             bool changed = true;
@@ -510,8 +436,10 @@ namespace intermediate {
                     if (from == exported_functions_by_file.end()) {
                         continue;
                     }
+                    // Copy before inserting the importer key: operator[] may rehash this map.
+                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
                     auto& to = exported_functions_by_file[import.importer.index()];
-                    for (const u32 declaration : from->second) {
+                    for (const SourceDeclId declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
@@ -520,7 +448,7 @@ namespace intermediate {
             // A module interface is the union of the interfaces explicitly imported
             // in its body. Iterate to a fixed point so module cycles are harmless.
             for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
-                exported_functions_by_module.try_emplace(std::string(files.string_interner().find(module.name)));
+                exported_functions_by_module.try_emplace(module.name);
             }
             changed = true;
             while (changed) {
@@ -529,17 +457,27 @@ namespace intermediate {
                     if (!import.module) continue;
                     const auto from = exported_functions_by_file.find(import.imported.index());
                     if (from == exported_functions_by_file.end()) continue;
-                    auto& to = exported_functions_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 declaration : from->second) changed = to.insert(declaration).second || changed;
+                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
+                    auto& to = exported_functions_by_module[*import.module];
+                    for (const SourceDeclId declaration : source_exports) {
+                        changed = to.insert(declaration).second || changed;
+                    }
                 }
                 for (const UnresolvedModuleImport& import : unresolved_module_imports) {
                     if (!import.module) continue;
-                    const auto from = exported_functions_by_module.find(std::string(files.string_interner().find(import.name)));
+                    const auto from = exported_functions_by_module.find(import.name);
                     if (from == exported_functions_by_module.end()) continue;
-                    auto& to = exported_functions_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 declaration : from->second) changed = to.insert(declaration).second || changed;
+                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
+                    auto& to = exported_functions_by_module[*import.module];
+                    for (const SourceDeclId declaration : source_exports) {
+                        changed = to.insert(declaration).second || changed;
+                    }
                 }
             }
+
+            function_visibility_view = FunctionVisibilityIndex(function_declarations, imports,
+                                                               unresolved_module_imports, exported_functions_by_file,
+                                                               exported_functions_by_module);
         }
 
         void compute_exported_classes() {
@@ -564,8 +502,9 @@ namespace intermediate {
                     if (!import.reexported || import.module) continue;
                     const auto from = exported_classes_by_file.find(import.imported.index());
                     if (from == exported_classes_by_file.end()) continue;
+                    const std::unordered_set<u32> source_exports = from->second;
                     auto& to = exported_classes_by_file[import.importer.index()];
-                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
                 }
             }
 
@@ -579,15 +518,17 @@ namespace intermediate {
                     if (!import.module) continue;
                     const auto from = exported_classes_by_file.find(import.imported.index());
                     if (from == exported_classes_by_file.end()) continue;
+                    const std::unordered_set<u32> source_exports = from->second;
                     auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
                 }
                 for (const UnresolvedModuleImport& import : unresolved_module_imports) {
                     if (!import.module) continue;
                     const auto from = exported_classes_by_module.find(std::string(files.string_interner().find(import.name)));
                     if (from == exported_classes_by_module.end()) continue;
+                    const std::unordered_set<u32> source_exports = from->second;
                     auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 symbol : from->second) changed = to.insert(symbol).second || changed;
+                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
                 }
             }
         }

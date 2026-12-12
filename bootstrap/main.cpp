@@ -393,10 +393,7 @@ int run_compiler(int argc, CharT** argv) {
         stage = "semantic analysis";
         intermediate::AnalysisResult analysis = [&]() {
             StageTimer timer("semantic analysis");
-            intermediate::FunctionVisibility visibility =
-                [&](const intermediate::FunctionDecl&, std::span<const intermediate::FunctionDecl* const> entity,
-                    core::SourceSpan use) { return source_graph.function_visible(use.file, use.offset, entity); };
-            return intermediate::analyze(ast, tokens, visibility);
+            return intermediate::analyze(ast, tokens, &source_graph.function_visibility());
         }();
         const auto add_unsupported = [&](core::SourceSpan span, std::string message) {
             analysis.diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, span, std::move(message));

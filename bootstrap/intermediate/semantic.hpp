@@ -19,11 +19,13 @@
 #include "expr/unary.hpp"
 #include "expr/variable.hpp"
 #include "intermediate/constant_expression.hpp"
+#include "intermediate/function_visibility.hpp"
 #include "intermediate/ir/program.hpp"
 #include "intermediate/template_instantiation.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <format>
 #include <functional>
 #include <span>
@@ -1210,8 +1212,7 @@ namespace intermediate {
         core::Diagnostics analyze_semantics(
             AST& ast, const frontend::TokenBuffer& tokens, ir::Program& program, const ClassIds& class_ids,
             std::vector<TemplateInstantiationRequest>& instantiations,
-            const std::function<bool(const FunctionDecl&, std::span<const FunctionDecl* const>, core::SourceSpan)>&
-                function_visibility) {
+            const FunctionVisibilityIndex* function_visibility) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
             ClassDeclarations classes;
@@ -2618,18 +2619,53 @@ namespace intermediate {
             std::unordered_map<frontend::Token::Symbol, std::vector<const FunctionDecl*>, frontend::Token::Symbol::Hash>
                 functions_by_name;
             std::unordered_map<const FunctionDecl*, std::vector<const FunctionDecl*>> function_entity_declarations;
-            const auto register_entity_declaration = [&](const FunctionDecl* previous, const FunctionDecl* current,
-                                                         bool replace_representative) {
+            const auto register_entity_declaration = [&](const FunctionDecl* previous, const FunctionDecl* current) {
                 auto [entity, inserted] = function_entity_declarations.try_emplace(previous);
                 if (inserted) {
                     entity->second.push_back(previous);
                 }
-                entity->second.push_back(current);
-                if (replace_representative) {
-                    std::vector<const FunctionDecl*> declarations = std::move(entity->second);
-                    function_entity_declarations.erase(entity);
-                    function_entity_declarations[current] = std::move(declarations);
+                if (std::find(entity->second.begin(), entity->second.end(), current) == entity->second.end()) {
+                    entity->second.push_back(current);
                 }
+                const std::vector<const FunctionDecl*> declarations = entity->second;
+                for (const FunctionDecl* occurrence : declarations) {
+                    function_entity_declarations[occurrence] = declarations;
+                }
+            };
+            const auto function_entity_is_visible = [&](const FunctionDecl& candidate, core::SourceSpan use) {
+                if (function_visibility == nullptr || !use.file) {
+                    return true;
+                }
+
+                const FunctionDecl* source_candidate = &candidate;
+                if (candidate.template_origin) {
+                    source_candidate = &ast.template pool<FunctionDecl>().at(candidate.template_origin->index());
+                }
+                const auto entity = function_entity_declarations.find(source_candidate);
+                std::vector<SourceDeclId> source_declarations;
+                if (entity != function_entity_declarations.end()) {
+                    source_declarations.reserve(entity->second.size());
+                    for (const FunctionDecl* occurrence : entity->second) {
+                        if (const auto id = function_visibility->source_id(function_id(*occurrence))) {
+                            source_declarations.push_back(*id);
+                        } else {
+                            if (occurrence->name_span.file == use.file) {
+                                return true;
+                            }
+                            assert(occurrence->is_template_instance || occurrence->is_implicit ||
+                                   !occurrence->name_span.file);
+                        }
+                    }
+                } else if (const auto id = function_visibility->source_id(function_id(*source_candidate))) {
+                    source_declarations.push_back(*id);
+                } else {
+                    if (source_candidate->name_span.file == use.file) {
+                        return true;
+                    }
+                    assert(source_candidate->is_template_instance || source_candidate->is_implicit ||
+                           !source_candidate->name_span.file);
+                }
+                return function_visibility->any_visible(source_declarations, LookupPoint{use.file, use.offset});
             };
 
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
@@ -2746,8 +2782,7 @@ namespace intermediate {
                             declarations[*redeclaration_index] = &function;
                         }
                         if (compatible_without_defaults && defaults_match) {
-                            register_entity_declaration(&previous, &function,
-                                                        function.is_definition && !previous.is_definition);
+                            register_entity_declaration(&previous, &function);
                         }
                         function.constraint_link_suffix = previous.constraint_link_suffix;
                         if (function.is_definition) {
@@ -2760,7 +2795,7 @@ namespace intermediate {
                     } else {
                         declarations.push_back(&function);
                         functions_by_name[function.name].push_back(&function);
-                        function_entity_declarations[&function].push_back(&function);
+                        function_entity_declarations[&function] = {&function};
                     }
                     continue;
                 }
@@ -2813,8 +2848,7 @@ namespace intermediate {
                         declarations[*redeclaration_index] = &function;
                     }
                     if (compatible) {
-                        register_entity_declaration(previous_declaration, &function,
-                                                    function.is_definition && !previous.is_definition);
+                        register_entity_declaration(previous_declaration, &function);
                     }
                     function.constraint_link_suffix = previous.constraint_link_suffix;
                     if (function.is_definition && !function.owner_class && !function.operator_kind &&
@@ -2832,7 +2866,7 @@ namespace intermediate {
                         continue;
                     }
                     declarations.push_back(&function);
-                    function_entity_declarations[&function].push_back(&function);
+                    function_entity_declarations[&function] = {&function};
                     if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
                         !function.is_destructor) {
                         functions_by_name[function.name].push_back(&function);
@@ -3588,14 +3622,7 @@ namespace intermediate {
                                             candidate->name_span.offset >= declaration.name_span.offset) {
                                             continue;
                                         }
-                                        if (function_visibility) {
-                                            const auto entity = function_entity_declarations.find(candidate);
-                                            const std::vector<const FunctionDecl*> declarations =
-                                                entity == function_entity_declarations.end()
-                                                    ? std::vector<const FunctionDecl*>{candidate}
-                                                    : entity->second;
-                                            if (!function_visibility(*candidate, declarations, requirement.span)) continue;
-                                        }
+                                        if (!function_entity_is_visible(*candidate, requirement.span)) continue;
                                         bool matches = true;
                                         for (usize index = 0; index < required_parameters.size(); ++index) {
                                             matches = matches &&
@@ -4092,15 +4119,8 @@ namespace intermediate {
                         }
                         std::vector<const FunctionDecl*> visible_overloads;
                         for (const FunctionDecl* candidate : overload_set->second) {
-                            if (function_visibility) {
-                                const auto entity = function_entity_declarations.find(candidate);
-                                const std::vector<const FunctionDecl*> declarations =
-                                    entity == function_entity_declarations.end()
-                                        ? std::vector<const FunctionDecl*>{candidate}
-                                        : entity->second;
-                                if (!function_visibility(*candidate, declarations, call.callee_span)) {
-                                    continue;
-                                }
+                            if (!function_entity_is_visible(*candidate, call.callee_span)) {
+                                continue;
                             }
                             visible_overloads.push_back(candidate);
                         }
@@ -7786,11 +7806,9 @@ namespace intermediate {
         ir::Program program;
     };
 
-    using FunctionVisibility =
-        std::function<bool(const FunctionDecl&, std::span<const FunctionDecl* const>, core::SourceSpan)>;
-
     template <typename AST>
-    AnalysisResult analyze(AST& ast, frontend::TokenBuffer& tokens, const FunctionVisibility& function_visibility = {}) {
+    AnalysisResult analyze(AST& ast, frontend::TokenBuffer& tokens,
+                           const FunctionVisibilityIndex* function_visibility = nullptr) {
         AnalysisResult result;
         const auto& interner = tokens.string_interner();
         detail::ClassIds class_ids;
