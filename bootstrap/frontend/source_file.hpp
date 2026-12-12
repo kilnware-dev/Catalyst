@@ -5,7 +5,6 @@
 
 #include <filesystem>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -26,6 +25,13 @@ namespace frontend {
 
     class SourceFileTable {
       public:
+        // The interner owner must outlive this table and all token buffers it stores.
+        explicit SourceFileTable(StringInterner& interner) : interner(interner) {}
+        SourceFileTable(const SourceFileTable&) = delete;
+        SourceFileTable& operator=(const SourceFileTable&) = delete;
+        SourceFileTable(SourceFileTable&&) = delete;
+        SourceFileTable& operator=(SourceFileTable&&) = delete;
+
         core::SourceFileId add(const std::filesystem::path& path, std::string contents) {
             std::error_code error;
             const std::filesystem::path absolute = std::filesystem::absolute(path, error);
@@ -75,11 +81,11 @@ namespace frontend {
             const auto found = files_by_path.find(canonical_path);
             return found == files_by_path.end() ? std::nullopt : std::optional<core::SourceFileId>(found->second);
         }
-        StringInterner& string_interner() noexcept { return *interner; }
+        StringInterner& string_interner() noexcept { return interner; }
         usize size() const noexcept { return files.size(); }
 
       private:
-        std::shared_ptr<StringInterner> interner = std::make_shared<StringInterner>();
+        StringInterner& interner;
         std::vector<SourceFile> files;
         std::unordered_map<std::filesystem::path, core::SourceFileId> files_by_path;
     };

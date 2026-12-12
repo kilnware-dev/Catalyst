@@ -2,8 +2,6 @@
 
 #include "core/string_interner.hpp"
 
-#include <memory>
-#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -189,18 +187,14 @@ namespace frontend {
         using iterator = std::vector<Token>::iterator;
         using const_iterator = std::vector<Token>::const_iterator;
 
-        TokenBuffer() : interner(std::make_shared<StringInterner>()) {}
-        explicit TokenBuffer(std::shared_ptr<StringInterner> shared_interner) : interner(std::move(shared_interner)) {
-            if (!interner) {
-                throw std::invalid_argument("TokenBuffer requires a string interner");
-            }
-        }
+        // Borrows the compilation's interner; this buffer never owns symbol storage.
+        explicit TokenBuffer(StringInterner& interner) : interner(interner) {}
 
-        StringInterner& string_interner() noexcept { return *interner; }
+        StringInterner& string_interner() noexcept { return interner; }
 
-        const StringInterner& string_interner() const noexcept { return *interner; }
+        const StringInterner& string_interner() const noexcept { return interner; }
 
-        Token::Symbol intern(std::string_view text) const { return interner->intern(text); }
+        Token::Symbol intern(std::string_view text) const { return interner.intern(text); }
 
         void push_back(Token token) { tokens.push_back(std::move(token)); }
 
@@ -215,8 +209,8 @@ namespace frontend {
         bool empty() const noexcept { return tokens.empty(); }
 
       private:
+        StringInterner& interner;
         std::vector<Token> tokens;
-        std::shared_ptr<StringInterner> interner;
     };
 
 } // namespace frontend
