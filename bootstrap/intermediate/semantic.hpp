@@ -71,10 +71,8 @@ namespace intermediate {
             std::optional<ir::ClassId> owner;
             frontend::Token::Symbol name;
             MemberAccess access = MemberAccess::none;
-            std::optional<frontend::Token::Kind> operator_kind;
+            FunctionForm form = OrdinaryFunctionForm{};
             std::vector<ParameterSignature> parameters;
-            bool is_constructor = false;
-            bool is_destructor = false;
             bool has_object_parameter = false;
             bool object_is_mutable = false;
             bool is_variadic = false;
@@ -87,9 +85,10 @@ namespace intermediate {
                 usize result = frontend::Token::Symbol::Hash{}(signature.name);
                 combine(result, signature.owner ? ir::ClassId::Hash{}(*signature.owner) : 0);
                 combine(result, static_cast<usize>(signature.access));
-                combine(result, signature.operator_kind ? static_cast<usize>(*signature.operator_kind) : 0);
-                combine(result, signature.is_constructor);
-                combine(result, signature.is_destructor);
+                combine(result, signature.form.index());
+                if (const auto* token_operator = std::get_if<TokenOperatorFunctionForm>(&signature.form)) {
+                    combine(result, static_cast<usize>(token_operator->token));
+                }
                 combine(result, signature.has_object_parameter);
                 combine(result, signature.object_is_mutable);
                 combine(result, signature.is_variadic);
@@ -1250,7 +1249,7 @@ namespace intermediate {
                     if (base_declaration == classes.end()) continue;
                     for (const MemberFunctionDecl& method : base_declaration->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                        if (candidate.is_destructor && method.access == MemberAccess::private_access) {
+                        if (candidate.is_destructor() && method.access == MemberAccess::private_access) {
                             add_semantic_error(diagnostics, base.span,
                                                "A direct base destructor must be accessible from the derived class");
                         }
@@ -1318,7 +1317,7 @@ namespace intermediate {
                         }
                         for (const MemberFunctionDecl& method : current.member_functions) {
                             const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                            found_here = found_here || (!candidate.is_constructor && !candidate.is_destructor &&
+                            found_here = found_here || (!candidate.is_constructor() && !candidate.is_destructor() &&
                                                         candidate.name == using_decl.member);
                         }
                         if (found_here) {
@@ -2422,9 +2421,7 @@ namespace intermediate {
                     }
                 }
                 signature.name = function.name;
-                signature.operator_kind = function.operator_kind;
-                signature.is_constructor = function.is_constructor;
-                signature.is_destructor = function.is_destructor;
+                signature.form = function.form;
                 signature.has_object_parameter = function.has_object_parameter;
                 signature.object_is_mutable = function.object_is_mutable;
                 signature.is_variadic = function.is_variadic;
@@ -2513,7 +2510,7 @@ namespace intermediate {
                     if (!function.template_parameters.empty() || function.constraint) {
                         continue;
                     }
-                    if (!function.is_destructor) {
+                    if (!function.is_destructor()) {
                         FunctionSignature signature = signature_of(function);
                         signature.access = method.access;
                         const auto [existing, inserted] = method_signatures.emplace(
@@ -2529,7 +2526,7 @@ namespace intermediate {
                             }
                         }
                     }
-                    if (!function.is_constructor) {
+                    if (!function.is_constructor()) {
                         continue;
                     }
 
@@ -2698,8 +2695,8 @@ namespace intermediate {
                         if (!constraint_has_supported_shape(constraint_has_supported_shape, *resolved) ||
                             (function.template_parameters.empty() &&
                              constraint_has_template_parameter(constraint_has_template_parameter, *resolved)) ||
-                            function.owner_class || function.operator_kind || function.is_constructor ||
-                            function.is_destructor || function.c_linkage || function.is_variadic) {
+                            function.owner_class || function.is_token_operator() || function.is_constructor() ||
+                            function.is_destructor() || function.c_linkage || function.is_variadic) {
                             diagnostics.errors.emplace_back(
                                 core::ErrorCode::UnsupportedFeature, function.name_span,
                                 "This function constraint form is not supported by the bootstrap compiler");
@@ -2721,8 +2718,8 @@ namespace intermediate {
                 }
                 const FunctionSignature signature = signature_of(function);
                 if (!function.template_parameters.empty()) {
-                    if (function.owner_class || function.operator_kind || function.is_constructor ||
-                        function.is_destructor || function.c_linkage || function.is_variadic) {
+                    if (function.owner_class || function.is_token_operator() || function.is_constructor() ||
+                        function.is_destructor() || function.c_linkage || function.is_variadic) {
                         diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature, function.name_span,
                                                         "Only fixed-arity global function templates are supported");
                         continue;
@@ -2774,18 +2771,18 @@ namespace intermediate {
                                                             : "Conflicting declarations for function template: ";
                             add_semantic_error(diagnostics, function.name_span,
                                                message + std::string(interner.find(function.name)));
-                        } else if (function.is_definition && previous.is_definition) {
+                        } else if (function.is_definition() && previous.is_definition()) {
                             add_semantic_error(diagnostics, function.name_span,
                                                "Duplicate function template definition: " +
                                                    std::string(interner.find(function.name)));
-                        } else if (function.is_definition) {
+                        } else if (function.is_definition()) {
                             declarations[*redeclaration_index] = &function;
                         }
                         if (compatible_without_defaults && defaults_match) {
                             register_entity_declaration(&previous, &function);
                         }
                         function.constraint_link_suffix = previous.constraint_link_suffix;
-                        if (function.is_definition) {
+                        if (function.is_definition()) {
                             auto& overloads = functions_by_name[function.name];
                             const auto previous_entry = std::find(overloads.begin(), overloads.end(), &previous);
                             if (previous_entry != overloads.end()) {
@@ -2841,18 +2838,18 @@ namespace intermediate {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Conflicting declarations for function: " +
                                                std::string(interner.find(function.name)));
-                    } else if (function.is_definition && previous.is_definition) {
+                    } else if (function.is_definition() && previous.is_definition()) {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Duplicate function definition: " + std::string(interner.find(function.name)));
-                    } else if (function.is_definition) {
+                    } else if (function.is_definition()) {
                         declarations[*redeclaration_index] = &function;
                     }
                     if (compatible) {
                         register_entity_declaration(previous_declaration, &function);
                     }
                     function.constraint_link_suffix = previous.constraint_link_suffix;
-                    if (function.is_definition && !function.owner_class && !function.operator_kind &&
-                        !function.is_constructor && !function.is_destructor) {
+                    if (function.is_definition() && !function.owner_class && !function.is_token_operator() &&
+                        !function.is_constructor() && !function.is_destructor()) {
                         auto& overloads = functions_by_name[function.name];
                         const auto previous_entry = std::find(overloads.begin(), overloads.end(), previous_declaration);
                         if (previous_entry != overloads.end()) {
@@ -2860,15 +2857,15 @@ namespace intermediate {
                         }
                     }
                 } else {
-                    if (function.c_linkage && function.is_definition && !declarations.empty()) {
+                    if (function.c_linkage && function.is_definition() && !declarations.empty()) {
                         add_semantic_error(diagnostics, function.name_span,
                                            "Distinct constrained C-linkage overloads cannot share a definition");
                         continue;
                     }
                     declarations.push_back(&function);
                     function_entity_declarations[&function] = {&function};
-                    if (!function.owner_class && !function.operator_kind && !function.is_constructor &&
-                        !function.is_destructor) {
+                    if (!function.owner_class && !function.is_token_operator() && !function.is_constructor() &&
+                        !function.is_destructor()) {
                         functions_by_name[function.name].push_back(&function);
                     }
                 }
@@ -2892,7 +2889,7 @@ namespace intermediate {
                                            "C linkage functions cannot accept class values by value");
                     }
                 }
-                if (function.operator_kind) {
+                if (function.is_token_operator()) {
                     if (function.parameters.size() != 1 && function.parameters.size() != 2) {
                         add_semantic_error(diagnostics, function.name_span,
                                            "An operator overload requires one or two parameters");
@@ -2938,7 +2935,7 @@ namespace intermediate {
             for (FunctionDecl& function : ast.template pool<FunctionDecl>()) {
                 const bool dependent_class_member = function.owner_class && classes.contains(*function.owner_class) &&
                     !classes.at(*function.owner_class)->template_parameters.empty();
-                if (!function.is_definition || !function.template_parameters.empty() || function.constraint ||
+                if (!function.is_definition() || !function.template_parameters.empty() || function.constraint ||
                     dependent_class_member) {
                     continue;
                 }
@@ -3018,7 +3015,7 @@ namespace intermediate {
                     const FunctionParameter& parameter = function.parameters[index];
                     const std::string name(interner.find(parameter.name));
                     TypeSyntax local_type = parameter.type;
-                    if (function.is_destructor && index == 0) {
+                    if (function.is_destructor() && index == 0) {
                         local_type.qualifiers.object_constness = ObjectConstness::mutable_object;
                     }
                     if (!locals.emplace(name, std::move(local_type)).second) {
@@ -3464,7 +3461,8 @@ namespace intermediate {
                                 bool found_unsupported_candidate = false;
                                 std::unordered_set<FunctionSignature, FunctionSignatureHash> exact_signatures;
                                 for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
-                                    if (!candidate.operator_kind || *candidate.operator_kind != *requirement.operator_kind ||
+                                    const auto candidate_operator = candidate.operator_token();
+                                    if (!candidate_operator || *candidate_operator != *requirement.operator_kind ||
                                         candidate.name_span.offset >= declaration.name_span.offset ||
                                         candidate.owner_class || candidate.has_object_parameter ||
                                         candidate.parameters.size() != 2 || candidate.is_variadic) {
@@ -4520,7 +4518,7 @@ namespace intermediate {
                             if (instance != nullptr) {
                                 selected_id = function_id(*instance);
                             } else {
-                                if (!selected->function->is_definition) {
+                                if (!selected->function->is_definition()) {
                                     report_call_error("A function template must have a visible definition to instantiate");
                                     return std::nullopt;
                                 }
@@ -4601,7 +4599,7 @@ namespace intermediate {
                         };
                         std::vector<ExplicitOperatorCandidate> candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
-                            if (!candidate.operator_kind || *candidate.operator_kind != call.operation ||
+                            if (candidate.operator_token() != call.operation ||
                                 candidate.parameters.size() != operands.size()) {
                                 continue;
                             }
@@ -4799,7 +4797,7 @@ namespace intermediate {
                                 class_decl->second->member_functions.begin(), class_decl->second->member_functions.end(),
                                 [&](const MemberFunctionDecl& method) {
                                     const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                                    return !candidate.is_constructor && !candidate.is_destructor &&
+                                    return !candidate.is_constructor() && !candidate.is_destructor() &&
                                            method.access == access_space &&
                                            interner.find(candidate.name) == interner.find(call.member);
                                 });
@@ -4839,7 +4837,7 @@ namespace intermediate {
                             bool found_here = false;
                             for (const MemberFunctionDecl& method : current.member_functions) {
                                 const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                                if (candidate.is_constructor || candidate.is_destructor ||
+                                if (candidate.is_constructor() || candidate.is_destructor() ||
                                     interner.find(candidate.name) != interner.find(call.member)) continue;
                                 named_methods.push_back(NamedMethod{&method, path,
                                                                     access_override.value_or(method.access),
@@ -5192,7 +5190,7 @@ namespace intermediate {
                         };
                         std::vector<OperatorCandidate> operator_candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
-                            if (!candidate.operator_kind || *candidate.operator_kind != operation ||
+                            if (candidate.operator_token() != operation ||
                                 candidate.parameters.size() != 2) {
                                 continue;
                             }
@@ -5380,7 +5378,7 @@ namespace intermediate {
                         };
                         std::vector<UnaryOperatorCandidate> operator_candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
-                            if (!candidate.operator_kind || *candidate.operator_kind != unary.operation ||
+                            if (candidate.operator_token() != unary.operation ||
                                 candidate.parameters.size() != 1) {
                                 continue;
                             }
@@ -5480,7 +5478,7 @@ namespace intermediate {
                         };
                         std::vector<AssignmentCandidate> candidates;
                         for (const FunctionDecl& candidate : ast.template pool<FunctionDecl>()) {
-                            if (!candidate.operator_kind || *candidate.operator_kind != assignment.operation ||
+                            if (candidate.operator_token() != assignment.operation ||
                                 candidate.owner_class != target_type->symbol || !candidate.has_object_parameter ||
                                 !candidate.object_is_mutable || candidate.parameters.size() != 2 ||
                                 !candidate.parameters.front().type.same_base_type(*target_type)) {
@@ -5936,7 +5934,7 @@ namespace intermediate {
                     std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> seen_candidates;
                     for (const MemberFunctionDecl& method : class_entry->second->member_functions) {
                         const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
-                        if (!candidate.is_constructor || (implicit_only && !candidate.is_implicit)) {
+                        if (!candidate.is_constructor() || (implicit_only && !candidate.is_implicit)) {
                             continue;
                         }
                         const usize first = candidate.has_object_parameter ? 1 : 0;
@@ -5993,7 +5991,7 @@ namespace intermediate {
                                             class_entry->second->member_functions.end(), [&](const MemberFunctionDecl& method) {
                                                 const FunctionDecl& candidate = ast.template get<FunctionDecl>(method.function);
                                                 const usize first = candidate.has_object_parameter ? 1 : 0;
-                                                return candidate.is_constructor && candidate.parameters.size() == first;
+                                                return candidate.is_constructor() && candidate.parameters.size() == first;
                                             });
                             if (!declares_zero_argument_constructor) {
                                 declaration.selected_constructor_id.reset();
@@ -6372,7 +6370,7 @@ namespace intermediate {
                     return true;
                 };
                 auto validate_constructor_initializers = [&]() {
-                    if (!function.is_constructor || !function.owner_class) {
+                    if (!function.is_constructor() || !function.owner_class) {
                         return;
                     }
                     const auto class_entry = classes.find(*function.owner_class);
@@ -6513,7 +6511,7 @@ namespace intermediate {
                                 for (const MemberFunctionDecl& candidate_method : member_class->second->member_functions) {
                                     const FunctionDecl& candidate =
                                         ast.template get<FunctionDecl>(candidate_method.function);
-                                    if (!candidate.is_constructor || candidate.parameters.size() != 1) {
+                                    if (!candidate.is_constructor() || candidate.parameters.size() != 1) {
                                         continue;
                                     }
                                     if (!selected_constructor) {
@@ -7977,7 +7975,7 @@ namespace intermediate {
                 function.return_pattern = *pattern;
             }
             function.return_discardability = declaration.return_discardability;
-            function.is_definition = declaration.is_definition;
+            function.is_definition = declaration.is_definition();
             function.is_variadic = declaration.is_variadic;
             function.has_object_parameter = declaration.has_object_parameter;
             function.object_is_mutable = declaration.object_is_mutable;

@@ -404,7 +404,7 @@ namespace backend {
                 const std::string name(interner.find(parameter.name));
                 argument->setName(name);
                 intermediate::TypeSyntax local_type = parameter.type;
-                if (function.is_destructor && index == 0) {
+                if (function.is_destructor() && index == 0) {
                     local_type.qualifiers.object_constness = intermediate::ObjectConstness::mutable_object;
                 }
                 if ((function.has_object_parameter && index == 0) ||
@@ -536,7 +536,7 @@ namespace backend {
                     return false;
                 }
                 for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
-                    if (ast.get<intermediate::FunctionDecl>(method.function).is_destructor) {
+                    if (ast.get<intermediate::FunctionDecl>(method.function).is_destructor()) {
                         destruction_cache.insert_or_assign(type.symbol, true);
                         return true;
                     }
@@ -597,7 +597,7 @@ namespace backend {
 
                 for (const intermediate::MemberFunctionDecl& method : declaration->member_functions) {
                     const intermediate::FunctionDecl& candidate = ast.get<intermediate::FunctionDecl>(method.function);
-                    if (!candidate.is_destructor) {
+                    if (!candidate.is_destructor()) {
                         continue;
                     }
                     const intermediate::FunctionDeclId destructor_id{static_cast<u32>(method.function.index.index() + 1)};
@@ -1535,7 +1535,7 @@ namespace backend {
                         selected_operator = find_function_declaration(*expression.selected_function);
                     }
                     if (selected_operator &&
-                        (!selected_operator->operator_kind || *selected_operator->operator_kind != expression.operation ||
+                        (selected_operator->operator_token() != expression.operation ||
                          selected_operator->parameters.size() != 1)) {
                         selected_operator = nullptr;
                     }
@@ -1899,7 +1899,7 @@ namespace backend {
                         selected_operator = find_function_declaration(*expression.selected_function);
                     }
                     if (selected_operator &&
-                        (!selected_operator->operator_kind || *selected_operator->operator_kind != operation ||
+                        (selected_operator->operator_token() != operation ||
                          selected_operator->parameters.size() != 2)) {
                         selected_operator = nullptr;
                     }
@@ -2200,7 +2200,7 @@ namespace backend {
                             find_function_declaration(*call.selected_constructor_id);
                         const std::string* selected_name = find_function_link_name(*call.selected_constructor_id);
                         llvm::Function* target = selected_name ? module.getFunction(*selected_name) : nullptr;
-                        if (!constructor || !constructor->is_constructor || !constructor->has_object_parameter || !target) {
+                        if (!constructor || !constructor->is_constructor() || !constructor->has_object_parameter || !target) {
                             return std::unexpected(unsupported("Selected constructor metadata is missing"));
                         }
                         if (call.arguments.size() + 1 != target->arg_size() ||
@@ -2404,7 +2404,7 @@ namespace backend {
                 return std::unexpected(unsupported("Unsupported expression"));
             };
 
-            if (function.is_constructor && function.owner_class) {
+            if (function.is_constructor() && function.owner_class) {
                 const intermediate::ClassDecl* declaration = class_declaration(*function.owner_class);
                 const auto receiver = locals.find("this");
                 if (!declaration || receiver == locals.end()) {

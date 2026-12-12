@@ -217,7 +217,7 @@ namespace intermediate {
                         return std::unexpected(function.error());
                     }
                     for (const MemberFunctionDecl& existing : declaration.member_functions) {
-                        if (ast.template get<FunctionDecl>(existing.function).is_destructor) {
+                        if (ast.template get<FunctionDecl>(existing.function).is_destructor()) {
                             return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.current_span(),
                                                                "A class may declare only one destructor"));
                         }

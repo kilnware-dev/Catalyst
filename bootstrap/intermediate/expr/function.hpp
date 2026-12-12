@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace intermediate {
@@ -89,6 +90,37 @@ namespace intermediate {
         std::vector<bool> mutable_arguments;
     };
 
+    struct OrdinaryFunctionForm {
+        bool operator==(const OrdinaryFunctionForm&) const = default;
+    };
+
+    struct ConstructorFunctionForm {
+        bool operator==(const ConstructorFunctionForm&) const = default;
+    };
+
+    struct DestructorFunctionForm {
+        bool operator==(const DestructorFunctionForm&) const = default;
+    };
+
+    struct TokenOperatorFunctionForm {
+        frontend::Token::Kind token;
+        bool operator==(const TokenOperatorFunctionForm&) const = default;
+    };
+
+    struct CallOperatorFunctionForm {
+        bool operator==(const CallOperatorFunctionForm&) const = default;
+    };
+
+    struct ConversionOperatorFunctionForm {
+        bool operator==(const ConversionOperatorFunctionForm&) const = default;
+    };
+
+    using FunctionForm = std::variant<OrdinaryFunctionForm, ConstructorFunctionForm, DestructorFunctionForm,
+                                      TokenOperatorFunctionForm, CallOperatorFunctionForm,
+                                      ConversionOperatorFunctionForm>;
+
+    enum class FunctionDeclarationState { declaration, definition, deleted };
+
     struct FunctionDecl {
         using Name = frontend::Token::Symbol;
 
@@ -113,20 +145,38 @@ namespace intermediate {
         std::vector<BaseInitializer> base_initializers;
         std::vector<BaseInitializationPlan> base_initialization_plan;
         std::vector<Expr::ID> body;
-        bool is_definition = false;
-        bool is_deleted = false;
+        FunctionDeclarationState declaration_state = FunctionDeclarationState::declaration;
         bool c_linkage = false;
         bool is_variadic = false;
         bool has_object_parameter = false;
         bool object_is_mutable = false;
-        bool is_constructor = false;
-        bool is_destructor = false;
+        FunctionForm form = OrdinaryFunctionForm{};
         bool is_implicit = false;
-        std::optional<frontend::Token::Kind> operator_kind;
-        bool is_call_operator = false;
-        bool is_conversion_operator = false;
         std::string operator_link_name;
         std::string constraint_link_suffix;
+
+        bool is_definition() const noexcept {
+            return declaration_state == FunctionDeclarationState::definition;
+        }
+        bool is_deleted() const noexcept { return declaration_state == FunctionDeclarationState::deleted; }
+        // Deleted functions are declarations, but retain a separate state for their `= delete` form.
+        bool is_declaration() const noexcept { return !is_definition(); }
+        bool is_constructor() const noexcept { return std::holds_alternative<ConstructorFunctionForm>(form); }
+        bool is_destructor() const noexcept { return std::holds_alternative<DestructorFunctionForm>(form); }
+        bool is_token_operator() const noexcept { return std::holds_alternative<TokenOperatorFunctionForm>(form); }
+        bool is_call_operator() const noexcept { return std::holds_alternative<CallOperatorFunctionForm>(form); }
+        bool is_conversion_operator() const noexcept {
+            return std::holds_alternative<ConversionOperatorFunctionForm>(form);
+        }
+        bool is_operator() const noexcept {
+            return is_token_operator() || is_call_operator() || is_conversion_operator();
+        }
+        std::optional<frontend::Token::Kind> operator_token() const noexcept {
+            if (const auto* token_operator = std::get_if<TokenOperatorFunctionForm>(&form)) {
+                return token_operator->token;
+            }
+            return std::nullopt;
+        }
 
         static void append_mangled_type(std::string& result, const TypeSyntax& type,
                                         const std::vector<TemplateParameterDecl>* template_parameters = nullptr) {
@@ -180,15 +230,15 @@ namespace intermediate {
             if (is_template_instance && template_origin) {
                 return template_instance_link_name;
             }
-            if (operator_kind || is_conversion_operator || is_call_operator) {
+            if (is_operator()) {
                 return operator_link_name;
             }
             const std::string function_name(interner.find(name));
-            if (is_destructor && owner_class) {
+            if (is_destructor() && owner_class) {
                 const std::string class_name(interner.find(*owner_class));
                 return "__cinnabar_dtor_" + std::to_string(class_name.size()) + "_" + class_name;
             }
-            if (is_constructor && owner_class) {
+            if (is_constructor() && owner_class) {
                 const std::string class_name(interner.find(*owner_class));
                 std::string result = "__cinnabar_ctor_" + std::to_string(class_name.size()) + "_" + class_name;
                 for (const FunctionParameter& parameter : parameters) {
@@ -298,7 +348,7 @@ namespace intermediate {
             using Kind = frontend::Token::Kind;
             FunctionDecl function;
             function.owner_class = owner_class;
-            function.is_destructor = true;
+            function.form = DestructorFunctionForm{};
             auto keyword = parser.expect(Kind::kw_fn);
             if (!keyword) {
                 return std::unexpected(keyword.error());
@@ -341,10 +391,8 @@ namespace intermediate {
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
                                                    "A destructor cannot declare a return type"));
             }
-            if (parser.match(Kind::punc_semicolon)) {
-                function.is_definition = false;
-            } else {
-                function.is_definition = true;
+            if (!parser.match(Kind::punc_semicolon)) {
+                function.declaration_state = FunctionDeclarationState::definition;
                 std::monostate ignored;
                 auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
                 if (!body) {
@@ -379,7 +427,7 @@ namespace intermediate {
             if (modern && kind == Kind::identifier) {
                 FunctionDecl conversion;
                 conversion.owner_class = owner_class;
-                conversion.is_conversion_operator = true;
+                conversion.form = ConversionOperatorFunctionForm{};
                 conversion.name_span = parser.span(*operation);
                 std::string target_name(parser.token_buffer().string_interner().find(operation->text));
                 while (parser.match(Kind::punc_coloncolon)) {
@@ -402,8 +450,12 @@ namespace intermediate {
                 conversion.has_object_parameter = true;
                 conversion.parameters.push_back(FunctionParameter{
                     std::move(object_type), parser.token_buffer().intern("this"), parser.span(*operation)});
-                if (parser.match(Kind::punc_semicolon)) conversion.is_definition = false;
-                else { conversion.is_definition = true; std::monostate ignored; auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, conversion, conversion.body); if (!body) return std::unexpected(body.error()); }
+                if (!parser.match(Kind::punc_semicolon)) {
+                    conversion.declaration_state = FunctionDeclarationState::definition;
+                    std::monostate ignored;
+                    auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, conversion, conversion.body);
+                    if (!body) return std::unexpected(body.error());
+                }
                 return ast.template emplace<FunctionDecl>(std::move(conversion));
             }
             const bool supported =
@@ -425,8 +477,8 @@ namespace intermediate {
             }
 
             FunctionDecl function;
-            function.is_call_operator = call_operator;
-            if (!call_operator) function.operator_kind = kind;
+            function.form = call_operator ? FunctionForm{CallOperatorFunctionForm{}}
+                                         : FunctionForm{TokenOperatorFunctionForm{kind}};
             function.owner_class = owner_class;
             function.name_span = parser.span(*operation);
             std::string mangled_name = call_operator ? "__cinnabar_callop" :
@@ -551,14 +603,11 @@ namespace intermediate {
                 }
                 auto semicolon = parser.expect(Kind::punc_semicolon);
                 if (!semicolon) return std::unexpected(semicolon.error());
-                function.is_deleted = true;
-                function.is_definition = false;
+                function.declaration_state = FunctionDeclarationState::deleted;
                 return ast.template emplace<FunctionDecl>(std::move(function));
             }
-            if (parser.match(Kind::punc_semicolon)) {
-                function.is_definition = false;
-            } else {
-                function.is_definition = true;
+            if (!parser.match(Kind::punc_semicolon)) {
+                function.declaration_state = FunctionDeclarationState::definition;
                 std::monostate ignored;
                 auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
                 if (!body) {
@@ -725,7 +774,7 @@ namespace intermediate {
                                                            ? owner_name
                                                            : owner_name.substr(owner_separator + 2);
             if (owner_class && parser.token_buffer().string_interner().find(function.name) == unqualified_owner) {
-                function.is_constructor = true;
+                function.form = ConstructorFunctionForm{};
                 if (!function.has_object_parameter || !function.object_is_mutable) {
                     return std::unexpected(core::Error(core::ErrorCode::SemanticError, function.name_span,
                                                        "A constructor must declare 'mut this' as its first parameter"));
@@ -751,7 +800,7 @@ namespace intermediate {
                                                    "The 'implicit' modifier is only valid on a constructor"));
             }
 
-            if (function.is_constructor && parser.match(frontend::Token::Kind::punc_colon)) {
+            if (function.is_constructor() && parser.match(frontend::Token::Kind::punc_colon)) {
                 do {
                     std::optional<MemberAccess> member_access;
                     if (parser.match(frontend::Token::Kind::kw_public)) member_access = MemberAccess::public_access;
@@ -810,15 +859,12 @@ namespace intermediate {
                 }
                 auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
                 if (!semicolon) return std::unexpected(semicolon.error());
-                function.is_deleted = true;
-                function.is_definition = false;
+                function.declaration_state = FunctionDeclarationState::deleted;
                 return ast.template emplace<FunctionDecl>(std::move(function));
             }
 
-            if (parser.match(frontend::Token::Kind::punc_semicolon)) {
-                function.is_definition = false;
-            } else {
-                function.is_definition = true;
+            if (!parser.match(frontend::Token::Kind::punc_semicolon)) {
+                function.declaration_state = FunctionDeclarationState::definition;
                 std::monostate ignored;
                 auto body = detail::evaluate(grammar::CompoundBlock{}, parser, ast, function, function.body);
                 if (!body) {
