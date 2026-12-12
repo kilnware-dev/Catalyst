@@ -2,7 +2,7 @@
 
 #include "cinnabar_ast.hpp"
 #include "frontend/source_file.hpp"
-#include "function_visibility.hpp"
+#include "declaration_visibility.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -37,27 +37,27 @@ namespace intermediate {
 
         const std::vector<core::SourceFileId>& registered_sources() const noexcept { return registered_sources_; }
         const std::vector<ResolvedFileImport>& file_imports() const noexcept {
-            return function_visibility_.file_imports();
+            return declaration_visibility_.file_imports();
         }
         const std::vector<RegisteredLibrary>& libraries() const noexcept { return libraries_; }
         const std::vector<UnresolvedModuleImport>& module_imports() const noexcept {
-            return function_visibility_.module_imports();
+            return declaration_visibility_.module_imports();
         }
-        const FunctionVisibilityIndex& function_visibility() const noexcept { return function_visibility_; }
+        const DeclarationVisibilityIndex& declaration_visibility() const noexcept { return declaration_visibility_; }
 
       private:
         friend class SourceGraphBuilder;
 
         SourceGraph(std::vector<core::SourceFileId> registered_sources, std::vector<RegisteredLibrary> libraries,
-                    FunctionVisibilityIndex function_visibility)
+                    DeclarationVisibilityIndex declaration_visibility)
             : registered_sources_(std::move(registered_sources)), libraries_(std::move(libraries)),
-              function_visibility_(std::move(function_visibility)) {}
+              declaration_visibility_(std::move(declaration_visibility)) {}
 
         // IDs and symbols in this value are scoped to the compilation whose AST,
         // source table, and token interner remain alive in the compile pipeline.
         std::vector<core::SourceFileId> registered_sources_;
         std::vector<RegisteredLibrary> libraries_;
-        FunctionVisibilityIndex function_visibility_;
+        DeclarationVisibilityIndex declaration_visibility_;
     };
 
     class SourceGraphBuilder {
@@ -89,13 +89,13 @@ namespace intermediate {
             }
 
             resolve_imports();
-            function_declarations = FunctionDeclarationCatalog(ast);
-            compute_exported_functions();
-            compute_exported_classes();
+            declarations = DeclarationCatalog(ast);
+            compute_exported_declarations();
+            resolve_deferred_statements();
             validate_class_visibility();
 
             return SourceGraph(std::move(pending), std::move(registered_libraries),
-                               std::move(function_visibility_view));
+                               std::move(declaration_visibility_view));
         }
 
       private:
@@ -113,12 +113,10 @@ namespace intermediate {
         std::vector<UnresolvedModuleImport> unresolved_module_imports;
         std::unordered_set<u32> module_directives;
         std::unordered_set<u32> reexported_directives;
-        FunctionDeclarationCatalog function_declarations;
-        FunctionVisibilityIndex function_visibility_view;
-        FunctionVisibilityIndex::FileExports exported_functions_by_file;
-        FunctionVisibilityIndex::ModuleExports exported_functions_by_module;
-        std::unordered_map<usize, std::unordered_set<u32>> exported_classes_by_file;
-        std::unordered_map<std::string, std::unordered_set<u32>> exported_classes_by_module;
+        DeclarationCatalog declarations;
+        DeclarationVisibilityIndex declaration_visibility_view;
+        DeclarationVisibilityIndex::FileExports exported_by_file;
+        DeclarationVisibilityIndex::ModuleExports exported_by_module;
 
         static std::string decode_path_literal(std::string_view spelling) {
             const usize quote = spelling.find('"');
@@ -448,12 +446,12 @@ namespace intermediate {
             }
         }
 
-        void compute_exported_functions() {
-            exported_functions_by_file.clear();
-            exported_functions_by_module.clear();
-            for (const FunctionDeclarationOccurrence& declaration : function_declarations.occurrences()) {
+        void compute_exported_declarations() {
+            exported_by_file.clear();
+            exported_by_module.clear();
+            for (const DeclarationOccurrence& declaration : declarations.occurrences()) {
                 if (declaration.directly_exported) {
-                    exported_functions_by_file[declaration.name_span.file.index()].insert(declaration.id);
+                    exported_by_file[declaration.name_span.file.index()].insert(declaration.id);
                 }
             }
 
@@ -464,13 +462,13 @@ namespace intermediate {
                     if (!import.reexported || import.module) {
                         continue;
                     }
-                    const auto from = exported_functions_by_file.find(import.imported.index());
-                    if (from == exported_functions_by_file.end()) {
+                    const auto from = exported_by_file.find(import.imported.index());
+                    if (from == exported_by_file.end()) {
                         continue;
                     }
                     // Copy before inserting the importer key: operator[] may rehash this map.
-                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
-                    auto& to = exported_functions_by_file[import.importer.index()];
+                    const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
+                    auto& to = exported_by_file[import.importer.index()];
                     for (const SourceDeclId declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
@@ -480,144 +478,166 @@ namespace intermediate {
             // A module interface is the union of the interfaces explicitly imported
             // in its body. Iterate to a fixed point so module cycles are harmless.
             for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
-                exported_functions_by_module.try_emplace(module.name);
+                exported_by_module.try_emplace(module.name);
             }
             changed = true;
             while (changed) {
                 changed = false;
                 for (const ResolvedFileImport& import : imports) {
                     if (!import.module) continue;
-                    const auto from = exported_functions_by_file.find(import.imported.index());
-                    if (from == exported_functions_by_file.end()) continue;
-                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
-                    auto& to = exported_functions_by_module[*import.module];
+                    const auto from = exported_by_file.find(import.imported.index());
+                    if (from == exported_by_file.end()) continue;
+                    const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
+                    auto& to = exported_by_module[*import.module];
                     for (const SourceDeclId declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
                 for (const UnresolvedModuleImport& import : unresolved_module_imports) {
                     if (!import.module) continue;
-                    const auto from = exported_functions_by_module.find(import.name);
-                    if (from == exported_functions_by_module.end()) continue;
-                    const FunctionVisibilityIndex::ExportSet source_exports = from->second;
-                    auto& to = exported_functions_by_module[*import.module];
+                    const auto from = exported_by_module.find(import.name);
+                    if (from == exported_by_module.end()) continue;
+                    const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
+                    auto& to = exported_by_module[*import.module];
                     for (const SourceDeclId declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
             }
 
-            function_visibility_view = FunctionVisibilityIndex(function_declarations, imports,
-                                                               unresolved_module_imports, exported_functions_by_file,
-                                                               exported_functions_by_module);
+            declaration_visibility_view = DeclarationVisibilityIndex(ast, declarations, imports, unresolved_module_imports,
+                                                                      exported_by_file, exported_by_module);
         }
 
-        void compute_exported_classes() {
-            exported_classes_by_file.clear();
-            for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
-                if (declaration.is_exported) {
-                    exported_classes_by_file[declaration.name_span.file.index()].insert(
-                        static_cast<u32>(declaration.symbol.index() + 1));
-                }
-            }
-            for (const ExportDecl& exported : ast.pool<ExportDecl>()) {
-                if (!ast.is<ClassDecl>(exported.declaration)) continue;
-                const ClassDecl& declaration = ast.get<ClassDecl>(exported.declaration);
-                exported_classes_by_file[declaration.name_span.file.index()].insert(
-                    static_cast<u32>(declaration.symbol.index() + 1));
+        bool is_visible_type_name(const DeferredStatement& deferred) {
+            const auto& interner = files.string_interner();
+            if (!deferred.explicitly_qualified_type &&
+                std::any_of(deferred.context.template_parameters.begin(), deferred.context.template_parameters.end(),
+                            [&](const auto& parameter) {
+                                return interner.find(parameter.first) == deferred.candidate_type_name;
+                            })) {
+                return true;
             }
 
-            bool changed = true;
-            while (changed) {
-                changed = false;
-                for (const ResolvedFileImport& import : imports) {
-                    if (!import.reexported || import.module) continue;
-                    const auto from = exported_classes_by_file.find(import.imported.index());
-                    if (from == exported_classes_by_file.end()) continue;
-                    const std::unordered_set<u32> source_exports = from->second;
-                    auto& to = exported_classes_by_file[import.importer.index()];
-                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
+            std::string qualified_name;
+            if (deferred.explicitly_qualified_type) {
+                qualified_name = deferred.candidate_type_name;
+            } else {
+                for (const frontend::Token::Symbol component : deferred.context.namespace_path) {
+                    if (!qualified_name.empty()) qualified_name += "::";
+                    qualified_name += interner.find(component);
                 }
+                if (!qualified_name.empty()) qualified_name += "::";
+                qualified_name += deferred.candidate_type_name;
             }
 
-            for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
-                exported_classes_by_module.try_emplace(std::string(files.string_interner().find(module.name)));
-            }
-            changed = true;
-            while (changed) {
-                changed = false;
-                for (const ResolvedFileImport& import : imports) {
-                    if (!import.module) continue;
-                    const auto from = exported_classes_by_file.find(import.imported.index());
-                    if (from == exported_classes_by_file.end()) continue;
-                    const std::unordered_set<u32> source_exports = from->second;
-                    auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
-                }
-                for (const UnresolvedModuleImport& import : unresolved_module_imports) {
-                    if (!import.module) continue;
-                    const auto from = exported_classes_by_module.find(std::string(files.string_interner().find(import.name)));
-                    if (from == exported_classes_by_module.end()) continue;
-                    const std::unordered_set<u32> source_exports = from->second;
-                    auto& to = exported_classes_by_module[std::string(files.string_interner().find(*import.module))];
-                    for (const u32 symbol : source_exports) changed = to.insert(symbol).second || changed;
-                }
-            }
+            const frontend::Token::Symbol type_name = files.string_interner().intern(qualified_name);
+            const DeclarationKey key = DeclarationKey::named(type_name);
+            const LookupPoint point{deferred.span.file, deferred.span.offset};
+            const ClassLookup class_result = declaration_visibility_view.class_lookup(type_name, point);
+            return class_result.has_visible_declaration() || class_result.has_opaque_identity() ||
+                   !declaration_visibility_view
+                        .visible_candidates(key, DeclarationKind::type_alias, point)
+                        .empty();
         }
 
-        bool class_visible(core::SourceFileId source, usize use_offset, const ClassDecl& declaration) const {
-            if (declaration.name_span.file == source) return true;
-            const u32 symbol = static_cast<u32>(declaration.symbol.index() + 1);
-            const auto exported = exported_classes_by_file.find(declaration.name_span.file.index());
-            if (exported == exported_classes_by_file.end() || !exported->second.contains(symbol)) return false;
+        void resolve_deferred_statements() {
+            const usize count = ast.pool<DeferredStatement>().size();
+            for (usize index = 0; index < count; ++index) {
+                const DeferredStatement deferred = ast.pool<DeferredStatement>()[index];
+                frontend::SourceFile& source = files.get(deferred.span.file);
+                if (deferred.first_token > deferred.end_token || deferred.end_token > source.tokens.size()) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::UnexpectedToken, deferred.span,
+                                                    "Deferred statement has an invalid source token range");
+                    continue;
+                }
 
-            for (const ResolvedFileImport& import : imports) {
-                if (import.importer == source && !import.module && import.imported == declaration.name_span.file &&
-                    import.span.offset <= use_offset) return true;
+                frontend::TokenBuffer tokens = source.tokens.slice(deferred.first_token, deferred.end_token);
+                detail::Parser parser(tokens, diagnostics, deferred.span.file, deferred.context);
+                core::Result<Expr::ID> selected = std::unexpected(
+                    core::Error(core::ErrorCode::UnexpectedToken, deferred.span, "Could not resolve statement syntax"));
+                if (is_visible_type_name(deferred)) {
+                    selected = detail::parse_variable_decl(parser, ast);
+                } else {
+                    selected = detail::parse_expression(parser, ast);
+                    if (selected) {
+                        auto terminator = parser.expect(frontend::Token::Kind::punc_semicolon);
+                        if (!terminator) selected = std::unexpected(terminator.error());
+                    }
+                }
+                if (!selected) {
+                    parser.report(std::move(selected.error()));
+                    continue;
+                }
+                if (!parser.eof()) {
+                    parser.report(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                              "The selected statement parser did not consume the full statement"));
+                    continue;
+                }
+
+                const Expr::ID deferred_id{CinnabarAST::kind<DeferredStatement>(),
+                                           Expr::Index{static_cast<u32>(index + 1)}, deferred.span};
+                ast.resolve(deferred_id, *selected);
             }
-            for (const UnresolvedModuleImport& import : unresolved_module_imports) {
-                if (import.importer != source || import.module || import.span.offset > use_offset) continue;
-                const auto module = exported_classes_by_module.find(std::string(files.string_interner().find(import.name)));
-                if (module != exported_classes_by_module.end() && module->second.contains(symbol)) return true;
-            }
-            return false;
         }
 
         void validate_class_visibility() {
-            const auto validate_type = [&](auto&& self, const TypeSyntax& type, core::SourceSpan use) -> void {
+            const auto validate_type = [&](auto&& self, const TypeSyntax& type, core::SourceSpan use,
+                                           bool requires_definition,
+                                           std::optional<SourceDeclId> exposing_declaration) -> void {
                 if (type.builtin == core::BuiltinType::none && !type.template_parameter) {
-                    for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
-                        if (declaration.symbol == type.symbol && !class_visible(use.file, use.offset, declaration)) {
-                            add_error(use, "Class type is not visible here; export it and import its source or module");
-                            break;
+                    const DeclarationKey key = DeclarationKey::named(type.symbol);
+                    const std::span<const SourceDeclId> named = declarations.named(key);
+                    const bool declares_class_or_alias = std::any_of(named.begin(), named.end(), [&](SourceDeclId id) {
+                        const DeclarationOccurrence* occurrence = declarations.find(id);
+                        return occurrence != nullptr &&
+                               (occurrence->kind == DeclarationKind::class_type ||
+                                occurrence->kind == DeclarationKind::type_alias);
+                    });
+                    const ClassLookup class_result = declaration_visibility_view.class_lookup(
+                        type.symbol, LookupPoint{use.file, use.offset}, exposing_declaration);
+                    const auto visible_aliases = declaration_visibility_view.visible_candidates(
+                        key, DeclarationKind::type_alias, LookupPoint{use.file, use.offset});
+                    const bool opaque_type_visible = class_result.exposes_opaque_type(type);
+                    const bool class_template = std::any_of(named.begin(), named.end(), [&](SourceDeclId id) {
+                        const DeclarationOccurrence* occurrence = declarations.find(id);
+                        if (occurrence == nullptr || occurrence->kind != DeclarationKind::class_type) {
+                            return false;
                         }
+                        const ClassDecl& declaration = ast.get<ClassDecl>(occurrence->syntax);
+                        return !declaration.template_parameters.empty() ||
+                               static_cast<bool>(declaration.specialization_origin);
+                    });
+                    if (!declares_class_or_alias) {
+                        add_error(use, "Unknown type: " + type.name);
+                    } else if (!class_result.has_visible_declaration() && !opaque_type_visible &&
+                               visible_aliases.empty()) {
+                        if (class_template) {
+                            add_error(use,
+                                      "Opaque class-template types are not supported without a visible template definition");
+                        } else {
+                            add_error(use,
+                                      "Type declaration is not visible here; export it and import its source or module");
+                        }
+                    } else if (requires_definition && visible_aliases.empty() &&
+                               (class_result.has_visible_declaration() || class_result.has_opaque_identity()) &&
+                               class_result.definition == nullptr) {
+                        add_error(use, "A complete class definition is not visible here");
                     }
                 }
-                for (const TypeSyntax& argument : type.type_arguments) self(self, argument, use);
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    self(self, argument, use, false, exposing_declaration);
+                }
             };
 
-            for (const FunctionDecl& function : ast.pool<FunctionDecl>()) {
-                validate_type(validate_type, function.return_type, function.name_span);
-                for (const FunctionParameter& parameter : function.parameters) {
-                    validate_type(validate_type, parameter.type, parameter.span);
+            for (const DeclarationOccurrence& occurrence : declarations.occurrences()) {
+                for (const DeclaredTypeUse& type_use : occurrence.type_uses) {
+                    validate_type(validate_type, type_use.type, type_use.span, type_use.requires_definition,
+                                  occurrence.id);
                 }
-            }
-            for (const ClassDecl& declaration : ast.pool<ClassDecl>()) {
-                for (const BaseClassDecl& base : declaration.base_classes) {
-                    validate_type(validate_type, base.type, base.span);
-                }
-                for (const DataMemberDecl& member : declaration.data_members) {
-                    validate_type(validate_type, member.type, member.span);
-                }
-            }
-            for (const TypeAliasDecl& declaration : ast.pool<TypeAliasDecl>()) {
-                validate_type(validate_type, declaration.target, declaration.name_span);
-            }
-            for (const VariableDecl& declaration : ast.pool<VariableDecl>()) {
-                if (!declaration.is_inferred) validate_type(validate_type, declaration.type, declaration.name_span);
             }
             for (const CastExpr& expression : ast.pool<CastExpr>()) {
-                validate_type(validate_type, expression.target_type, expression.operand.span);
+                validate_type(validate_type, expression.target_type, expression.operand.span, false, std::nullopt);
             }
         }
 

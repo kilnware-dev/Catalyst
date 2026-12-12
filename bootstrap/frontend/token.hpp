@@ -205,6 +205,15 @@ namespace frontend {
 
         const Token& operator[](usize index) const { return tokens.at(index); }
 
+        TokenBuffer slice(usize begin_index, usize end_index) const {
+            if (begin_index > end_index || end_index > tokens.size()) {
+                throw std::out_of_range("Invalid token-buffer range");
+            }
+            TokenBuffer result(interner);
+            result.tokens.insert(result.tokens.end(), tokens.begin() + begin_index, tokens.begin() + end_index);
+            return result;
+        }
+
         usize size() const noexcept { return tokens.size(); }
         bool empty() const noexcept { return tokens.empty(); }
 

@@ -31,7 +31,7 @@ namespace intermediate {
                            OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl,
                            VariableDeclGroup, ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr,
                            ConditionalExpr, BlockStmt, IfStmt, WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt,
-                           DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl,
+                           DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, DeferredStatement, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl, FunctionDecl, OperatorDecl, ExternalFunctionDecl,
                            TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl, NamespaceDecl>;
 
     inline ParseResult<CinnabarAST> parse_cinnabar(const frontend::TokenBuffer& tokens,
@@ -39,7 +39,7 @@ namespace intermediate {
         return parse<IntegerExpr, NullptrExpr, NewExpr, BooleanExpr, FalseExpr, StringExpr, InitializerListExpr, NameExpr, CallExpr,
                      OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                      ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
-                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
+                     WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt, DeferredStatement, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
                      FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl, SourceDirective, ExportDecl,
                      ModuleDecl, NamespaceDecl>(tokens, source_file);
     }
@@ -50,7 +50,7 @@ namespace intermediate {
                    OperatorCallExpr, BinaryExpr, CastExpr, UnaryExpr, AssignmentExpr, VariableDecl, VariableDeclGroup,
                    ReturnStmt, ClassDecl, SubscriptExpr, MemberExpr, MemberCallExpr, ConditionalExpr, BlockStmt, IfStmt,
                    WhileStmt, DoWhileStmt, ForStmt, JumpStmt, SwitchStmt, DiscardStmt, AbandonStmt, RaiseStmt, YieldStmt,
-                   ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
+                   DeferredStatement, ResultDispatchExpr, IntegerMetaValueExpr, TypeTraitExpr, ConceptDecl,
                    FunctionDecl, OperatorDecl, ExternalFunctionDecl, TypeAliasDecl, SourceDirective, ExportDecl, ModuleDecl,
                    NamespaceDecl>(
             tokens, ast, diagnostics, source_file);

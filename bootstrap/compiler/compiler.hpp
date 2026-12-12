@@ -28,9 +28,9 @@ namespace compiler {
         std::istream& input; // Borrowed for the synchronous compile call and never retained in the result.
         TimingSink timing_sink; // Optional, invoked synchronously; reporting failures do not affect compilation.
     };
-
+    // @GPT :  this is bad design a "stage" it should be transformation through different types
     enum class CompilationStage { source_loading, lexing, parsing, semantic_analysis, code_generation };
-
+    // @GPT :  this is weird
     enum class CompilationFailureKind { backend, exception };
 
     struct CompilationFailure {
@@ -38,9 +38,10 @@ namespace compiler {
         CompilationStage stage;
         std::string message;
     };
-
+    // @GPT : you cant really swtich on it anyway so just give a string view
     enum class CompilationResultState { before_source_diagnostics, source_diagnostics, semantic_diagnostics, backend };
 
+    // @GPT : these are not the only artifacts...
     enum class ArtifactKind { executable, bitcode };
 
     struct CompilationStorage {
@@ -57,6 +58,7 @@ namespace compiler {
         CompilationResult(CompilationResult&&) = default;
         CompilationResult& operator=(CompilationResult&&) = default;
 
+        // @GPT : this is overloaded with so many different things that belong elsewhere. the timing should go into the diagnostics where errors etc go not some random thing
         std::unique_ptr<CompilationStorage> storage;
         std::filesystem::path input_path;
         std::filesystem::path output_path;
@@ -67,7 +69,7 @@ namespace compiler {
         CompilationResultState state = CompilationResultState::before_source_diagnostics;
         std::optional<CompilationFailure> failure;
         backend::CompilationTimings backend_timings;
-
+        // @GPT : you shouldnt need these. you should prove these logically
         bool source_diagnostics_ready() const noexcept {
             return state != CompilationResultState::before_source_diagnostics;
         }

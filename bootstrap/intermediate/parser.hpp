@@ -90,11 +90,13 @@ namespace intermediate {
             struct TokenDecompositionPiece {
                 TokenKind kind;
                 usize length;
+                bool operator==(const TokenDecompositionPiece&) const = default;
             };
 
             struct TokenDecompositionRule {
                 TokenKind source_kind;
                 std::vector<TokenDecompositionPiece> pieces;
+                bool operator==(const TokenDecompositionRule&) const = default;
             };
 
             struct TokenView {
@@ -109,6 +111,62 @@ namespace intermediate {
                 usize fragment_index;
                 usize fragment_count;
                 bool operator==(const Position&) const = default;
+            };
+
+            struct TokenSignature {
+                frontend::Token::Symbol text;
+                TokenKind kind;
+                usize offset;
+                usize length;
+                bool operator==(const TokenSignature&) const = default;
+            };
+
+            struct ClassificationCheckpoint {
+                const Parser* parser_identity;
+                const frontend::TokenBuffer* token_buffer_identity;
+                core::SourceFileId source_file;
+                Position cursor;
+                std::optional<TokenSignature> current_token;
+                std::vector<frontend::Token> fragments;
+                std::optional<usize> last_consumed_end;
+                std::vector<std::pair<frontend::Token::Symbol, TemplateParameterId>> template_parameters;
+                std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> template_parameter_packs;
+                std::vector<frontend::Token::Symbol> namespace_path;
+                std::vector<frontend::Token::Symbol> module_path;
+                std::vector<TokenDecompositionRule> token_decomposition_rules;
+                usize next_template_parameter_id;
+                usize diagnostic_error_count;
+                usize diagnostic_warning_count;
+                usize interned_string_count;
+                bool source_directives_allowed;
+
+                bool operator==(const ClassificationCheckpoint& other) const {
+                    const auto same_tokens = [](const std::vector<frontend::Token>& left,
+                                                const std::vector<frontend::Token>& right) {
+                        if (left.size() != right.size()) return false;
+                        for (usize index = 0; index < left.size(); ++index) {
+                            if (left[index].text != right[index].text || left[index].kind != right[index].kind ||
+                                left[index].offset != right[index].offset || left[index].length != right[index].length) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+                    return parser_identity == other.parser_identity &&
+                           token_buffer_identity == other.token_buffer_identity && source_file == other.source_file &&
+                           cursor == other.cursor && current_token == other.current_token &&
+                           same_tokens(fragments, other.fragments) &&
+                           last_consumed_end == other.last_consumed_end &&
+                           template_parameters == other.template_parameters &&
+                           template_parameter_packs == other.template_parameter_packs &&
+                           namespace_path == other.namespace_path && module_path == other.module_path &&
+                           token_decomposition_rules == other.token_decomposition_rules &&
+                           next_template_parameter_id == other.next_template_parameter_id &&
+                           diagnostic_error_count == other.diagnostic_error_count &&
+                           diagnostic_warning_count == other.diagnostic_warning_count &&
+                           interned_string_count == other.interned_string_count &&
+                           source_directives_allowed == other.source_directives_allowed;
+                }
             };
 
             // Cursor-only rollback for grammar lookahead; it does not restore parser contexts,
@@ -253,9 +311,13 @@ namespace intermediate {
             };
 
             explicit Parser(const frontend::TokenBuffer& tokens, core::Diagnostics& diagnostics,
-                            core::SourceFileId source_file = {})
-                : tokens(tokens), diagnostics(diagnostics), current(tokens.begin()), end(tokens.end()),
-                  source_file(source_file) {}
+                            core::SourceFileId source_file = {}, SyntaxContextSnapshot context = {})
+                : tokens(tokens), diagnostics(diagnostics), template_parameters(std::move(context.template_parameters)),
+                  template_parameter_packs(std::move(context.template_parameter_packs)),
+                  namespace_path(std::move(context.namespace_path)), module_path(std::move(context.module_path)),
+                  next_template_parameter_id(context.next_template_parameter_id), current(tokens.begin()),
+                  end(tokens.end()), source_file(source_file),
+                  source_directives_allowed(context.source_directives_allowed) {}
 
             bool eof() const {
                 const auto token = peek_view(0);
@@ -381,6 +443,47 @@ namespace intermediate {
             Position position() const {
                 return Position{static_cast<usize>(current - tokens.begin()), current_fragment_index,
                                 current_fragments.size()};
+            }
+            ClassificationCheckpoint classification_checkpoint() const {
+                const auto token = peek_view(0);
+                const std::optional<TokenSignature> signature =
+                    token ? std::optional<TokenSignature>(TokenSignature{token->token.text, token->token.kind,
+                                                                         token->token.offset, token->token.length})
+                          : std::nullopt;
+                return ClassificationCheckpoint{this,
+                                                &tokens,
+                                                source_file,
+                                                position(),
+                                                signature,
+                                                current_fragments,
+                                                last_consumed_end,
+                                                template_parameters,
+                                                template_parameter_packs,
+                                                namespace_path,
+                                                module_path,
+                                                token_decomposition_rules,
+                                                next_template_parameter_id,
+                                                diagnostics.errors.size(),
+                                                diagnostics.warnings.size(),
+                                                tokens.string_interner().size(),
+                                                source_directives_allowed};
+            }
+
+            SyntaxContextSnapshot syntax_context_snapshot() const {
+                return SyntaxContextSnapshot{template_parameters, template_parameter_packs, namespace_path,
+                                             module_path, next_template_parameter_id, source_directives_allowed};
+            }
+
+            core::Result<void> consume_raw_tokens_until(usize end_raw_index) {
+                if (end_raw_index > tokens.size()) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, current_span(),
+                                                       "Syntax range exceeds the token buffer"));
+                }
+                while (position().raw_index < end_raw_index) {
+                    auto consumed = consume();
+                    if (!consumed) return std::unexpected(consumed.error());
+                }
+                return {};
             }
             CursorCheckpoint cursor_checkpoint() { return CursorCheckpoint(*this); }
             std::optional<TokenKind> peek_kind(usize lookahead = 0) const {
@@ -1132,6 +1235,11 @@ namespace intermediate {
             using Handler = core::Result<Expr::ID> (*)(Parser&, AST&);
             using PrefixMatcher = bool (*)(Parser&);
 
+            struct ParseDecision {
+                Handler handler = nullptr;
+                Parser::ClassificationCheckpoint checkpoint;
+            };
+
             struct Registry {
                 std::vector<TrieNode> nodes{TrieNode{}};
                 std::vector<Handler> handlers;
@@ -1232,13 +1340,28 @@ namespace intermediate {
                 return value;
             }
 
-            static core::Result<Expr::ID> parse(Parser& parser, AST& ast) {
+            static core::Result<ParseDecision> classify(Parser& parser) {
                 const auto& grammar = registry();
+                std::optional<Handler> selected_special;
                 for (const auto& [matches_prefix, handler] : grammar.special_handlers) {
-                    if (matches_prefix(parser)) {
-                        return handler(parser, ast);
+                    const Parser::ClassificationCheckpoint before = parser.classification_checkpoint();
+                    const bool matches = matches_prefix(parser);
+                    if (!(before == parser.classification_checkpoint())) {
+                        throw std::logic_error("A syntax prefix matcher changed parser state");
+                    }
+                    if (matches) {
+                        if (selected_special) {
+                            return std::unexpected(core::Error(core::ErrorCode::AmbiguousSyntax,
+                                                               parser.current_span(),
+                                                               "More than one parser matches this syntax prefix"));
+                        }
+                        selected_special = handler;
                     }
                 }
+                if (selected_special) {
+                    return ParseDecision{*selected_special, parser.classification_checkpoint()};
+                }
+
                 int node = 0;
                 int selected = grammar.nodes[0].handler;
                 for (usize offset = 0;; ++offset) {
@@ -1260,8 +1383,17 @@ namespace intermediate {
                     return std::unexpected(core::Error(core::ErrorCode::UnregisteredExpression, parser.current_span()));
                 }
 
-                auto before = parser.position();
-                auto id = grammar.handlers[static_cast<usize>(selected)](parser, ast);
+                return ParseDecision{grammar.handlers[static_cast<usize>(selected)], parser.classification_checkpoint()};
+            }
+
+            static core::Result<Expr::ID> parse_selected(const ParseDecision& decision, Parser& parser, AST& ast) {
+                if (decision.handler == nullptr || !(decision.checkpoint == parser.classification_checkpoint())) {
+                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
+                                                       "Parser state changed after syntax classification"));
+                }
+
+                const Parser::Position before = parser.position();
+                auto id = decision.handler(parser, ast);
 
                 if (!id) {
                     return std::unexpected(id.error());
@@ -1588,7 +1720,12 @@ namespace intermediate {
                 left = ast.template emplace<IntegerMetaValueExpr>(IntegerMetaValueExpr{builtin, member_name == "max"});
             } else {
                 left = [&]<typename... Ts>(std::tuple<Ts...>*) {
-                    return Dispatch<Ts...>::parse(parser, ast);
+                    using ExpressionDispatch = Dispatch<Ts...>;
+                    auto decision = ExpressionDispatch::classify(parser);
+                    if (!decision) {
+                        return core::Result<Expr::ID>(std::unexpected(decision.error()));
+                    }
+                    return ExpressionDispatch::parse_selected(*decision, parser, ast);
                 }(static_cast<typename AST::Types*>(nullptr));
                 if (!left) {
                     return std::unexpected(left.error());
@@ -1690,7 +1827,10 @@ namespace intermediate {
         while (!parser.eof()) {
             const core::SourceSpan start_span = parser.current_span();
             auto before = parser.position();
-            auto parsed = detail::Dispatch<Exprs...>::parse(parser, ast);
+            using TopLevelDispatch = detail::Dispatch<Exprs...>;
+            auto decision = TopLevelDispatch::classify(parser);
+            auto parsed = decision ? TopLevelDispatch::parse_selected(*decision, parser, ast)
+                                   : core::Result<Expr::ID>(std::unexpected(decision.error()));
             if (!parsed) {
                 parser.report(std::move(parsed.error()));
                 parser.synchronize();

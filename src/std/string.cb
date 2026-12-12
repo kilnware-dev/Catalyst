@@ -2,11 +2,11 @@ import "memory.cb";
 import "error.cb";
 
 namespace std {
-template<typename obj_t>
-requires concept { fn obj_t::to_string(obj_t) -> string; }
-export fn to_string(obj_t obj) -> string {
-    return obj_t::to_string(obj);
-}
+    template<typename obj_t>
+    requires concept { fn obj_t::to_string(obj_t) -> string; }
+    export fn to_string(obj_t obj) -> string {
+        return obj_t::to_string(obj);
+    }
 
     template<typename char_t>
     export class basic_string {

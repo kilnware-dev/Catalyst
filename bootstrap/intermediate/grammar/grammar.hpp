@@ -4,16 +4,90 @@
 
 #include <array>
 #include <tuple>
+#include <type_traits>
 
 namespace intermediate::grammar {
+
+    enum class Role : unsigned char { declaration = 1, statement = 2, expression = 4 };
+
+    inline constexpr unsigned char declaration_role = static_cast<unsigned char>(Role::declaration);
+    inline constexpr unsigned char statement_role = static_cast<unsigned char>(Role::statement);
+    inline constexpr unsigned char expression_role = static_cast<unsigned char>(Role::expression);
+    inline constexpr unsigned char declaration_statement_roles = declaration_role | statement_role;
+
+    template <typename Rule, unsigned char Roles>
+    struct Categorized {
+        Rule rule;
+        static constexpr unsigned char roles = Roles;
+    };
+
+    template <typename Rule>
+    constexpr auto declaration(Rule rule) {
+        return Categorized<Rule, declaration_role>{rule};
+    }
+    template <typename Rule>
+    constexpr auto statement(Rule rule) {
+        return Categorized<Rule, statement_role>{rule};
+    }
+    template <typename Rule>
+    constexpr auto expression(Rule rule) {
+        return Categorized<Rule, expression_role>{rule};
+    }
+    template <typename Rule>
+    constexpr auto declaration_statement(Rule rule) {
+        return Categorized<Rule, declaration_statement_roles>{rule};
+    }
+
+    template <typename Rule>
+    struct Optional {
+        Rule rule;
+    };
+    template <typename Rule>
+    constexpr auto optional(Rule rule) {
+        return Optional<Rule>{rule};
+    }
+
+    template <typename Rule>
+    struct Repeat {
+        Rule rule;
+    };
+    template <typename Rule>
+    constexpr auto repeat(Rule rule) {
+        return Repeat<Rule>{rule};
+    }
+
+    template <typename... Rules>
+    struct Alternative {
+        std::tuple<Rules...> rules;
+    };
+    template <typename... Rules>
+    constexpr auto alternative(Rules... rules) {
+        return Alternative<Rules...>{std::tuple<Rules...>{rules...}};
+    }
+
+    template <typename Rule>
+    struct RoleMask {
+        static constexpr unsigned char value = 0;
+    };
+    template <typename Rule, unsigned char Roles>
+    struct RoleMask<Categorized<Rule, Roles>> {
+        static constexpr unsigned char value = Roles;
+    };
+    template <typename Rule>
+    inline constexpr unsigned char role_mask_v = RoleMask<std::remove_cvref_t<Rule>>::value;
 
     template <frontend::Token::Kind Kind>
     struct Token {
         static constexpr auto kind = Kind;
     };
-    struct Expression {};
-    struct TypeName {};
-    struct CompoundBlock {};
+    struct ExpressionTag {};
+    struct TypeNameTag {};
+    struct CompoundBlockTag {};
+    template <typename Tag>
+    struct Nonterminal {};
+    using Expression = Nonterminal<ExpressionTag>;
+    using TypeName = Nonterminal<TypeNameTag>;
+    using CompoundBlock = Nonterminal<CompoundBlockTag>;
     template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator>
     struct DelimitedList {
         Rule rule;

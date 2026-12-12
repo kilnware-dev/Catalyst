@@ -18,6 +18,7 @@ namespace intermediate {
         IntrinsicTypeId id;
         std::string_view name;
         usize argument_count;
+        // @GPT : bunch of bools ? a) dynamic bitset is a thing, b) probably bad design
         bool permits_qualifiers;
         bool permits_pointers;
         bool permits_arrays;
@@ -29,6 +30,7 @@ namespace intermediate {
     };
 
     inline constexpr std::array intrinsic_type_descriptors{
+        // // @GPT : unreadable code
         IntrinsicTypeDescriptor{IntrinsicTypeId::initializer_list, "initializer_list", 1, false, false, false, false, false,
                                 true, true, IntrinsicTypeLowering::sequence_descriptor}};
 

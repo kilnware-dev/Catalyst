@@ -10,6 +10,7 @@ namespace intermediate {
     struct ReturnStmt {
         std::optional<Expr::ID> value;
 
+        static constexpr bool is_statement = true;
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_return>();
 
         template <typename AST>

@@ -12,7 +12,9 @@
 #include <utility>
 
 namespace compiler {
+    // we dont want internal functions like these.
     namespace {
+        // @GPT : stage timer needs a serious rework. like seriously its in a cpp and just some random shit ??
         class StageTimer {
           public:
             StageTimer(const TimingSink& timing_sink, TimedStage stage)
@@ -60,6 +62,7 @@ namespace compiler {
                                                                              CompilationResult& result) {
             CompilationStage stage = CompilationStage::source_loading;
             try {
+                // @GPT : look at this shit. like the timer is all wrong. its so bad everyhwere
                 std::string source = [&]() {
                     StageTimer timer(request.timing_sink, TimedStage::source_loading);
                     return std::string(std::istreambuf_iterator<char>(request.input), std::istreambuf_iterator<char>());
@@ -84,6 +87,7 @@ namespace compiler {
                     return source_graph_builder.build(request.input_path);
                 }();
                 for (frontend::SourceFile& file : source_files.all()) {
+                    // what ? if empty make full ? this should be already done
                     if (file.highlights.empty()) {
                         file.highlights = frontend::syntax_highlights(file.tokens, file.id);
                     }
@@ -110,23 +114,23 @@ namespace compiler {
                         ast.is<intermediate::ExportDecl>(declaration)
                             ? ast.get<intermediate::ExportDecl>(declaration).declaration
                             : declaration;
-                    if (ast.is<intermediate::ClassDecl>(visible_declaration)) {
-                        // Exported class templates use the same class visibility graph as
-                        // ordinary classes; their type arguments are resolved by semantic analysis.
-                    } else if (ast.is<intermediate::TypeAliasDecl>(visible_declaration)) {
-                        // Alias templates are declarations too; import visibility is handled
-                        // by the declaration's exported name just like other type aliases.
-                    } else if (ast.is<intermediate::ConceptDecl>(visible_declaration) ||
-                               ast.is<intermediate::OperatorDecl>(visible_declaration) ||
-                               ast.is<intermediate::VariableDecl>(visible_declaration) ||
-                               ast.is<intermediate::VariableDeclGroup>(visible_declaration)) {
+                    if (ast.is<intermediate::ConceptDecl>(visible_declaration) ||
+                        ast.is<intermediate::OperatorDecl>(visible_declaration) ||
+                        ast.is<intermediate::VariableDecl>(visible_declaration) ||
+                        ast.is<intermediate::VariableDeclGroup>(visible_declaration)) {
                         add_unsupported(visible_declaration.span,
-                                        "Cross-file visibility currently supports only free function declarations");
+                                        "Cross-file concept, operator, and global-variable visibility is not implemented");
                     } else if (ast.is<intermediate::FunctionDecl>(visible_declaration)) {
                         const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(visible_declaration);
-                        if (!function.template_parameters.empty() || function.constraint) {
+                        const bool ordinary_free_function =
+                            std::holds_alternative<intermediate::OrdinaryFunctionForm>(function.form) &&
+                            !function.owner_class && !function.c_linkage && !function.is_variadic;
+                        if (!function.template_parameters.empty() && !ordinary_free_function) {
                             add_unsupported(function.name_span,
-                                            "Cross-file function-template visibility is not implemented");
+                                            "This cross-file function-template form is not supported");
+                        } else if (function.constraint && function.template_parameters.empty()) {
+                            add_unsupported(function.name_span,
+                                            "Cross-file constrained function visibility is not implemented");
                         }
                     }
                 }
@@ -143,9 +147,11 @@ namespace compiler {
     } // namespace
 
     CompilationResult compile(CompilationRequest request) {
+        // @GPT : Copy seems weird... especially cuz its alr on the stack. uhh i suggest you jus reuse it like put the request into the result maybe?
         CompilationResult result;
         result.input_path = request.input_path;
         result.output_path = request.output_path;
+        // @GPT : hardcoded shit
         result.artifact_kind = request.output_path.extension() == ".bc" ? ArtifactKind::bitcode : ArtifactKind::executable;
         std::expected<ParsedCompilation, CompilationFailure> parsed = load_and_parse(request, result);
         if (!parsed) {
@@ -164,7 +170,7 @@ namespace compiler {
             intermediate::AnalysisResult analysis = [&]() {
                 StageTimer timer(request.timing_sink, TimedStage::semantic_analysis);
                 return intermediate::analyze(parsed_source.ast, tokens,
-                                             &parsed_source.source_graph.function_visibility());
+                                             &parsed_source.source_graph.declaration_visibility());
             }();
             result.semantic_diagnostics = std::move(analysis.diagnostics);
             append_diagnostics(result.semantic_diagnostics,

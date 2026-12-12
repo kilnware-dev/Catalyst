@@ -21,8 +21,9 @@
 #include <vector>
 
 namespace core {
-
+    // @GPT : why is this not a using inside it should be SourceFile::ID and there shouldnt be a tag, although im proud you made it inline. it should just be SourceFile as the tag
     using SourceFileId = identifier<struct SourceFileIdTag>;
+
 
     enum class ErrorCode {
         UnexpectedToken = 1,
@@ -32,8 +33,9 @@ namespace core {
         UnregisteredExpression,
         SemanticError,
         UnsupportedFeature,
+        AmbiguousSyntax,
     };
-
+    // @GPT : this shold use std error_code and categories and stuff
     inline std::string_view diagnostic_code(ErrorCode code) noexcept {
         switch (code) {
         case ErrorCode::UnexpectedToken:
@@ -50,10 +52,12 @@ namespace core {
             return "CAT1006";
         case ErrorCode::UnsupportedFeature:
             return "CAT1007";
+        case ErrorCode::AmbiguousSyntax:
+            return "CAT1008";
         }
         return "CAT1099";
     }
-
+    // @GPT : oh it does but why do you have it twice
     class ErrorCategory final : public std::error_category {
       public:
         const char* name() const noexcept override { return "catalyst"; }
@@ -73,6 +77,8 @@ namespace core {
                 return "Semantic error";
             case ErrorCode::UnsupportedFeature:
                 return "Unsupported feature";
+            case ErrorCode::AmbiguousSyntax:
+                return "Ambiguous syntax";
             }
             return "Unknown compiler error";
         }
@@ -118,6 +124,7 @@ namespace core {
     struct DiagnosticOptions {
         DiagnosticFormat format = DiagnosticFormat::rich;
         usize terminal_width = 0;
+        // @GPT : if you got color depth none why do you need a bool
         bool color = false;
         DiagnosticColorDepth color_depth = DiagnosticColorDepth::none;
         bool hyperlinks = false;
@@ -164,6 +171,7 @@ namespace core {
         }
 
       private:
+        // @GPT : what are these naming conventions with fucking suffix _ it should be prefix _ if anything everywhere
         std::error_code code_;
         SourceSpan span_;
         std::string message_;
@@ -181,11 +189,12 @@ namespace core {
     struct Diagnostics {
         std::vector<Error> errors;
         std::vector<Warning> warnings;
+        // @GPT : info is missing / timing should be here
         bool has_errors() const noexcept { return !errors.empty(); }
         bool has_warnings() const noexcept { return !warnings.empty(); }
         bool ok() const noexcept { return errors.empty(); }
     };
-
+    // @GPT : you should render to a string. not to an output. always to a string intermediate so you could inspect it and shit.
     inline void render_diagnostics(std::string_view source, std::string_view filename, const Diagnostics& diagnostics,
                                    std::ostream& out, DiagnosticOptions options = {},
                                    std::span<const SyntaxHighlight> highlights = {}) {
@@ -248,7 +257,7 @@ namespace core {
                 index += length;
             }
         };
-
+        // @GPT : please stop with the lambdas they are making me sick
         const auto safe_terminal_text = [&](std::string_view text) {
             std::string safe;
             for_each_codepoint(text, [&](usize start, usize length, u32 codepoint) {
@@ -273,6 +282,7 @@ namespace core {
         };
 
         const auto is_combining = [](u32 codepoint) {
+            // @GPT : ??????
             constexpr std::array ranges{
                 std::pair{0x0300u, 0x036Fu}, std::pair{0x0483u, 0x0489u}, std::pair{0x0591u, 0x05BDu},
                 std::pair{0x05BFu, 0x05BFu}, std::pair{0x05C1u, 0x05C2u}, std::pair{0x0610u, 0x061Au},
@@ -288,6 +298,7 @@ namespace core {
                 return 0;
             }
             constexpr std::array ranges{
+                // @GPT : ????
                 std::pair{0x1100u, 0x115Fu},   std::pair{0x2329u, 0x232Au},  std::pair{0x2E80u, 0xA4CFu},
                 std::pair{0xAC00u, 0xD7A3u},   std::pair{0xF900u, 0xFAFFu},  std::pair{0xFE10u, 0xFE19u},
                 std::pair{0xFE30u, 0xFE6Fu},   std::pair{0xFF00u, 0xFF60u},  std::pair{0xFFE0u, 0xFFE6u},
@@ -341,6 +352,7 @@ namespace core {
                 return std::format("\x1b[38;5;{}m", index);
             }
             constexpr std::array<std::array<int, 3>, 16> palette{{
+                // @GPT : ???
                 {0, 0, 0},
                 {128, 0, 0},
                 {0, 128, 0},
@@ -384,8 +396,10 @@ namespace core {
         };
 
         const auto syntax_color = [](SyntaxHighlightStyle style) -> std::array<std::uint8_t, 3> {
+            // @GPT : its not that simple. and add this back btw. but like return and fn are different yknow? one is purple one is blue
             switch (style) {
             case SyntaxHighlightStyle::keyword:
+                // @GPT : more magic numbers that arent even formatted correctly
                 return {197, 163, 232};
             case SyntaxHighlightStyle::type_name:
                 return {118, 201, 196};

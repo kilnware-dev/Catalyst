@@ -16,6 +16,8 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -73,6 +75,15 @@ namespace intermediate {
         core::SourceSpan span{};
         std::optional<TypeSyntax> default_type;
         bool is_pack = false;
+    };
+
+    struct SyntaxContextSnapshot {
+        std::vector<std::pair<frontend::Token::Symbol, TemplateParameterId>> template_parameters;
+        std::unordered_set<TemplateParameterId, TemplateParameterId::Hash> template_parameter_packs;
+        std::vector<frontend::Token::Symbol> namespace_path;
+        std::vector<frontend::Token::Symbol> module_path;
+        u32 next_template_parameter_id = 1;
+        bool source_directives_allowed = false;
     };
 
     struct ConstraintExpression {
@@ -187,11 +198,25 @@ namespace intermediate {
 
         template <typename T>
         bool is(Expr::ID id) const {
+            id = resolved_id(id);
             return id && id.kind.index() == type_index<T>();
+        }
+
+        // Keep syntax-node IDs stable when a deferred parse is resolved after the
+        // source graph has been built. All existing parent links then observe the
+        // selected node through the same AST accessors.
+        void resolve(Expr::ID source, Expr::ID target) {
+            if (!source || !target || (source.kind == target.kind && source.index == target.index)) {
+                throw std::invalid_argument("Invalid AST node resolution");
+            }
+            target = resolved_id(target);
+            target.span = source.span;
+            resolved_nodes[key(source)] = target;
         }
 
         template <typename T>
         T& get(Expr::ID id) {
+            id = resolved_id(id);
             if (!is<T>(id)) {
                 throw std::invalid_argument(
                     std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
@@ -202,6 +227,7 @@ namespace intermediate {
 
         template <typename T>
         const T& get(Expr::ID id) const {
+            id = resolved_id(id);
             if (!is<T>(id)) {
                 throw std::invalid_argument(
                     std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
@@ -211,9 +237,27 @@ namespace intermediate {
         }
 
       private:
+        static u64 key(Expr::ID id) noexcept {
+            return (static_cast<u64>(id.kind.index()) << 32) | static_cast<u64>(id.index.index());
+        }
+
+        Expr::ID resolved_id(Expr::ID id) const {
+            usize traversed = 0;
+            while (id) {
+                const auto found = resolved_nodes.find(key(id));
+                if (found == resolved_nodes.end()) return id;
+                id = found->second;
+                if (++traversed > resolved_nodes.size()) {
+                    throw std::logic_error("AST node resolution cycle");
+                }
+            }
+            return id;
+        }
+
         static_assert(sizeof...(Exprs) <= std::numeric_limits<u32>::max(), "Too many expression types");
 
         std::tuple<std::vector<Exprs>...> pools;
+        std::unordered_map<u64, Expr::ID> resolved_nodes;
     };
 
 } // namespace intermediate

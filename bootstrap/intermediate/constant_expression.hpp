@@ -34,7 +34,9 @@ namespace intermediate {
             if (!operand) {
                 return std::nullopt;
             }
+            // @GPT : usings always go first
             using Kind = frontend::Token::Kind;
+            // @GPT : what is this constexpr shit. just do it at runtime at this point like this is overcomplicated and hardcoded
             switch (unary.operation) {
             case Kind::punc_plus:
                 return *operand;
@@ -51,6 +53,7 @@ namespace intermediate {
                 return std::nullopt;
             }
         }
+        // @GPT : is there a way to get rid of template here? its very unreadable
         if (ast.template is<BinaryExpr>(expression)) {
             const BinaryExpr& binary = ast.template get<BinaryExpr>(expression);
             const auto left = evaluate_integer_constant(ast, binary.left);

@@ -18,6 +18,7 @@ namespace intermediate {
             using Kind = frontend::Token::Kind;
             auto token_decomposition = parser.template_angle_token_scope();
             const auto requires_alias = [&](usize offset) {
+                // @GPT : dont do this weird ; stuff please
                 for (; parser.peek_kind(offset); ++offset) {
                     const auto kind = parser.peek_kind(offset);
                     if (*kind == Kind::kw_fn || *kind == Kind::kw_class || *kind == Kind::punc_semicolon ||
@@ -64,6 +65,7 @@ namespace intermediate {
                 if (!open_template_parameters) {
                     return std::unexpected(open_template_parameters.error());
                 }
+                // @GPT : do while ? DO WHILE TRUE ?? WHAT bro...
                 do {
                     auto parameter = detail::parse_type_template_parameter(parser, template_scope.start_index(), true);
                     if (!parameter) {

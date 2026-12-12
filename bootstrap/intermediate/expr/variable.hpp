@@ -14,6 +14,7 @@ namespace intermediate {
     struct VariableDeclGroup {
         using Kind = frontend::Token::Kind;
 
+        // @GPT : what is this grammar for.
         static constexpr auto grammar = grammar::token<Kind::none>();
 
         std::vector<Expr::ID> declarations;
@@ -33,6 +34,7 @@ namespace intermediate {
         core::SourceSpan name_span{};
         std::optional<Expr::ID> initializer;
         std::vector<Expr::ID> direct_arguments;
+        // @GPT : shouldnt the direct initializer just be an expression afterwards? like. we refine it through trees dont we? first we have a token stream we convert it to a tree and then fold the tree in on itself no?
         bool has_direct_initializer = false;
         bool is_inferred = false;
         std::optional<FunctionDeclId> selected_constructor_id;
@@ -64,6 +66,7 @@ namespace intermediate {
                     return std::unexpected(initializer.error());
                 }
                 declaration.initializer = *initializer;
+                // @GPT : stuff like this isnt good. how you expect it.
                 auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
                 if (!semicolon) {
                     return std::unexpected(semicolon.error());
@@ -86,7 +89,10 @@ namespace intermediate {
             }
 
             TypeSyntax base_type = declaration.type;
+
             std::vector<Expr::ID> declarators;
+
+            // @GPT : i dont like while true (dont you dare put for (;;))
             while (true) {
                 VariableDecl current = VariableDecl();
                 current.type = base_type;

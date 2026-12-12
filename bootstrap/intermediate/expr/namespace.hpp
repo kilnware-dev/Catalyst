@@ -48,7 +48,12 @@ namespace intermediate {
             while (!parser.eof() && !parser.check(Kind::punc_rbrace)) {
                 const auto before = parser.position();
                 auto parsed = [&]<typename... Nodes>(std::tuple<Nodes...>*) {
-                    return detail::Dispatch<Nodes...>::parse(parser, ast);
+                    using DeclarationDispatch = detail::Dispatch<Nodes...>;
+                    auto decision = DeclarationDispatch::classify(parser);
+                    if (!decision) {
+                        return core::Result<Expr::ID>(std::unexpected(decision.error()));
+                    }
+                    return DeclarationDispatch::parse_selected(*decision, parser, ast);
                 }(static_cast<typename AST::Types*>(nullptr));
                 if (!parsed) {
                     parser.report(std::move(parsed.error()));

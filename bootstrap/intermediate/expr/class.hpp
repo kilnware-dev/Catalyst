@@ -225,10 +225,7 @@ namespace intermediate {
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }
-                const bool modern_operator = next_kind && *next_kind == frontend::Token::Kind::kw_fn &&
-                    parser.peek_kind(1) == frontend::Token::Kind::identifier &&
-                    parser.token_buffer().string_interner().find(parser.peek(1).text) == "operator";
-                if (next_kind && (*next_kind == frontend::Token::Kind::kw_op || modern_operator)) {
+                if (FunctionDecl::matches_operator_prefix(parser)) {
                     auto function = FunctionDecl::parse_operator(parser, ast, declaration.symbol);
                     if (!function) return std::unexpected(function.error());
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});

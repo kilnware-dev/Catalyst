@@ -88,7 +88,12 @@ namespace intermediate {
                 return std::unexpected(exported.error());
             }
             auto target = [&]<typename... Nodes>(std::tuple<Nodes...>*) {
-                return detail::Dispatch<Nodes...>::parse(parser, ast);
+                using ExportTargetDispatch = detail::Dispatch<Nodes...>;
+                auto decision = ExportTargetDispatch::classify(parser);
+                if (!decision) {
+                    return core::Result<Expr::ID>(std::unexpected(decision.error()));
+                }
+                return ExportTargetDispatch::parse_selected(*decision, parser, ast);
             }(static_cast<typename AST::Types*>(nullptr));
             if (!target) {
                 return std::unexpected(target.error());
