@@ -7,8 +7,8 @@
 
 #include <chrono>
 #include <exception>
+#include <expected>
 #include <iterator>
-#include <string_view>
 #include <utility>
 
 namespace compiler {
@@ -36,6 +36,63 @@ namespace compiler {
             TimedStage stage;
             std::chrono::steady_clock::time_point start;
         };
+
+        struct ParsedCompilation {
+            ParsedCompilation(const ParsedCompilation&) = delete;
+            ParsedCompilation& operator=(const ParsedCompilation&) = delete;
+            ParsedCompilation(ParsedCompilation&&) = default;
+            ParsedCompilation& operator=(ParsedCompilation&&) = delete;
+
+            intermediate::CinnabarAST ast;
+            intermediate::SourceGraph source_graph;
+            core::SourceFileId entry_source;
+
+            ParsedCompilation(intermediate::CinnabarAST ast, intermediate::SourceGraph source_graph,
+                              core::SourceFileId entry_source)
+                : ast(std::move(ast)), source_graph(std::move(source_graph)), entry_source(entry_source) {}
+
+            frontend::TokenBuffer& entry_tokens(CompilationStorage& storage) const {
+                return storage.source_files.get(entry_source).tokens;
+            }
+        };
+
+        std::expected<ParsedCompilation, CompilationFailure> load_and_parse(const CompilationRequest& request,
+                                                                             CompilationResult& result) {
+            CompilationStage stage = CompilationStage::source_loading;
+            try {
+                std::string source = [&]() {
+                    StageTimer timer(request.timing_sink, TimedStage::source_loading);
+                    return std::string(std::istreambuf_iterator<char>(request.input), std::istreambuf_iterator<char>());
+                }();
+                frontend::SourceFileTable& source_files = result.storage->source_files;
+
+                stage = CompilationStage::lexing;
+                const core::SourceFileId entry_source = [&]() {
+                    StageTimer timer(request.timing_sink, TimedStage::lexing);
+                    return source_files.add(request.input_path, std::move(source));
+                }();
+                result.source_filename = frontend::source_path_to_utf8(source_files.get(entry_source).canonical_path);
+                source_files.get(entry_source).highlights =
+                    frontend::syntax_highlights(source_files.get(entry_source).tokens, entry_source);
+
+                intermediate::CinnabarAST ast;
+                stage = CompilationStage::parsing;
+                intermediate::SourceGraph source_graph = [&]() {
+                    intermediate::SourceGraphBuilder source_graph_builder(source_files, ast, result.source_diagnostics,
+                                                                           request.source_paths);
+                    StageTimer timer(request.timing_sink, TimedStage::source_registration_and_parsing);
+                    return source_graph_builder.build(request.input_path);
+                }();
+                for (frontend::SourceFile& file : source_files.all()) {
+                    if (file.highlights.empty()) {
+                        file.highlights = frontend::syntax_highlights(file.tokens, file.id);
+                    }
+                }
+                return ParsedCompilation(std::move(ast), std::move(source_graph), entry_source);
+            } catch (const std::exception& exception) {
+                return std::unexpected(CompilationFailure{CompilationFailureKind::exception, stage, exception.what()});
+            }
+        }
 
         core::Diagnostics validate_bootstrap_source_support(const intermediate::CinnabarAST& ast,
                                                              const intermediate::SourceGraph& source_graph) {
@@ -90,51 +147,28 @@ namespace compiler {
         result.input_path = request.input_path;
         result.output_path = request.output_path;
         result.artifact_kind = request.output_path.extension() == ".bc" ? ArtifactKind::bitcode : ArtifactKind::executable;
-        CompilationStage stage = CompilationStage::source_loading;
+        std::expected<ParsedCompilation, CompilationFailure> parsed = load_and_parse(request, result);
+        if (!parsed) {
+            result.failure = std::move(parsed.error());
+            return result;
+        }
+        ParsedCompilation& parsed_source = parsed.value();
+        result.state = CompilationResultState::source_diagnostics;
+        if (result.source_diagnostics.has_errors()) {
+            return result;
+        }
 
+        CompilationStage stage = CompilationStage::semantic_analysis;
         try {
-            std::string source = [&]() {
-                StageTimer timer(request.timing_sink, TimedStage::source_loading);
-                return std::string(std::istreambuf_iterator<char>(request.input), std::istreambuf_iterator<char>());
-            }();
-            frontend::SourceFileTable& source_files = result.storage->source_files;
-
-            stage = CompilationStage::lexing;
-            result.entry_source = [&]() {
-                StageTimer timer(request.timing_sink, TimedStage::lexing);
-                return source_files.add(request.input_path, std::move(source));
-            }();
-            result.source_filename = frontend::source_path_to_utf8(source_files.get(result.entry_source).canonical_path);
-            source_files.get(result.entry_source).highlights =
-                frontend::syntax_highlights(source_files.get(result.entry_source).tokens, result.entry_source);
-
-            intermediate::CinnabarAST ast;
-            stage = CompilationStage::parsing;
-            intermediate::SourceGraph source_graph = [&]() {
-                intermediate::SourceGraphBuilder source_graph_builder(source_files, ast, result.source_diagnostics,
-                                                                       std::move(request.source_paths));
-                StageTimer timer(request.timing_sink, TimedStage::source_registration_and_parsing);
-                return source_graph_builder.build(request.input_path);
-            }();
-            for (frontend::SourceFile& file : source_files.all()) {
-                if (file.highlights.empty()) {
-                    file.highlights = frontend::syntax_highlights(file.tokens, file.id);
-                }
-            }
-            frontend::SourceFile& entry_file = source_files.get(result.entry_source);
-            frontend::TokenBuffer& tokens = entry_file.tokens;
-            result.state = CompilationResultState::source_diagnostics;
-            if (result.source_diagnostics.has_errors()) {
-                return result;
-            }
-
-            stage = CompilationStage::semantic_analysis;
+            frontend::TokenBuffer& tokens = parsed_source.entry_tokens(*result.storage);
             intermediate::AnalysisResult analysis = [&]() {
                 StageTimer timer(request.timing_sink, TimedStage::semantic_analysis);
-                return intermediate::analyze(ast, tokens, &source_graph.function_visibility());
+                return intermediate::analyze(parsed_source.ast, tokens,
+                                             &parsed_source.source_graph.function_visibility());
             }();
             result.semantic_diagnostics = std::move(analysis.diagnostics);
-            append_diagnostics(result.semantic_diagnostics, validate_bootstrap_source_support(ast, source_graph));
+            append_diagnostics(result.semantic_diagnostics,
+                               validate_bootstrap_source_support(parsed_source.ast, parsed_source.source_graph));
             result.state = CompilationResultState::semantic_diagnostics;
             if (result.semantic_diagnostics.has_errors()) {
                 return result;
@@ -142,13 +176,14 @@ namespace compiler {
 
             stage = CompilationStage::code_generation;
             result.state = CompilationResultState::backend;
-            auto compilation = [&]() {
+            auto backend_compilation = [&]() {
                 StageTimer timer(request.timing_sink, TimedStage::backend_total);
-                return backend::compile(ast, analysis.program, tokens, result.output_path, result.backend_timings);
+                return backend::compile(parsed_source.ast, analysis.program, tokens, result.output_path,
+                                        result.backend_timings);
             }();
-            if (!compilation) {
+            if (!backend_compilation) {
                 result.failure = CompilationFailure{CompilationFailureKind::backend, stage,
-                                                    compilation.error().message()};
+                                                    backend_compilation.error().message()};
                 return result;
             }
         } catch (const std::exception& exception) {

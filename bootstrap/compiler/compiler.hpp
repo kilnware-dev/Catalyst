@@ -61,7 +61,6 @@ namespace compiler {
         std::filesystem::path input_path;
         std::filesystem::path output_path;
         ArtifactKind artifact_kind = ArtifactKind::executable;
-        core::SourceFileId entry_source;
         std::string source_filename;
         core::Diagnostics source_diagnostics;
         core::Diagnostics semantic_diagnostics;
