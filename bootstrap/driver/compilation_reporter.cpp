@@ -52,17 +52,17 @@ namespace driver {
 #endif
         }
 
-        std::string_view stage_name(CompilationStage stage) {
+        std::string_view stage_name(compiler::CompilationStage stage) {
             switch (stage) {
-            case CompilationStage::source_loading:
+            case compiler::CompilationStage::source_loading:
                 return "source loading";
-            case CompilationStage::lexing:
+            case compiler::CompilationStage::lexing:
                 return "lexing";
-            case CompilationStage::parsing:
+            case compiler::CompilationStage::parsing:
                 return "parsing";
-            case CompilationStage::semantic_analysis:
+            case compiler::CompilationStage::semantic_analysis:
                 return "semantic analysis";
-            case CompilationStage::code_generation:
+            case compiler::CompilationStage::code_generation:
                 return "code generation";
             }
             return "compilation";
@@ -199,13 +199,12 @@ namespace driver {
         return 1;
     }
 
-    int CompilationReporter::report(const CompilationOutcome& outcome,
-                                    const std::filesystem::path& requested_source) const {
+    int CompilationReporter::report(const compiler::CompilationResult& result) const {
         core::Diagnostics json_diagnostics;
         const bool json_mode = options_.format == core::DiagnosticFormat::json;
-        const std::string fallback_filename = frontend::source_path_to_utf8(std::filesystem::absolute(requested_source));
-        const std::string& source_filename = outcome.source_filename.empty() ? fallback_filename : outcome.source_filename;
-        const frontend::SourceFileTable& source_files = outcome.storage->source_files;
+        const std::string fallback_filename = frontend::source_path_to_utf8(std::filesystem::absolute(result.input_path));
+        const std::string& source_filename = result.source_filename.empty() ? fallback_filename : result.source_filename;
+        const frontend::SourceFileTable& source_files = result.storage->source_files;
 
         const auto append_diagnostics = [&](const core::Diagnostics& diagnostics) {
             json_diagnostics.errors.insert(json_diagnostics.errors.end(), diagnostics.errors.begin(),
@@ -222,8 +221,8 @@ namespace driver {
                 frontend::render_source_diagnostics(source_files, diagnostics, out_, options);
             }
         };
-        const auto render_failure = [&](const CompilationFailure& failure) {
-            const std::string message = failure.kind == CompilationFailureKind::backend
+        const auto render_failure = [&](const compiler::CompilationFailure& failure) {
+            const std::string message = failure.kind == compiler::CompilationFailureKind::backend
                                             ? failure.message
                                             : "compiler failure during " + std::string(stage_name(failure.stage)) + ": " +
                                                   failure.message;
@@ -234,58 +233,58 @@ namespace driver {
             }
         };
 
-        if (outcome.failure && !outcome.source_diagnostics_ready()) {
-            if (outcome.backend_was_attempted()) {
-                report_compilation_timings(err_, outcome.backend_timings,
-                                           outcome.artifact_kind == ArtifactKind::bitcode, timing_);
+        if (result.failure && !result.source_diagnostics_ready()) {
+            if (result.backend_was_attempted()) {
+                report_compilation_timings(err_, result.backend_timings,
+                                           result.artifact_kind == compiler::ArtifactKind::bitcode, timing_);
             }
-            render_failure(*outcome.failure);
+            render_failure(*result.failure);
             return 1;
         }
 
-        if (outcome.source_diagnostics_ready()) {
+        if (result.source_diagnostics_ready()) {
             if (json_mode) {
-                append_diagnostics(outcome.source_diagnostics);
-            } else if (outcome.source_diagnostics.has_errors() || outcome.source_diagnostics.has_warnings()) {
-                frontend::render_source_diagnostics(source_files, outcome.source_diagnostics, err_, options_);
+                append_diagnostics(result.source_diagnostics);
+            } else if (result.source_diagnostics.has_errors() || result.source_diagnostics.has_warnings()) {
+                frontend::render_source_diagnostics(source_files, result.source_diagnostics, err_, options_);
             }
         }
-        if (outcome.source_diagnostics.has_errors()) {
-            if (json_mode) {
-                render_json(json_diagnostics);
-            }
-            return 1;
-        }
-
-        if (outcome.failure && !outcome.semantic_diagnostics_ready()) {
-            render_failure(*outcome.failure);
-            return 1;
-        }
-
-        if (outcome.semantic_diagnostics_ready()) {
-            if (json_mode) {
-                append_diagnostics(outcome.semantic_diagnostics);
-            } else if (outcome.semantic_diagnostics.has_errors() || outcome.semantic_diagnostics.has_warnings()) {
-                frontend::render_source_diagnostics(source_files, outcome.semantic_diagnostics, err_, options_);
-            }
-        }
-        if (outcome.semantic_diagnostics.has_errors()) {
+        if (result.source_diagnostics.has_errors()) {
             if (json_mode) {
                 render_json(json_diagnostics);
             }
             return 1;
         }
 
-        if (outcome.backend_was_attempted()) {
-            report_compilation_timings(err_, outcome.backend_timings,
-                                       outcome.artifact_kind == ArtifactKind::bitcode, timing_);
-        }
-        if (outcome.failure) {
-            render_failure(*outcome.failure);
+        if (result.failure && !result.semantic_diagnostics_ready()) {
+            render_failure(*result.failure);
             return 1;
         }
-        if (!outcome.succeeded()) {
-            render_failure({CompilationFailureKind::exception, CompilationStage::code_generation,
+
+        if (result.semantic_diagnostics_ready()) {
+            if (json_mode) {
+                append_diagnostics(result.semantic_diagnostics);
+            } else if (result.semantic_diagnostics.has_errors() || result.semantic_diagnostics.has_warnings()) {
+                frontend::render_source_diagnostics(source_files, result.semantic_diagnostics, err_, options_);
+            }
+        }
+        if (result.semantic_diagnostics.has_errors()) {
+            if (json_mode) {
+                render_json(json_diagnostics);
+            }
+            return 1;
+        }
+
+        if (result.backend_was_attempted()) {
+            report_compilation_timings(err_, result.backend_timings,
+                                       result.artifact_kind == compiler::ArtifactKind::bitcode, timing_);
+        }
+        if (result.failure) {
+            render_failure(*result.failure);
+            return 1;
+        }
+        if (!result.succeeded()) {
+            render_failure({compiler::CompilationFailureKind::exception, compiler::CompilationStage::code_generation,
                             "compilation ended before producing an artifact"});
             return 1;
         }
@@ -293,7 +292,7 @@ namespace driver {
         if (json_mode) {
             render_json(json_diagnostics);
         } else {
-            out_ << "Wrote " << frontend::source_path_to_utf8(outcome.output_path) << '\n';
+            out_ << "Wrote " << frontend::source_path_to_utf8(result.output_path) << '\n';
         }
         return 0;
     }

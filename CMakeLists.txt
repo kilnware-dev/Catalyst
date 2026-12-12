@@ -12,6 +12,7 @@ llvm_map_components_to_libnames(CATALYST_LLVM_LIBS core bitreader bitwriter nati
 
 add_executable(bootstrap
     "bootstrap/main.cpp"
+    "bootstrap/compiler/compiler.cpp"
     "bootstrap/driver/compilation_reporter.cpp"
     "bootstrap/backend/llvm/backend.cpp"
     "bootstrap/backend/llvm/lowering.cpp"
@@ -21,6 +22,7 @@ add_executable(bootstrap
     "bootstrap/core/string_interner.cpp"
     "bootstrap/core/trie.cpp"
     "bootstrap/frontend/lexer.cpp"
+    "bootstrap/frontend/syntax_highlighting.cpp"
     "bootstrap/intermediate/parser.cpp"
 )
 
