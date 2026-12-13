@@ -152,8 +152,9 @@ install(PROGRAMS "${CATALYST_OUTPUT}"
     DESTINATION "${CATALYST_INSTALL_BINDIR}"
     COMPONENT Catalyst)
 
-add_custom_command(TARGET bootstrap POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --component bootstrap
+add_custom_target(install-bootstrap
+    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_BINARY_DIR}" --component bootstrap --config "$<CONFIG>"
+    DEPENDS bootstrap
     VERBATIM
     COMMENT "Installing bootstrap to KILNWARE_ROOT/bin")
 
