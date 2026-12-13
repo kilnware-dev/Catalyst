@@ -182,6 +182,7 @@ namespace intermediate::ir {
 
     struct Parameter {
         Type::ID type;
+        std::string source_name;
         bool requires_mutable_access = false;
         bool is_object_parameter = false;
     };

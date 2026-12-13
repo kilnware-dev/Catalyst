@@ -240,6 +240,11 @@ namespace intermediate::ir {
 
         std::optional<FunctionInstance::ID> get_or_create_function_instance(FunctionInstanceKey key, FunctionDecl::ID source_declaration);
 
+        // Resolve a specialization's signature without requesting its body.
+        // Bindings contain both enclosing-class and function parameters.
+        bool resolve_function_instance_signature(FunctionInstance::ID instance, const Function& declaration,
+                                                 const TypeSubstitution& bindings);
+
         FunctionInstance* find_function_instance(FunctionInstance::ID id) {
             if (!id || id.index() >= function_instances.size()) {
                 return nullptr;

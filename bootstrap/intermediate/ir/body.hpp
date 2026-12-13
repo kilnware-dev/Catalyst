@@ -53,6 +53,15 @@ namespace intermediate::ir {
         FunctionDecl::ID source_declaration;
         State state = State::declared;
 
+        // Available independently of the executable body, including while a
+        // recursive specialization is being analyzed.
+        struct Signature {
+            FunctionContract contract;
+            std::vector<Parameter> parameters;
+            bool is_variadic = false;
+        };
+        std::optional<Signature> signature;
+
         // The instance is inserted in the program before lowering starts, so recursive calls
         // can resolve its identity while its body is still absent.
         const FunctionBody* body() const noexcept { return _body.get(); }

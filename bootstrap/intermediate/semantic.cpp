@@ -10221,8 +10221,8 @@ namespace intermediate {
                 const FunctionParameter& parameter = declaration.parameters[parameter_index];
                 const bool object_parameter = declaration.has_object_parameter && parameter_index == 0;
                 function.parameters.push_back(ir::Parameter{
-                    intern_type(parameter.type), object_parameter ? declaration.object_is_mutable : detail::requires_mutable_access(parameter.type),
-                    object_parameter});
+                    intern_type(parameter.type), std::string(interner.find(parameter.name)),
+                    object_parameter ? declaration.object_is_mutable : detail::requires_mutable_access(parameter.type), object_parameter});
                 if (const auto pattern = program.make_type_pattern(function.parameters.back().type)) {
                     function.parameter_patterns.push_back(*pattern);
                 }
