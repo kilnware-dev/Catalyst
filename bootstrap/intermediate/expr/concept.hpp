@@ -101,39 +101,32 @@ namespace intermediate {
             requirement.span = parser.current_span();
             if (parser.match(Kind::kw_fn)) {
                 requirement.kind = OperationRequirement::Kind::function;
-                if (parser.peek_kind() == Kind::identifier && parser.peek_kind(1) == Kind::punc_coloncolon) {
-                    std::vector<frontend::Token::Symbol> components;
-                    auto component = parser.expect(Kind::identifier);
-                    if (!component) {
-                        return std::unexpected(component.error());
+                std::optional<TypeSyntax> qualified_owner;
+                {
+                    auto checkpoint = parser.cursor_checkpoint();
+                    auto candidate = detail::parse_type_name(parser, true);
+                    if (candidate && parser.check(Kind::punc_coloncolon) && parser.peek_kind(1) == Kind::identifier &&
+                        parser.peek_kind(2) == Kind::punc_lparen) {
+                        qualified_owner = std::move(*candidate);
                     }
-                    components.push_back(component->text);
-                    while (parser.match(Kind::punc_coloncolon)) {
-                        component = parser.expect(Kind::identifier);
-                        if (!component) {
-                            return std::unexpected(component.error());
-                        }
-                        components.push_back(component->text);
+                }
+                if (qualified_owner) {
+                    auto owner = detail::parse_type_name(parser, true);
+                    if (!owner || !parser.match(Kind::punc_coloncolon)) {
+                        return std::unexpected(owner ? core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                                   "Expected '::' after a qualified operation owner")
+                                                     : owner.error());
                     }
-                    if (components.size() < 2) {
-                        return std::unexpected(
-                            core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected an operation name after '::'"));
+                    auto name = parser.expect(Kind::identifier);
+                    if (!name) {
+                        return std::unexpected(name.error());
                     }
-                    std::string owner_name;
-                    for (usize index = 0; index + 1 < components.size(); ++index) {
-                        if (index != 0) {
-                            owner_name += "::";
-                        }
-                        owner_name += parser.token_buffer().string_interner().find(components[index]);
+                    requirement.name = name->text;
+                    requirement.member_owner = *owner;
+                    if (owner->builtin == core::BuiltinType::none && !owner->template_parameter && owner->type_arguments.empty() &&
+                        !owner->has_template_argument_list) {
+                        requirement.namespace_owner = parser.intern_name(owner->name);
                     }
-                    const frontend::Token::Symbol owner_symbol =
-                        components.size() == 2 ? parser.qualify_symbol(components.front()) : parser.intern_name(owner_name);
-                    TypeSyntax owner(owner_name, owner_symbol);
-                    if (components.size() == 2) {
-                        owner.template_parameter = parser.find_template_parameter(components.front());
-                    }
-                    requirement.member_owner = std::move(owner);
-                    requirement.name = components.back();
                 } else {
                     auto name = parser.expect(Kind::identifier);
                     if (!name) {
@@ -151,6 +144,9 @@ namespace intermediate {
                         return std::unexpected(parameter_type.error());
                     }
                     requirement.parameter_types.push_back(std::move(*parameter_type));
+                    // A requirement describes a signature, so parameter names
+                    // are optional and have no semantic identity.
+                    parser.match(Kind::identifier);
                     if (!parser.match(Kind::punc_comma)) {
                         break;
                     }
@@ -231,6 +227,13 @@ namespace intermediate {
                 return std::unexpected(return_type.error());
             }
             requirement.return_type = std::move(*return_type);
+            while (parser.match(Kind::punc_pipe)) {
+                auto alternative = detail::parse_type_name(parser);
+                if (!alternative) {
+                    return std::unexpected(alternative.error());
+                }
+                requirement.return_alternatives.push_back(std::move(*alternative));
+            }
             auto semicolon = parser.expect(Kind::punc_semicolon);
             if (!semicolon) {
                 return std::unexpected(semicolon.error());

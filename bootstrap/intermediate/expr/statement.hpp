@@ -40,7 +40,6 @@ namespace intermediate {
 
     struct DiscardStmt {
         Expr::ID value{};
-        std::optional<Expr::ID> relocated_local;
         static constexpr bool is_statement = true;
         static constexpr auto grammar = grammar::statement(grammar::token<frontend::Token::Kind::kw_discard>());
 
@@ -375,7 +374,8 @@ namespace intermediate {
     struct JumpStmt {
         bool is_continue = false;
         static constexpr bool is_statement = true;
-        static constexpr auto grammar = grammar::statement(grammar::token<frontend::Token::Kind::kw_break>());
+        static constexpr auto grammar = grammar::statement(grammar::alternative(grammar::token<frontend::Token::Kind::kw_break>(),
+                                                                                 grammar::token<frontend::Token::Kind::kw_continue>()));
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {

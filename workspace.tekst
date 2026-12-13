@@ -1,0 +1,142 @@
+{
+    "activeFolder": "D:/Development/Projects/Catalyst",
+    "buildProfiles": {
+        "D:/Development/Projects/Catalyst/CMakeLists.txt": {
+            "last": "cmake:configure:release",
+            "profiles": {
+            }
+        }
+    },
+    "console": {
+        "height": 220,
+        "lastShell": {
+            "arguments": [
+            ],
+            "name": "Command Prompt",
+            "path": "C:/WINDOWS/system32/cmd.exe"
+        },
+        "tree": {
+            "active": true,
+            "selected": 0,
+            "tabs": [
+                {
+                    "arguments": [
+                    ],
+                    "directory": "D:/Development/Projects/Catalyst",
+                    "name": "Command Prompt",
+                    "path": "C:/WINDOWS/system32/cmd.exe",
+                    "zoom": 10
+                }
+            ],
+            "type": "dock"
+        }
+    },
+    "explorerScroll": 0,
+    "folders": [
+        {
+            "browsePath": "D:/Development/Projects/Catalyst",
+            "collapsed": false,
+            "expanded": [
+            ],
+            "height": 941,
+            "path": "D:/Development/Projects/Catalyst",
+            "scroll": 0
+        }
+    ],
+    "format": "Tekst workspace",
+    "ignoredProjectFiles": [
+    ],
+    "layout": {
+        "active": true,
+        "selected": 3,
+        "tabs": [
+            {
+                "kind": "text",
+                "path": "D:/Development/Projects/Catalyst/bootstrap/main.cpp",
+                "view": {
+                    "anchor": 118,
+                    "cursor": 118,
+                    "folds": [
+                    ],
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "verticalScroll": 0,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            },
+            {
+                "kind": "text",
+                "path": "D:/Development/Projects/Catalyst/bootstrap/intermediate/constant_expression.cpp",
+                "view": {
+                    "anchor": 89,
+                    "cursor": 89,
+                    "folds": [
+                    ],
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "verticalScroll": 0,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            },
+            {
+                "kind": "text",
+                "path": "D:/Development/Projects/Catalyst/CMakeLists.txt",
+                "view": {
+                    "anchor": 735,
+                    "cursor": 735,
+                    "folds": [
+                    ],
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "verticalScroll": 0,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            },
+            {
+                "kind": "text",
+                "path": "D:/Development/Projects/Catalyst/CMakePresets.json",
+                "view": {
+                    "anchor": 478,
+                    "cursor": 478,
+                    "folds": [
+                    ],
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "verticalScroll": 0,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            },
+            {
+                "kind": "text",
+                "path": "D:/Development/Projects/Catalyst/workspace.tekst",
+                "view": {
+                    "anchor": 80,
+                    "cursor": 80,
+                    "folds": [
+                    ],
+                    "horizontalScroll": 0,
+                    "minimap": true,
+                    "verticalScroll": 0,
+                    "wordWrap": false,
+                    "zoom": 11
+                }
+            }
+        ],
+        "type": "panel"
+    },
+    "problems": {
+        "width": 751
+    },
+    "projectConfiguration": {
+        "config": "D:/Development/Projects/Catalyst/CMakeLists.txt",
+        "database": ""
+    },
+    "sidePanels": {
+        "leftWidth": 287,
+        "rightWidth": 240
+    }
+}

@@ -5,6 +5,7 @@ include "string.cb";
 include "error.cb";
 include "clib.cb";
 include "vector.cb";
+include "numbers.cb";
 
 module std {
 	import "clib.cb";
@@ -12,5 +13,6 @@ module std {
 	import "memory.cb";
 	import "string.cb";
 	import "vector.cb";
+	import "numbers.cb";
 }
 

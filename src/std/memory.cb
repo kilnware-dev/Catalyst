@@ -2,7 +2,7 @@ import "clib.cb";
 import "error.cb";
 
 namespace std {
-    export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
+    export fn malloc(usize bytes, usize alignment) -> mut void* | std::allocation_failure {
         mut void* storage = clib::aligned_malloc(bytes, alignment);
 
         if (storage == nullptr) {

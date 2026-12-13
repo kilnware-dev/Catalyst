@@ -1,0 +1,22 @@
+import "error.cb";
+
+export fn usize::to_string(usize value) -> string | std::allocation_failure | std::overflow {
+	std::string result;
+	if (value == 0) {
+		@result.append("0") ?? void;
+		return $result;
+	}
+	usize length = 0;
+	usize temp = value;
+	while (temp > 0) {
+		++length;
+		temp /= 10;
+	}
+	@result.reserve(length) ?? void;
+	for (usize i = length; i > 0; --i) {
+		result.data[i - 1] = (char)((value % 10) + 50);
+		value /= 10;
+	}
+	result.length = length;
+	return $result;
+}

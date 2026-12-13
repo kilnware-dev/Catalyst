@@ -10,10 +10,10 @@
 namespace intermediate {
 
     struct BinaryExpr {
+        static constexpr bool is_expression_node = true;
         Expr::ID left{};
         frontend::Token::Kind operation = frontend::Token::Kind::none;
         Expr::ID right{};
-        std::optional<FunctionDecl::ID> selected_function;
 
         // Binary expressions are built by precedence parsing, not by the
         // single-token expression dispatcher.
@@ -55,7 +55,7 @@ namespace intermediate {
         // preserves the existing graph traversal order; it is not lexical order.
         // Future fields require another explicit audit and schema entry.
         using BinaryExprSchema = std::tuple<Field<OwnedField, &BinaryExpr::left>, Field<SyntaxField, &BinaryExpr::operation>,
-                                            Field<OwnedField, &BinaryExpr::right>, Field<DerivedField, &BinaryExpr::selected_function>>;
+                                            Field<OwnedField, &BinaryExpr::right>>;
 
         template <typename Node, typename Visitor>
         void visit_binary_expr(Node& node, Visitor& visitor) {

@@ -18,6 +18,7 @@ namespace intermediate::ir {
         std::vector<std::string> unsupported_checks;
 
         bool supported_checks_passed() const noexcept { return issues.empty(); }
+        bool fully_verified() const noexcept { return issues.empty() && unsupported_checks.empty(); }
     };
 
     // This verifies structural invariants represented by FunctionBody. A clean

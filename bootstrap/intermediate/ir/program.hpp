@@ -6,6 +6,10 @@
 namespace intermediate::ir {
 
     struct SemanticFactContext {
+        // Facts belong to an instantiated function body. The remaining fields
+        // describe the lookup/substitution environment and are retained so a
+        // context remains self describing and independently checkable.
+        FunctionInstance::ID instance;
         FunctionDecl::ID owner_declaration;
         FunctionEntity::ID function_entity;
         ClassEntity::ID primary_class;
@@ -18,7 +22,8 @@ namespace intermediate::ir {
 
     struct SemanticFactContextHash {
         usize operator()(const SemanticFactContext& context) const noexcept {
-            usize result = FunctionDecl::ID::Hash{}(context.owner_declaration);
+            usize result = FunctionInstance::ID::Hash{}(context.instance);
+            combine(result, FunctionDecl::ID::Hash{}(context.owner_declaration));
             combine(result, FunctionEntity::ID::Hash{}(context.function_entity));
             combine(result, ClassEntity::ID::Hash{}(context.primary_class));
             combine(result, identifier<frontend::SourceFile>::Hash{}(context.definition_lookup.file));
@@ -47,9 +52,57 @@ namespace intermediate::ir {
         ExpressionDiscardability discardability = ExpressionDiscardability::requires_explicit_discard;
     };
 
-    // This IR slice carries validated layouts and signatures plus resolved
-    // expression result types. Bodies remain connected to parser declarations
-    // until body lowering moves into the IR in a later slice.
+    struct SelectedFunctionFact {
+        Expr::ID syntax_expression;
+        FunctionInstance::ID instance;
+        FunctionDecl::ID function;
+        std::vector<usize> receiver_base_path;
+        std::optional<CanonicalFunctionInstanceKey> target_key;
+        std::optional<FunctionInstance::Signature> resolved_signature;
+    };
+
+    // The result of resolving a dispatch belongs to the function instance,
+    // because both its operand signature and propagation target are subject
+    // to substitution. Lowering consumes this mapping instead of resolving
+    // branch types from source syntax again.
+    struct ResultDispatchFact {
+        enum class Form : unsigned char { abbreviated, compound };
+        enum class Outcome : unsigned char { select, propagate, yield };
+        struct Alternative {
+            Type::ID payload_type;
+            Outcome outcome = Outcome::select;
+            std::optional<usize> target_alternative;
+            std::optional<usize> source_branch;
+        };
+
+        Expr::ID syntax_expression;
+        FunctionInstance::ID instance;
+        Form form = Form::abbreviated;
+        Type::ID source_result_type;
+        std::optional<Type::ID> expression_result_type;
+        usize selected_alternative = 0;
+        std::vector<Alternative> alternatives;
+    };
+
+    struct ConstructionPlan {
+        enum class Kind : unsigned char { implicit_default, selected_constructor };
+
+        Expr::ID syntax_declaration;
+        FunctionInstance::ID instance;
+        Type::ID object_type;
+        Kind kind = Kind::implicit_default;
+        std::optional<CanonicalFunctionInstanceKey> constructor_key;
+        std::vector<Expr::ID> arguments;
+        std::vector<Type::ID> parameter_types;
+        std::vector<Type::ID> effective_failures;
+        bool effective_failures_complete = false;
+        bool requires_destruction = false;
+        bool trivial_memberwise_default_init = false;
+        std::vector<DefaultInitializationAction> default_initialization_actions;
+    };
+
+    // The program owns canonical declarations, instance-context semantic
+    // facts, and the monomorphic bodies consumed by downstream backends.
     struct Program {
         // Type and expression IDs index these append-only vectors; do not erase or reorder entries.
         std::vector<Type> types;
@@ -58,6 +111,9 @@ namespace intermediate::ir {
         std::vector<Function> functions;
         std::vector<FunctionInstance> function_instances;
         std::vector<TypedExpression> typed_expressions;
+        std::vector<SelectedFunctionFact> selected_function_facts;
+        std::vector<ResultDispatchFact> result_dispatch_facts;
+        std::vector<ConstructionPlan> construction_plans;
         std::unordered_map<FunctionDecl::ID, ConstraintFormula, FunctionDecl::ID::Hash> resolved_function_constraints;
 
         Type::ID intern_type(Type type) {
@@ -117,20 +173,79 @@ namespace intermediate::ir {
         }
 
         void set_expression_type(Expr::ID expression, SemanticFactContext context, Type::ID type, ExpressionDiscardability discardability) {
-            const ExpressionKey key{expression.kind, expression.index, std::move(context)};
+            const ExpressionKey key{expression.kind, expression.index, context.instance};
             if (const auto existing = _expression_indices.find(key); existing != _expression_indices.end()) {
                 typed_expressions[existing->second].type = type;
                 typed_expressions[existing->second].discardability = discardability;
                 return;
             }
             _expression_indices.emplace(key, typed_expressions.size());
-            typed_expressions.push_back(TypedExpression{expression, key.context, type, discardability});
+            typed_expressions.push_back(TypedExpression{expression, std::move(context), type, discardability});
         }
 
         const TypedExpression* find_typed_expression(Expr::ID expression, const SemanticFactContext& context) const {
-            const ExpressionKey key{expression.kind, expression.index, context};
+            const ExpressionKey key{expression.kind, expression.index, context.instance};
             const auto found = _expression_indices.find(key);
             return found == _expression_indices.end() ? nullptr : &typed_expressions[found->second];
+        }
+
+        void set_selected_function(Expr::ID expression, FunctionInstance::ID instance, FunctionDecl::ID function,
+                                   std::vector<usize> receiver_base_path = {},
+                                   std::optional<CanonicalFunctionInstanceKey> target_key = std::nullopt,
+                                   std::optional<FunctionInstance::Signature> resolved_signature = std::nullopt) {
+            const ExpressionKey key{expression.kind, expression.index, instance};
+            if (const auto found = _selected_functions.find(key); found != _selected_functions.end()) {
+                selected_function_facts[found->second].function = function;
+                selected_function_facts[found->second].receiver_base_path = std::move(receiver_base_path);
+                selected_function_facts[found->second].target_key = std::move(target_key);
+                selected_function_facts[found->second].resolved_signature = std::move(resolved_signature);
+                return;
+            }
+            _selected_functions.emplace(key, selected_function_facts.size());
+            selected_function_facts.push_back(
+                SelectedFunctionFact{expression, instance, function, std::move(receiver_base_path), std::move(target_key),
+                                     std::move(resolved_signature)});
+        }
+
+        std::optional<FunctionDecl::ID> find_selected_function(Expr::ID expression, FunctionInstance::ID instance) const {
+            const auto found = _selected_functions.find(ExpressionKey{expression.kind, expression.index, instance});
+            return found == _selected_functions.end() ? std::nullopt
+                                                       : std::optional<FunctionDecl::ID>{selected_function_facts[found->second].function};
+        }
+
+        const SelectedFunctionFact* find_selected_function_fact(Expr::ID expression, FunctionInstance::ID instance) const {
+            const auto found = _selected_functions.find(ExpressionKey{expression.kind, expression.index, instance});
+            return found == _selected_functions.end() ? nullptr : &selected_function_facts[found->second];
+        }
+
+        void set_result_dispatch_fact(ResultDispatchFact fact) {
+            const ExpressionKey key{fact.syntax_expression.kind, fact.syntax_expression.index, fact.instance};
+            if (const auto found = _result_dispatch_indices.find(key); found != _result_dispatch_indices.end()) {
+                result_dispatch_facts[found->second] = std::move(fact);
+                return;
+            }
+            _result_dispatch_indices.emplace(key, result_dispatch_facts.size());
+            result_dispatch_facts.push_back(std::move(fact));
+        }
+
+        const ResultDispatchFact* find_result_dispatch_fact(Expr::ID expression, FunctionInstance::ID instance) const {
+            const auto found = _result_dispatch_indices.find(ExpressionKey{expression.kind, expression.index, instance});
+            return found == _result_dispatch_indices.end() ? nullptr : &result_dispatch_facts[found->second];
+        }
+
+        void set_construction_plan(ConstructionPlan plan) {
+            const ExpressionKey key{plan.syntax_declaration.kind, plan.syntax_declaration.index, plan.instance};
+            if (const auto found = _construction_plan_indices.find(key); found != _construction_plan_indices.end()) {
+                construction_plans[found->second] = std::move(plan);
+                return;
+            }
+            _construction_plan_indices.emplace(key, construction_plans.size());
+            construction_plans.push_back(std::move(plan));
+        }
+
+        const ConstructionPlan* find_construction_plan(Expr::ID expression, FunctionInstance::ID instance) const {
+            const auto found = _construction_plan_indices.find(ExpressionKey{expression.kind, expression.index, instance});
+            return found == _construction_plan_indices.end() ? nullptr : &construction_plans[found->second];
         }
 
         const Type* find_type(Type::ID id) const {
@@ -142,6 +257,17 @@ namespace intermediate::ir {
                 return nullptr;
             }
             return &types[index];
+        }
+
+        Class* find_class(Class::ID id) {
+            if (!id) {
+                return nullptr;
+            }
+            const usize index = id.index();
+            if (index >= classes.size()) {
+                return nullptr;
+            }
+            return &classes[index];
         }
 
         const Class* find_class(Class::ID id) const {
@@ -217,6 +343,48 @@ namespace intermediate::ir {
             return intern_type(std::move(resolved));
         }
 
+        std::optional<FunctionInstance::Signature> resolve_function_signature(const Function& declaration,
+                                                                               const TypeSubstitution& bindings) {
+            if (declaration.parameter_patterns.size() != declaration.parameters.size()) {
+                return std::nullopt;
+            }
+            FunctionInstance::Signature signature;
+            signature.is_variadic = declaration.is_variadic;
+            signature.parameters = declaration.parameters;
+            for (usize index = 0; index < signature.parameters.size(); ++index) {
+                const auto type = substitute_type(declaration.parameter_patterns[index], bindings);
+                if (!type) {
+                    return std::nullopt;
+                }
+                signature.parameters[index].type = *type;
+            }
+            if (const auto* ordinary = std::get_if<OrdinaryResultContract>(&declaration.contract)) {
+                const auto type = substitute_type(ordinary->pattern, bindings);
+                if (!type) {
+                    return std::nullopt;
+                }
+                OrdinaryResultContract result = *ordinary;
+                result.type = *type;
+                signature.contract = std::move(result);
+            } else {
+                const auto& source = std::get<ConstructorContract>(declaration.contract);
+                if (source.direct_failure_patterns.size() != source.direct_failures.size()) {
+                    return std::nullopt;
+                }
+                ConstructorContract result = source;
+                result.direct_failures.clear();
+                for (const TypePattern& pattern : source.direct_failure_patterns) {
+                    const auto type = substitute_type(pattern, bindings);
+                    if (!type) {
+                        return std::nullopt;
+                    }
+                    result.direct_failures.push_back(*type);
+                }
+                signature.contract = std::move(result);
+            }
+            return signature;
+        }
+
         // Deduction only updates the caller's bindings when the full pattern matches.
         bool deduce_type(const TypePattern& pattern, Type::ID argument, TypeSubstitution& substitution) {
             TypeSubstitution candidate = substitution;
@@ -238,7 +406,8 @@ namespace intermediate::ir {
             return &functions[index];
         }
 
-        std::optional<FunctionInstance::ID> get_or_create_function_instance(FunctionInstanceKey key, FunctionDecl::ID source_declaration);
+        std::optional<FunctionInstance::ID> get_or_create_function_instance(CanonicalFunctionInstanceKey key,
+                                                                            FunctionDecl::ID source_declaration);
 
         // Resolve a specialization's signature without requesting its body.
         // Bindings contain both enclosing-class and function parameters.
@@ -257,6 +426,16 @@ namespace intermediate::ir {
                 return nullptr;
             }
             return &function_instances[id.index()];
+        }
+
+        FunctionInstance* find_function_instance(const CanonicalFunctionInstanceKey& key) {
+            const auto found = _function_instance_ids.find(key);
+            return found == _function_instance_ids.end() ? nullptr : find_function_instance(found->second);
+        }
+
+        const FunctionInstance* find_function_instance(const CanonicalFunctionInstanceKey& key) const {
+            const auto found = _function_instance_ids.find(key);
+            return found == _function_instance_ids.end() ? nullptr : find_function_instance(found->second);
         }
 
       private:
@@ -348,22 +527,25 @@ namespace intermediate::ir {
         struct ExpressionKey {
             Expr::Kind kind;
             Expr::Index index;
-            SemanticFactContext context;
+            FunctionInstance::ID instance;
             bool operator==(const ExpressionKey&) const = default;
         };
 
         struct ExpressionKeyHash {
             usize operator()(const ExpressionKey& key) const noexcept {
                 usize result = (Expr::Kind::Hash{}(key.kind) << 1) ^ Expr::Index::Hash{}(key.index);
-                const usize context_hash = SemanticFactContextHash{}(key.context);
-                result ^= context_hash + static_cast<usize>(0x9e3779b9) + (result << 6) + (result >> 2);
+                const usize instance_hash = FunctionInstance::ID::Hash{}(key.instance);
+                result ^= instance_hash + static_cast<usize>(0x9e3779b9) + (result << 6) + (result >> 2);
                 return result;
             }
         };
 
         std::unordered_map<Type, Type::ID, TypeHash, TypeEqual> _type_ids;
         std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _expression_indices;
-        std::unordered_map<FunctionInstanceKey, FunctionInstance::ID, FunctionInstanceKeyHash> _function_instance_ids;
+        std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _selected_functions;
+        std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _result_dispatch_indices;
+        std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _construction_plan_indices;
+        std::unordered_map<CanonicalFunctionInstanceKey, FunctionInstance::ID, CanonicalFunctionInstanceKey::Hash> _function_instance_ids;
     };
 
 } // namespace intermediate::ir

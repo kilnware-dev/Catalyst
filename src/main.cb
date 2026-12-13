@@ -7,9 +7,14 @@ import <std>;
 
 
 
+
+
 fn main(i32 argc, char** argv) -> i32 {
 	clib::puts("Hello, World!");
 	std::string test_string;
+
+	private test_string.data;
+
 	@test_string.append("Hello, World!") ?? { 
 	case void: yield;
 		case std::allocation_failure failure: {

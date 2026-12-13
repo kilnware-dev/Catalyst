@@ -10,6 +10,7 @@
 namespace intermediate {
 
     struct OperatorCallExpr {
+        static constexpr bool is_expression_node = true;
         using Kind = frontend::Token::Kind;
 
         Kind operation{};
@@ -18,7 +19,6 @@ namespace intermediate {
         AccessRequest receiver_access = AccessRequest::ordinary;
         std::optional<core::SourceSpan> receiver_access_marker;
         ArgumentList arguments;
-        std::optional<FunctionDecl::ID> selected_function;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };
@@ -92,15 +92,14 @@ namespace intermediate {
     } // namespace detail
 
     struct CallExpr {
+        static constexpr bool is_expression_node = true;
         using Kind = frontend::Token::Kind;
 
         frontend::Token::Symbol callee{};
         core::SourceSpan callee_span{};
         bool explicitly_qualified = false;
+        std::optional<TypeSyntax> qualified_owner_candidate;
         ArgumentList arguments;
-        std::optional<FunctionDecl::ID> selected_function;
-        std::optional<FunctionDecl::ID> selected_constructor_id;
-        std::optional<TypeSyntax> resolved_return_type;
 
         static constexpr auto grammar = grammar::expression(
             grammar::sequence(grammar::qualified_name(), grammar::token<Kind::punc_lparen>(),
@@ -116,7 +115,26 @@ namespace intermediate {
             }
             usize offset = 1;
             bool qualified = false;
-            while (parser.peek_kind(offset) == Kind::punc_coloncolon) {
+            while (true) {
+                if (parser.peek_kind(offset) == Kind::punc_lchevron) {
+                    usize depth = 1;
+                    ++offset;
+                    while (depth != 0 && parser.peek_kind(offset)) {
+                        if (*parser.peek_kind(offset) == Kind::punc_lchevron) {
+                            ++depth;
+                        } else if (*parser.peek_kind(offset) == Kind::punc_rchevron) {
+                            --depth;
+                        }
+                        ++offset;
+                    }
+                    if (depth != 0) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (parser.peek_kind(offset) != Kind::punc_coloncolon) {
+                    break;
+                }
                 if (parser.peek_kind(offset + 1) != Kind::identifier) {
                     return false;
                 }
@@ -129,6 +147,12 @@ namespace intermediate {
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             CallExpr call = CallExpr();
+            detail::Parser qualifier_parser = parser;
+            auto owner_candidate = detail::parse_type_name(qualifier_parser, true);
+            if (owner_candidate && qualifier_parser.match(Kind::punc_coloncolon) &&
+                qualifier_parser.peek_kind() == Kind::identifier && qualifier_parser.peek_kind(1) == Kind::punc_lparen) {
+                call.qualified_owner_candidate = std::move(*owner_candidate);
+            }
             auto callee = parser.expect(frontend::Token::Kind::identifier);
             if (!callee) {
                 return std::unexpected(callee.error());
@@ -153,6 +177,35 @@ namespace intermediate {
             std::string callee_name(parser.text(*callee));
             frontend::Token callee_end = *callee;
             bool explicitly_qualified = false;
+            const auto append_template_arguments = [&]() -> core::Result<void> {
+                if (!parser.match(Kind::punc_lchevron)) {
+                    return {};
+                }
+                auto decomposition = parser.template_angle_token_scope();
+                callee_name += "<";
+                usize depth = 1;
+                while (!parser.eof() && depth != 0) {
+                    auto token = parser.consume();
+                    if (!token) {
+                        return std::unexpected(token.error());
+                    }
+                    if (token->kind == Kind::punc_lchevron) {
+                        ++depth;
+                    } else if (token->kind == Kind::punc_rchevron) {
+                        --depth;
+                    }
+                    callee_name += parser.text(*token);
+                }
+                if (depth != 0) {
+                    return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(),
+                                                       "Expected '>' in a type-associated function qualifier"));
+                }
+                return {};
+            };
+            auto initial_template_arguments = append_template_arguments();
+            if (!initial_template_arguments) {
+                return std::unexpected(initial_template_arguments.error());
+            }
             while (parser.match(Kind::punc_coloncolon)) {
                 auto component = parser.expect(Kind::identifier);
                 if (!component) {
@@ -162,6 +215,10 @@ namespace intermediate {
                 callee_name += parser.text(*component);
                 callee_end = *component;
                 explicitly_qualified = true;
+                auto template_arguments = append_template_arguments();
+                if (!template_arguments) {
+                    return std::unexpected(template_arguments.error());
+                }
             }
             call.callee = explicitly_qualified ? parser.intern_name(callee_name) : parser.qualify_symbol(callee->text);
             call.explicitly_qualified = explicitly_qualified;

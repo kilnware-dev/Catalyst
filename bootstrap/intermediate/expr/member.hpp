@@ -10,6 +10,7 @@
 namespace intermediate {
 
     struct SubscriptExpr {
+        static constexpr bool is_expression_node = true;
         Expr::ID object{};
         Expr::ID index{};
 
@@ -17,6 +18,7 @@ namespace intermediate {
     };
 
     struct MemberExpr {
+        static constexpr bool is_expression_node = true;
         Expr::ID object{};
         frontend::Token::Symbol member{};
         bool through_pointer = false;
@@ -27,6 +29,7 @@ namespace intermediate {
     };
 
     struct MemberCallExpr {
+        static constexpr bool is_expression_node = true;
         using Kind = frontend::Token::Kind;
 
         Expr::ID object{};
@@ -36,8 +39,6 @@ namespace intermediate {
         std::optional<core::SourceSpan> receiver_access_marker;
         core::SourceSpan span{};
         ArgumentList arguments;
-        std::optional<FunctionDecl::ID> selected_function;
-        std::vector<usize> receiver_base_path;
         std::optional<MemberAccess> access;
 
         static constexpr auto grammar = grammar::token<Kind::none>();

@@ -172,15 +172,6 @@ namespace compiler {
                     if (ast.is<intermediate::ConceptDecl>(visible_declaration) || ast.is<intermediate::OperatorDecl>(visible_declaration) ||
                         ast.is<intermediate::VariableDecl>(visible_declaration) || ast.is<intermediate::VariableDeclGroup>(visible_declaration)) {
                         add_unsupported(visible_declaration.span, "Cross-file concept, operator, and global-variable visibility is not implemented");
-                    } else if (ast.is<intermediate::FunctionDecl>(visible_declaration)) {
-                        const intermediate::FunctionDecl& function = ast.get<intermediate::FunctionDecl>(visible_declaration);
-                        const bool ordinary_free_function = std::holds_alternative<intermediate::OrdinaryFunctionForm>(function.form) &&
-                                                            !function.owner_class && !function.c_linkage && !function.is_variadic;
-                        if (!function.template_parameters.empty() && !ordinary_free_function) {
-                            add_unsupported(function.name_span, "This cross-file function-template form is not supported");
-                        } else if (function.constraint && function.template_parameters.empty()) {
-                            add_unsupported(function.name_span, "Cross-file constrained function visibility is not implemented");
-                        }
                     }
                 }
             }
@@ -225,7 +216,7 @@ namespace compiler {
                 }
                 phase_timer.stop();
                 phase.elapsed_milliseconds = phase_elapsed;
-                return std::move(analyzed);
+                return analyzed;
             } catch (const std::exception& exception) {
                 record_semantic();
                 phase.outcome = PhaseOutcome::failed;
@@ -235,7 +226,7 @@ namespace compiler {
             }
         }
 
-        std::expected<CompilationSuccess, PhaseFailure> emit_artifact(AnalyzedProgram analyzed) {
+        CompilationResult emit_artifact(AnalyzedProgram analyzed) {
             PhaseReport& phase = begin_phase(*analyzed.context, "code generation");
             std::optional<double> phase_elapsed;
             core::ScopedTimer phase_timer{phase_elapsed};
@@ -248,11 +239,10 @@ namespace compiler {
                 }
             };
             try {
-                frontend::TokenBuffer& tokens = analyzed.context->storage.source_files.get(analyzed.entry_source).tokens;
                 core::Result<void> compilation;
                 {
                     core::ScopedTimer timer{backend_elapsed};
-                    compilation = backend::compile(analyzed.ast, analyzed.program, tokens, analyzed.context->output_path,
+                    compilation = backend::compile(analyzed.program, analyzed.context->output_path,
                                                    analyzed.context->artifact_kind, phase.backend_timings);
                 }
                 record_backend();
@@ -260,8 +250,9 @@ namespace compiler {
                 phase.elapsed_milliseconds = phase_elapsed;
                 if (!compilation) {
                     phase.outcome = PhaseOutcome::failed;
-                    return std::unexpected(PhaseFailure{
-                        std::move(analyzed.context), CompilationFailure{CompilationFailureKind::backend, phase.name, compilation.error().message()}});
+                    return CompilationFailureResult{
+                        std::move(analyzed.context),
+                        CompilationFailure{CompilationFailureKind::backend, phase.name, compilation.error().message()}};
                 }
                 ProducedArtifact artifact{analyzed.context->output_path, analyzed.context->artifact_kind};
                 return CompilationSuccess{std::move(analyzed.context), std::move(artifact)};
@@ -270,7 +261,7 @@ namespace compiler {
                 phase_timer.stop();
                 phase.elapsed_milliseconds = phase_elapsed;
                 phase.outcome = PhaseOutcome::failed;
-                return std::unexpected(PhaseFailure{std::move(analyzed.context), exception_failure(phase.name, exception)});
+                return CompilationFailureResult{std::move(analyzed.context), exception_failure(phase.name, exception)};
             }
         }
 
@@ -295,11 +286,6 @@ namespace compiler {
             return detail::failure_result(std::move(analyzed.error()));
         }
 
-        auto artifact = detail::emit_artifact(std::move(*analyzed));
-        if (!artifact) {
-            return detail::failure_result(std::move(artifact.error()));
-        }
-
-        return std::move(*artifact);
+        return detail::emit_artifact(std::move(*analyzed));
     }
 } // namespace compiler

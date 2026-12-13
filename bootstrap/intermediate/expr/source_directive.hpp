@@ -11,8 +11,7 @@ namespace intermediate {
         frontend::Token::Symbol operand{};
         core::SourceSpan span{};
 
-        static constexpr auto grammar = grammar::declaration(
-            grammar::alternative(grammar::token<frontend::Token::Kind::kw_include>(), grammar::token<frontend::Token::Kind::kw_import>()));
+        static constexpr auto grammar = grammar::declaration(grammar::source_directive_rule);
 
         static bool matches_special_prefix(detail::Parser& parser) {
             return parser.source_directives_are_allowed() &&

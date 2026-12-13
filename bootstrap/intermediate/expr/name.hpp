@@ -5,6 +5,7 @@
 namespace intermediate {
 
     struct NameExpr {
+        static constexpr bool is_expression_node = true;
         frontend::Token::Symbol name{};
         core::SourceSpan span{};
 

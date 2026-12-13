@@ -336,19 +336,24 @@ namespace intermediate {
                 return;
             }
             enqueue(id);
-            // Loading a dependency can reallocate SourceFileTable::files, so keep
-            // a token-buffer copy while recursively discovering more sources.
-            const frontend::TokenBuffer tokens = files.get(id).tokens;
-            for (usize index = 0; index + 1 < tokens.size(); ++index) {
-                if (tokens[index].kind != frontend::Token::Kind::kw_include || tokens[index + 1].kind != frontend::Token::Kind::string_literal) {
+            // Parse the file before discovering dependencies so registration
+            // uses the same complete source-directive grammar as AST parsing.
+            // This also prevents `include` tokens inside function bodies from
+            // being treated as top-level registration directives.
+            parse_file(id);
+            std::vector<std::pair<std::filesystem::path, core::SourceSpan>> dependencies;
+            for (const SourceDirective& directive : ast.pool<SourceDirective>()) {
+                if (directive.span.file != id || directive.kind != SourceDirective::Kind::include_file) {
                     continue;
                 }
-                const core::SourceSpan span{tokens[index].offset, tokens[index + 1].offset + tokens[index + 1].length - tokens[index].offset, id};
-                if (const auto path = resolve_quoted_path(id, tokens[index + 1].text, span)) {
-                    if (const auto dependency = load_file(*path, span)) {
-                        included_sources[id.index()].push_back(*dependency);
-                        discover_registered_sources(*dependency);
-                    }
+                if (const auto path = resolve_quoted_path(id, directive.operand, directive.span)) {
+                    dependencies.emplace_back(*path, directive.span);
+                }
+            }
+            for (const auto& [path, span] : dependencies) {
+                if (const auto dependency = load_file(path, span)) {
+                    included_sources[id.index()].push_back(*dependency);
+                    discover_registered_sources(*dependency);
                 }
             }
         }
@@ -612,7 +617,7 @@ namespace intermediate {
                         if (class_template) {
                             add_error(use, "Opaque class-template types are not supported without a visible template definition");
                         } else {
-                            add_error(use, "Type declaration is not visible here; export it and import its source or module");
+                            add_error(use, "Type declaration is not visible here: " + type.name + "; export it and import its source or module");
                         }
                     } else if (requires_definition && visible_aliases.empty() &&
                                (class_result.has_visible_declaration() || class_result.has_opaque_identity()) && class_result.definition == nullptr) {
@@ -620,7 +625,10 @@ namespace intermediate {
                     }
                 }
                 for (const TypeSyntax& argument : type.type_arguments) {
-                    self(self, argument, use, false, exposing_declaration);
+                    self(self, argument,
+                         argument.name_span.length != 0 ? argument.name_span :
+                                                          (argument.span.length != 0 ? argument.span : use),
+                         false, exposing_declaration);
                 }
             };
 
@@ -630,7 +638,12 @@ namespace intermediate {
                 }
             }
             for (const CastExpr& expression : ast.pool<CastExpr>()) {
-                validate_type(validate_type, expression.target_type, expression.operand.span, false, std::nullopt);
+                validate_type(validate_type, expression.target_type,
+                              expression.target_type.name_span.length != 0 ? expression.target_type.name_span :
+                                                                            (expression.target_type.span.length != 0
+                                                                                 ? expression.target_type.span
+                                                                                 : expression.operand.span),
+                              false, std::nullopt);
             }
         }
 

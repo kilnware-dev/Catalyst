@@ -6,6 +6,7 @@
 namespace intermediate {
 
     struct NewExpr {
+        static constexpr bool is_expression_node = true;
         TypeSyntax type;
         ArgumentList arguments;
         Expr::ID storage{};

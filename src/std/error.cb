@@ -1,15 +1,15 @@
-include "string.cb";
 import "string.cb";
+
 
 namespace std {
     export class error {
-        string message;
+        std::string message;
 
         fn punc() -> char* { return ": "; }
     }
 
     export class overflow {
-        fn text(this) -> string | allocation_failure | overflow {
+        fn text(this) -> std::string | std::allocation_failure | std::overflow {
             string result;
 
             @result.append("overflow") ?? void;
@@ -25,7 +25,7 @@ namespace std {
         fn allocation_failure(mut this, usize amount, usize alignment)
             : this.amount = amount, this.alignment = alignment {}
 
-        fn text(this) -> string | allocation_failure | overflow {
+        fn text(this) -> std::string | std::allocation_failure | std::overflow {
             string result;
 
             @result.append("failed to allocate ") ?? void;
@@ -44,7 +44,7 @@ namespace std {
         fn out_of_range(mut this, usize index, usize size)
             : this.index = index, this.size = size {}
 
-        fn text(this) -> string | allocation_failure | overflow {
+        fn text(this) -> std::string | std::allocation_failure | std::overflow {
             string result;
 
             @result.append("index ") ?? void;

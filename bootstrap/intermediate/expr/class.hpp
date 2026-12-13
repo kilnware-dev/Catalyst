@@ -50,18 +50,20 @@ namespace intermediate {
         bool is_definition = false;
         bool is_exported = false;
 
-        static constexpr auto grammar = grammar::declaration(grammar::sequence(grammar::optional(grammar::template_head()),
-                                                                               grammar::optional(grammar::token<frontend::Token::Kind::kw_export>()),
+        static constexpr auto grammar = grammar::declaration(grammar::sequence(grammar::optional(grammar::token<frontend::Token::Kind::kw_export>()),
+                                                                               grammar::optional(grammar::template_head()),
                                                                                grammar::token<frontend::Token::Kind::kw_class>()));
 
         static bool matches_special_prefix(detail::Parser& parser) {
             using Kind = frontend::Token::Kind;
             auto token_decomposition = parser.template_angle_token_scope();
-            if (parser.peek_kind() != Kind::kw_template || parser.peek_kind(1) != Kind::punc_lchevron) {
+            usize start = 0;
+            if (parser.peek_kind() == Kind::kw_export) ++start;
+            if (parser.peek_kind(start) != Kind::kw_template || parser.peek_kind(start + 1) != Kind::punc_lchevron) {
                 return false;
             }
 
-            usize offset = 2;
+            usize offset = start + 2;
             usize nested_angle_depth = 0;
             while (const auto kind = parser.peek_kind(offset)) {
                 if (*kind == Kind::punc_lchevron) {
@@ -71,7 +73,7 @@ namespace intermediate {
                         if (parser.peek_kind(offset + 1) == Kind::kw_class) {
                             return true;
                         }
-                        return parser.peek_kind(offset + 1) == Kind::kw_export && parser.peek_kind(offset + 2) == Kind::kw_class;
+                        return false;
                     }
                     --nested_angle_depth;
                 }
@@ -84,6 +86,7 @@ namespace intermediate {
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
             using Kind = frontend::Token::Kind;
             ClassDecl declaration = ClassDecl();
+            declaration.is_exported = parser.match(Kind::kw_export);
             auto template_scope = parser.template_parameter_scope();
             if (parser.match(Kind::kw_template)) {
                 auto open_template_parameters = parser.expect(Kind::punc_lchevron);
@@ -110,7 +113,6 @@ namespace intermediate {
                     return std::unexpected(close_template_parameters.error());
                 }
             }
-            declaration.is_exported = parser.match(frontend::Token::Kind::kw_export);
             auto keyword = parser.expect(frontend::Token::Kind::kw_class);
             if (!keyword) {
                 return std::unexpected(keyword.error());

@@ -72,6 +72,8 @@ namespace intermediate {
         std::vector<TypeAliasDeclId> alias_provenance;
         std::string alias_spelling;
         std::vector<TypeSyntax> alias_arguments;
+        core::SourceSpan span{};
+        core::SourceSpan name_span{};
 
         bool same_base_type(const TypeSyntax& other) const {
             return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&
@@ -129,14 +131,17 @@ namespace intermediate {
 
         Kind kind = Kind::function;
         std::optional<TypeSyntax> member_owner;
+        std::optional<frontend::Token::Symbol> namespace_owner;
         frontend::Token::Symbol name{};
         std::optional<frontend::Token::Kind> operator_kind;
         std::vector<TypeSyntax> parameter_types;
         std::optional<TypeSyntax> return_type;
+        std::vector<TypeSyntax> return_alternatives;
         core::SourceSpan span{};
     };
 
     struct ResultDispatchExpr {
+        static constexpr bool is_expression_node = true;
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
 
         struct Branch {
@@ -214,6 +219,16 @@ namespace intermediate {
         bool is(Expr::ID id) const {
             id = resolved_id(id);
             return id && id.kind.index() == type_index<T>();
+        }
+
+        bool is_expression(Expr::ID id) const {
+            id = resolved_id(id);
+            return ((id && id.kind == kind<Exprs>() && [] {
+                        if constexpr (requires { Exprs::is_expression_node; }) {
+                            return Exprs::is_expression_node;
+                        }
+                        return false;
+                    }()) || ...);
         }
 
         // Keep syntax-node IDs stable when a deferred parse is resolved after the

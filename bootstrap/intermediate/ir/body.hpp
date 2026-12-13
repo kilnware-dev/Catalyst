@@ -1,6 +1,7 @@
 #pragma once
 
 #include "intermediate/ir/declarations.hpp"
+#include "core/integer_type.hpp"
 
 #include <memory>
 #include <optional>
@@ -12,36 +13,7 @@ namespace intermediate::ir {
 
     struct FunctionBody;
 
-    struct FunctionInstanceKey {
-        FunctionEntity::ID entity;
-        ClassEntity::ID primary_class;
-        std::vector<Type::ID> class_arguments;
-        std::vector<Type::ID> template_arguments;
-        LookupPoint definition_lookup;
-
-        bool operator==(const FunctionInstanceKey&) const = default;
-    };
-
-    struct FunctionInstanceKeyHash {
-        usize operator()(const FunctionInstanceKey& key) const noexcept {
-            usize result = FunctionEntity::ID::Hash{}(key.entity);
-            combine(result, ClassEntity::ID::Hash{}(key.primary_class));
-            combine(result, identifier<frontend::SourceFile>::Hash{}(key.definition_lookup.file));
-            combine(result, key.definition_lookup.offset);
-            for (const Type::ID argument : key.class_arguments) {
-                combine(result, Type::ID::Hash{}(argument));
-            }
-            for (const Type::ID argument : key.template_arguments) {
-                combine(result, Type::ID::Hash{}(argument));
-            }
-            combine(result, key.class_arguments.size());
-            combine(result, key.template_arguments.size());
-            return result;
-        }
-
-      private:
-        static void combine(usize& seed, usize value) noexcept { seed ^= value + static_cast<usize>(0x9e3779b9) + (seed << 6) + (seed >> 2); }
-    };
+    using FunctionInstanceKey = CanonicalFunctionInstanceKey;
 
     struct FunctionInstance {
         using ID = identifier<FunctionInstance>;
@@ -51,6 +23,7 @@ namespace intermediate::ir {
         ID id;
         FunctionInstanceKey key;
         FunctionDecl::ID source_declaration;
+        std::string link_name;
         State state = State::declared;
 
         // Available independently of the executable body, including while a
@@ -71,6 +44,43 @@ namespace intermediate::ir {
         std::shared_ptr<FunctionBody> _body;
     };
 
+    inline bool is_ir_cast_representable(const Type& result, const Type& operand) {
+        const auto is_pointer = [](const Type& type) {
+            return type.pointer_depth != 0 || type.reference_kind != ReferenceKind::none;
+        };
+        const auto is_integer_or_boolean = [](const Type& type) {
+            return type.kind == TypeKind::builtin &&
+                   (core::find_integer_type(type.builtin).has_value() || type.builtin == core::BuiltinType::bool_type);
+        };
+        if (is_pointer(result) || is_pointer(operand)) {
+            const bool safe_qualification = !operand.qualifiers.object_is_const() || result.qualifiers.object_is_const();
+            Type result_representation = result;
+            Type operand_representation = operand;
+            result_representation.id = {};
+            operand_representation.id = {};
+            result_representation.qualifiers = {};
+            operand_representation.qualifiers = {};
+            const bool same_pointer_representation = TypeEqual{}(result_representation, operand_representation);
+            const auto is_void_pointer = [](const Type& type) {
+                return type.kind == TypeKind::builtin && type.builtin == core::BuiltinType::void_type && type.pointer_depth == 1 &&
+                       type.reference_kind == ReferenceKind::none && type.array_extents.empty() && !type.qualifiers.is_slice();
+            };
+            const bool simple_pointer_types = result.pointer_depth == 1 && operand.pointer_depth == 1 &&
+                                              result.reference_kind == ReferenceKind::none && operand.reference_kind == ReferenceKind::none &&
+                                              result.array_extents.empty() && operand.array_extents.empty() &&
+                                              !result.qualifiers.is_slice() && !operand.qualifiers.is_slice();
+            const bool pointer_to_usize = is_pointer(operand) && result.kind == TypeKind::builtin &&
+                                          result.builtin == core::BuiltinType::usize && result.pointer_depth == 0;
+            const bool usize_to_pointer = is_pointer(result) && operand.kind == TypeKind::builtin &&
+                                          operand.builtin == core::BuiltinType::usize && operand.pointer_depth == 0;
+            return (is_pointer(result) && is_pointer(operand) &&
+                    ((same_pointer_representation && safe_qualification) ||
+                     (simple_pointer_types && (is_void_pointer(result) || is_void_pointer(operand)) && safe_qualification))) ||
+                   pointer_to_usize || usize_to_pointer;
+        }
+        return is_integer_or_boolean(result) && is_integer_or_boolean(operand);
+    }
+
     struct Value {
         using ID = identifier<Value>;
 
@@ -85,6 +95,9 @@ namespace intermediate::ir {
         ID id;
         Type::ID type;
         core::SourceSpan source_span{};
+        // Set only for a non-owning place bound directly to an incoming
+        // address-passed parameter. The backend maps it through CallableABI.
+        std::optional<usize> parameter_index;
     };
 
     struct Place {
@@ -98,22 +111,33 @@ namespace intermediate::ir {
             Value::ID index;
         };
 
+        struct BaseProjection {
+            usize base_index = 0;
+        };
+
         struct DereferenceProjection {};
 
-        using Projection = std::variant<FieldProjection, IndexProjection, DereferenceProjection>;
+        using Projection = std::variant<FieldProjection, IndexProjection, BaseProjection, DereferenceProjection>;
 
         ID id;
         Storage::ID storage;
         Type::ID type;
         std::vector<Projection> projections;
         core::SourceSpan source_span{};
+        // A slice descriptor is an SSA value, but indexing it designates an
+        // element through the descriptor's data pointer. Such places have no
+        // storage root; the verifier requires exactly one valid root form.
+        std::optional<Value::ID> slice_value_root;
     };
 
-    struct MutablePlaceArgument {
+    enum class PlaceArgumentAccess : unsigned char { read_only, mutable_access };
+
+    struct PlaceArgument {
         Place::ID place;
+        PlaceArgumentAccess access = PlaceArgumentAccess::read_only;
     };
 
-    using CallArgument = std::variant<Value::ID, MutablePlaceArgument>;
+    using CallArgument = std::variant<Value::ID, PlaceArgument>;
 
     struct CleanupScope {
         using ID = identifier<CleanupScope>;
@@ -216,10 +240,43 @@ namespace intermediate::ir {
                 std::vector<u08> representation;
             };
 
+            // A language null pointer value is a typed semantic constant, not
+            // an integer representation or a target memory byte pattern.
+            struct NullPointerConstant {
+                Value::ID result;
+            };
+
+            // A decoded, NUL-terminated string literal value. Embedded zero
+            // bytes are preserved; the final byte is the literal terminator.
+            struct StringConstant {
+                Value::ID result;
+                std::vector<u08> bytes;
+            };
+
             struct Unary {
                 Value::ID result;
                 frontend::Token::Kind operation;
                 Value::ID operand;
+            };
+
+            struct Cast {
+                Value::ID result;
+                Value::ID operand;
+            };
+
+            struct AddressOf {
+                Value::ID result;
+                Place::ID source;
+            };
+
+            struct LoadIndirect {
+                Value::ID result;
+                Value::ID pointer;
+            };
+
+            struct StoreIndirect {
+                Value::ID pointer;
+                Value::ID value;
             };
 
             struct Binary {
@@ -237,6 +294,13 @@ namespace intermediate::ir {
                 Storage::ID storage;
             };
 
+            // Initializes a class from semantic default-initialization actions.
+            // The object enters its lifetime only after all no-fail scalar actions complete.
+            struct DefaultInitialize {
+                Place::ID object;
+                std::vector<DefaultInitializationAction> actions;
+            };
+
             struct Load {
                 Value::ID result;
                 Place::ID source;
@@ -252,6 +316,14 @@ namespace intermediate::ir {
                 FunctionInstance::ID callee;
                 std::optional<CallArgument> receiver;
                 std::vector<CallArgument> arguments;
+            };
+
+            // Builds an ordinary tagged function result. Constructor failures
+            // use ConstructorInvoke's separate failure edge.
+            struct MakeResultAlternative {
+                Value::ID result;
+                usize alternative_index = 0;
+                std::optional<Value::ID> payload;
             };
 
             struct BorrowTemporaryReference {
@@ -296,8 +368,9 @@ namespace intermediate::ir {
                 CleanupObligation::ID obligation;
             };
 
-            using Operation =
-                std::variant<Constant, Unary, Binary, StorageLive, StorageDead, Load, Store, Call, BorrowTemporaryReference,
+                using Operation =
+                    std::variant<Constant, NullPointerConstant, StringConstant, Unary, Cast, AddressOf, LoadIndirect, StoreIndirect, Binary, StorageLive, StorageDead, DefaultInitialize, Load, Store, Call,
+                             MakeResultAlternative, BorrowTemporaryReference,
                              RelocateTemporaryReference, TransferResponsibility, MoveConstruct, Destroy, Abandon, RegisterCleanup, CancelCleanup>;
 
             core::SourceSpan source_span{};
@@ -316,6 +389,17 @@ namespace intermediate::ir {
                 std::vector<Value::ID> true_arguments;
                 ID false_target;
                 std::vector<Value::ID> false_arguments;
+            };
+
+            struct ResultSwitch {
+                struct Case {
+                    usize alternative_index = 0;
+                    ID target;
+                    std::optional<Value::ID> payload_argument;
+                };
+
+                Value::ID result;
+                std::vector<Case> cases;
             };
 
             struct ConstructorInvoke {
@@ -338,7 +422,7 @@ namespace intermediate::ir {
 
             struct Unreachable {};
 
-            using Control = std::variant<Branch, ConditionalBranch, ConstructorInvoke, Return, Raise, Unreachable>;
+            using Control = std::variant<Branch, ConditionalBranch, ResultSwitch, ConstructorInvoke, Return, Raise, Unreachable>;
 
             core::SourceSpan source_span{};
             std::optional<Control> control;
@@ -355,9 +439,14 @@ namespace intermediate::ir {
     struct FunctionBody {
         enum class Stage : unsigned char { source_lowered, cleanup_elaborated };
 
+        using ParameterBinding = std::variant<Value::ID, Place::ID>;
+
         FunctionInstance::ID function;
         BasicBlock::ID entry;
         Stage stage = Stage::source_lowered;
+        // One binding per logical signature parameter. Address-passed
+        // parameters bind to borrowed places, never copied local objects.
+        std::vector<ParameterBinding> parameter_bindings;
         std::vector<Value> values;
         std::vector<Storage> storages;
         std::vector<Place> places;

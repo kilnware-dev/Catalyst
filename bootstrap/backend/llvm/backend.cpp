@@ -1,6 +1,5 @@
 #include "backend.hpp"
 #include "core/scoped_timer.hpp"
-#include "intermediate/cinnabar_ast.hpp"
 #include "lowering.hpp"
 
 #include <llvm/ADT/SmallVector.h>
@@ -69,9 +68,8 @@ namespace backend {
 
     } // namespace
 
-    template <typename AST>
-    core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program, const frontend::TokenBuffer& tokens,
-                               const std::filesystem::path& output, ArtifactKind artifact_kind, CompilationTimings& timings) {
+    core::Result<void> compile(const intermediate::ir::Program& program, const std::filesystem::path& output, ArtifactKind artifact_kind,
+                               CompilationTimings& timings) {
         const bool bitcode_output = artifact_kind == ArtifactKind::bitcode;
         const bool llvm_ir_output = artifact_kind == ArtifactKind::llvm_ir;
         const bool object_output = artifact_kind == ArtifactKind::object;
@@ -116,7 +114,7 @@ namespace backend {
         core::Result<void> lowered;
         {
             core::ScopedTimer timer{timings.llvm_ir_generation_ms};
-            lowered = lower_to_llvm(ast, program, tokens, *module);
+            lowered = lower_to_llvm(program, *module);
         }
         if (!lowered) {
             return std::unexpected(lowered.error());
@@ -315,8 +313,5 @@ namespace backend {
         }
         return core::Result<void>();
     }
-
-    template core::Result<void> compile(const intermediate::CinnabarAST&, const intermediate::ir::Program&, const frontend::TokenBuffer&,
-                                        const std::filesystem::path&, ArtifactKind, CompilationTimings&);
 
 } // namespace backend

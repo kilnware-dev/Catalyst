@@ -1,6 +1,7 @@
 #pragma once
 
-#include <string_view>
+#include <span>
+#include <cstdint>
 
 namespace llvm {
     class Module;
@@ -9,6 +10,6 @@ namespace llvm {
 
 namespace backend {
 
-    llvm::Value* lower_string(std::string_view spelling, llvm::Module& module);
+    llvm::Value* lower_string(std::span<const std::uint8_t> bytes, llvm::Module& module);
 
 } // namespace backend

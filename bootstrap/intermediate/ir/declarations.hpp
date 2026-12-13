@@ -102,10 +102,13 @@ namespace intermediate::ir {
         std::optional<frontend::Token::Kind> operator_kind;
         std::optional<TypePattern> member_owner;
         std::optional<TypeSyntax> source_member_owner;
+        std::optional<frontend::Token::Symbol> namespace_owner;
         std::vector<TypePattern> parameter_types;
         std::vector<TypeSyntax> source_parameter_types;
         std::optional<TypePattern> return_type;
         std::optional<TypeSyntax> source_return_type;
+        std::vector<TypePattern> return_alternatives;
+        std::vector<TypeSyntax> source_return_alternatives;
         core::SourceSpan span{};
     };
 
@@ -146,6 +149,16 @@ namespace intermediate::ir {
         bool is_static = false;
     };
 
+    enum class DefaultInitializationZeroKind : unsigned char { boolean_false, integer_zero, floating_positive_zero, null_pointer };
+
+    struct DefaultInitializationAction {
+        std::vector<usize> field_path;
+        Type::ID type;
+        DefaultInitializationZeroKind zero_kind = DefaultInitializationZeroKind::integer_zero;
+
+        bool operator==(const DefaultInitializationAction&) const = default;
+    };
+
     struct ClassBase {
         identifier<Class> class_type;
         bool is_public = false;
@@ -177,6 +190,8 @@ namespace intermediate::ir {
         std::vector<Type::ID> template_arguments;
         std::vector<ClassBase> bases;
         ClassDestructionPlan destruction_plan;
+        bool trivial_memberwise_default_init = false;
+        std::vector<DefaultInitializationAction> default_initialization_actions;
         std::optional<ClassEntity::ID> semantic_entity;
     };
 
@@ -218,6 +233,44 @@ namespace intermediate::ir {
         bool is_variadic = false;
         bool has_object_parameter = false;
         bool object_is_mutable = false;
+    };
+
+    // Structural semantic identities used for specialization lookup. These
+    // deliberately do not depend on allocation-order TypeIds.
+    struct CanonicalTypeKey {
+        TypeKind kind = TypeKind::unresolved;
+        core::BuiltinType builtin = core::BuiltinType::none;
+        std::optional<ClassEntity::ID> class_entity;
+        std::optional<IntrinsicTypeId> intrinsic_type;
+        std::optional<TemplateParameterId> template_parameter;
+        usize pointer_depth = 0;
+        ReferenceKind reference_kind = ReferenceKind::none;
+        TypeQualifiers qualifiers;
+        std::vector<usize> array_extents;
+        std::vector<CanonicalTypeKey> type_arguments;
+        std::vector<CanonicalTypeKey> class_arguments;
+        std::vector<CanonicalTypeKey> result_alternatives;
+
+        bool operator==(const CanonicalTypeKey&) const = default;
+
+        struct Hash {
+            usize operator()(const CanonicalTypeKey& key) const noexcept;
+        };
+    };
+
+    struct CanonicalFunctionInstanceKey {
+        FunctionEntity::ID entity;
+        std::optional<ClassEntity::ID> primary_class;
+        std::optional<CanonicalTypeKey> type_associated_owner;
+        std::vector<CanonicalTypeKey> class_arguments;
+        std::vector<CanonicalTypeKey> template_arguments;
+        LookupPoint definition_lookup;
+
+        bool operator==(const CanonicalFunctionInstanceKey&) const = default;
+
+        struct Hash {
+            usize operator()(const CanonicalFunctionInstanceKey& key) const noexcept;
+        };
     };
 
 } // namespace intermediate::ir

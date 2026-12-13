@@ -1,7 +1,6 @@
 #pragma once
 
 #include "core/diagnostic.hpp"
-#include "frontend/token.hpp"
 #include "intermediate/ir/program.hpp"
 
 #include <filesystem>
@@ -28,8 +27,7 @@ namespace backend {
         bool linker_runs_in_process = false;
     };
 
-    template <typename AST>
-    core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program, const frontend::TokenBuffer& tokens,
-                               const std::filesystem::path& output, ArtifactKind artifact_kind, CompilationTimings& timings);
+    core::Result<void> compile(const intermediate::ir::Program& program, const std::filesystem::path& output, ArtifactKind artifact_kind,
+                               CompilationTimings& timings);
 
 } // namespace backend

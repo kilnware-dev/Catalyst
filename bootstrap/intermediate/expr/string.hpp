@@ -5,6 +5,7 @@
 namespace intermediate {
 
     struct StringExpr {
+        static constexpr bool is_expression_node = true;
         frontend::Token::Symbol value{};
 
         static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::string_literal>());

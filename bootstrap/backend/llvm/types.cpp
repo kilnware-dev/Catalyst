@@ -7,6 +7,9 @@
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Type.h>
 
+#include <limits>
+#include <vector>
+
 namespace backend {
 
     namespace {
@@ -124,31 +127,41 @@ namespace backend {
             }
             return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", name, *element, context);
         }
+        case TypeKind::tagged_result: {
+            if (type.result_alternatives.empty() || type.result_alternatives.size() > std::numeric_limits<u32>::max()) {
+                return nullptr;
+            }
+            std::vector<llvm::Type*> fields;
+            fields.reserve(type.result_alternatives.size() + 1);
+            fields.push_back(llvm::IntegerType::get(context, 32));
+            for (const intermediate::ir::Type::ID alternative_id : type.result_alternatives) {
+                const auto* alternative = program.find_type(alternative_id);
+                if (alternative == nullptr || alternative->array_extents.size() != 0 ||
+                    alternative->reference_kind != intermediate::ReferenceKind::none || alternative->qualifiers.is_slice()) {
+                    return nullptr;
+                }
+                const bool builtin_scalar = alternative->kind == TypeKind::builtin &&
+                                            alternative->builtin != BuiltinType::void_type && alternative->pointer_depth == 0;
+                const bool pointer_scalar = alternative->pointer_depth != 0;
+                const bool void_alternative = alternative->kind == TypeKind::builtin &&
+                                              alternative->builtin == BuiltinType::void_type && alternative->pointer_depth == 0;
+                if (!builtin_scalar && !pointer_scalar && !void_alternative) {
+                    return nullptr;
+                }
+                llvm::Type* payload_type = void_alternative ? llvm::Type::getInt8Ty(context)
+                                                            : lower_type(*alternative, program, context, class_layouts);
+                if (payload_type == nullptr || payload_type->isVoidTy()) {
+                    return nullptr;
+                }
+                fields.push_back(payload_type);
+            }
+            return llvm::StructType::get(context, fields, false);
+        }
         case TypeKind::template_parameter:
-        case TypeKind::tagged_result:
         case TypeKind::unresolved:
             return nullptr;
         }
         return nullptr;
-    }
-
-    llvm::Type* lower_type(const intermediate::TypeSyntax& type, llvm::LLVMContext& context, const ClassTypes& class_types) {
-        if (type.intrinsic_type) {
-            const auto* intrinsic = sequence_intrinsic(type);
-            if (!intrinsic) {
-                return nullptr;
-            }
-            const auto& element = type.type_arguments.front();
-            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", element.name, element, context);
-        }
-
-        llvm::Type* base = lower_builtin_type(type.builtin, context);
-        if (!base) {
-            if (const auto declaration = class_types.find(type.symbol); declaration != class_types.end()) {
-                base = declaration->second;
-            }
-        }
-        return lower_declarator(base, type.name, type, context);
     }
 
 } // namespace backend

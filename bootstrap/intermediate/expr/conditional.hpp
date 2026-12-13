@@ -5,6 +5,7 @@
 namespace intermediate {
 
     struct ConditionalExpr {
+        static constexpr bool is_expression_node = true;
         Expr::ID condition{};
         Expr::ID when_true{};
         Expr::ID when_false{};

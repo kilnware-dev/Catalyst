@@ -55,7 +55,8 @@ namespace intermediate::ir {
 
     usize CanonicalFunctionInstanceKey::Hash::operator()(const CanonicalFunctionInstanceKey& key) const noexcept {
         usize result = FunctionEntity::ID::Hash{}(key.entity);
-        combine(result, ClassEntity::ID::Hash{}(key.primary_class));
+        combine(result, key.primary_class ? ClassEntity::ID::Hash{}(*key.primary_class) : 0);
+        combine(result, key.type_associated_owner ? CanonicalTypeKey::Hash{}(*key.type_associated_owner) : 0);
         combine(result, identifier<frontend::SourceFile>::Hash{}(key.definition_lookup.file));
         combine(result, key.definition_lookup.offset);
         hash_children(result, key.class_arguments);
@@ -151,21 +152,31 @@ namespace intermediate::ir {
                                                                                 ClassEntity::ID primary_class,
                                                                                 std::span<const Type::ID> class_arguments,
                                                                                 std::span<const Type::ID> template_arguments,
-                                                                                LookupPoint definition_lookup) {
-        if (!entity || !primary_class || !definition_lookup.file) {
+                                                                                LookupPoint definition_lookup,
+                                                                                std::optional<Type::ID> type_associated_owner) {
+        if (!entity || !definition_lookup.file) {
             return std::nullopt;
         }
-        const bool has_function_entity =
-            std::any_of(program.functions.begin(), program.functions.end(), [&](const Function& function) { return function.entity == entity; });
-        const bool has_class_entity = std::any_of(program.classes.begin(), program.classes.end(),
-                                                  [&](const Class& class_type) { return class_type.semantic_entity == primary_class; });
-        if (!has_function_entity || !has_class_entity) {
+        const bool has_class_entity = !primary_class || std::any_of(program.classes.begin(), program.classes.end(),
+                                                                   [&](const Class& class_type) {
+                                                                       return class_type.semantic_entity == primary_class;
+                                                                   });
+        if (!has_class_entity) {
             return std::nullopt;
         }
 
         CanonicalFunctionInstanceKey result;
         result.entity = entity;
-        result.primary_class = primary_class;
+        if (primary_class) {
+            result.primary_class = primary_class;
+        }
+        if (type_associated_owner) {
+            auto canonical_owner = canonical_type_key(program, *type_associated_owner);
+            if (!canonical_owner || contains_template_parameter(*canonical_owner)) {
+                return std::nullopt;
+            }
+            result.type_associated_owner = std::move(*canonical_owner);
+        }
         result.definition_lookup = definition_lookup;
         const auto append = [&](std::span<const Type::ID> source, std::vector<CanonicalTypeKey>& destination) {
             destination.reserve(source.size());

@@ -6,6 +6,7 @@
 namespace intermediate {
 
     struct NullptrExpr {
+        static constexpr bool is_expression_node = true;
         static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::kw_nullptr>());
 
         template <typename AST>
@@ -19,6 +20,7 @@ namespace intermediate {
     };
 
     struct BooleanExpr {
+        static constexpr bool is_expression_node = true;
         bool value = false;
         static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::kw_true>());
 
@@ -33,6 +35,7 @@ namespace intermediate {
     };
 
     struct FalseExpr {
+        static constexpr bool is_expression_node = true;
         static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::kw_false>());
 
         template <typename AST>
@@ -46,6 +49,7 @@ namespace intermediate {
     };
 
     struct IntegerExpr {
+        static constexpr bool is_expression_node = true;
         u64 value;
 
         static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::number_literal>());

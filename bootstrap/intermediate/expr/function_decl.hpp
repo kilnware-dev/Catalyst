@@ -100,15 +100,13 @@ namespace intermediate {
         Name name{};
         Name c_linkage_name{};
         std::optional<Name> owner_class;
+        std::optional<TypeSyntax> type_associated_owner;
         core::SourceSpan name_span{};
-        bool is_template_instance = false;
         bool is_exported = false;
-        std::optional<ID> template_origin;
         std::optional<ClassMethodSpecializationOrigin> class_method_origin;
         std::optional<FunctionEntity::ID> declaration_entity;
         FunctionBodyValidation body_validation = FunctionBodyValidation::eager;
         std::vector<TypeSyntax> template_arguments;
-        std::string template_instance_link_name;
         std::vector<TemplateParameterDecl> template_parameters;
         std::optional<ConstraintExpression> constraint;
         TypeSyntax return_type{core::BuiltinType::void_type};
@@ -198,14 +196,22 @@ namespace intermediate {
         }
 
         std::string link_name(const StringInterner& interner) const {
-            if (is_template_instance && template_origin) {
-                return template_instance_link_name;
-            }
             if (is_operator()) {
                 return operator_link_name;
             }
 
             const std::string function_name(interner.find(name));
+            if (type_associated_owner) {
+                std::string result = "__cinnabar_type_fn_" + std::to_string(function_name.size()) + "_" + function_name + "_owner_";
+                append_mangled_type(result, *type_associated_owner,
+                                    template_parameters.empty() ? nullptr : &template_parameters);
+                result += "_arity_" + std::to_string(parameters.size());
+                result += is_variadic ? "_variadic" : "_fixed";
+                for (const FunctionParameter& parameter : parameters) {
+                    append_mangled_type(result, parameter.type, template_parameters.empty() ? nullptr : &template_parameters);
+                }
+                return result;
+            }
             if (!owner_class) {
                 std::string result =
                     "__cinnabar_fn_" + std::to_string(function_name.size()) + "_" + function_name + "_arity_" + std::to_string(parameters.size());
@@ -235,6 +241,8 @@ namespace intermediate {
                                                                                grammar::optional(grammar::token<frontend::Token::Kind::kw_export>()),
                                                                                grammar::token<frontend::Token::Kind::kw_fn>()));
 
+        static std::optional<usize> operator_prefix_endpoint(detail::Parser& parser);
+        static std::optional<usize> match_declaration_prefix(detail::Parser& parser);
         static bool matches_operator_prefix(detail::Parser& parser);
         static bool matches_special_prefix(detail::Parser& parser);
 

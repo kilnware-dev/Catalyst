@@ -429,16 +429,20 @@ namespace intermediate::grammar {
     inline constexpr auto function_requirement_name =
         alternative(capture<"unqualified-function-requirement-name">(token<frontend::Token::Kind::identifier>()),
                     capture<"qualified-function-requirement-name">(
-                        sequence(capture<"function-requirement-owner">(token<frontend::Token::Kind::identifier>()),
+                        sequence(capture<"function-requirement-owner">(
+                                     sequence(token<frontend::Token::Kind::identifier>(), optional(template_argument_list()))),
                                  repeat(sequence(token<frontend::Token::Kind::punc_coloncolon>(),
-                                                 capture<"function-requirement-owner-component">(token<frontend::Token::Kind::identifier>()))),
+                                                 capture<"function-requirement-owner-component">(
+                                                     sequence(token<frontend::Token::Kind::identifier>(), optional(template_argument_list()))))),
                                  token<frontend::Token::Kind::punc_coloncolon>(),
                                  capture<"function-requirement-member-name">(token<frontend::Token::Kind::identifier>()))));
     inline constexpr auto function_operation_requirement =
         sequence(token<frontend::Token::Kind::kw_fn>(), capture<"function-requirement-name">(function_requirement_name),
                  token<frontend::Token::Kind::punc_lparen>(),
-                 delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(type_name()),
-                 token<frontend::Token::Kind::punc_arrow>(), type_name(), token<frontend::Token::Kind::punc_semicolon>());
+                 delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(
+                     sequence(type_name(), optional(token<frontend::Token::Kind::identifier>()))),
+                 token<frontend::Token::Kind::punc_arrow>(), type_name(),
+                 repeat(sequence(token<frontend::Token::Kind::punc_pipe>(), type_name())), token<frontend::Token::Kind::punc_semicolon>());
     inline constexpr auto operator_operation_requirement = sequence(
         token<frontend::Token::Kind::kw_op>(),
         alternative(token<frontend::Token::Kind::punc_plus>(), token<frontend::Token::Kind::punc_minus>(), token<frontend::Token::Kind::punc_star>(),
@@ -453,8 +457,10 @@ namespace intermediate::grammar {
                     token<frontend::Token::Kind::punc_lchevron>(), token<frontend::Token::Kind::punc_rchevron>(),
                     token<frontend::Token::Kind::punc_lchevron_equal>(), token<frontend::Token::Kind::punc_rchevron_equal>()),
         token<frontend::Token::Kind::punc_lparen>(),
-        delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(type_name()),
-        token<frontend::Token::Kind::punc_arrow>(), type_name(), token<frontend::Token::Kind::punc_semicolon>());
+        delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(
+            sequence(type_name(), optional(token<frontend::Token::Kind::identifier>()))),
+        token<frontend::Token::Kind::punc_arrow>(), type_name(),
+        repeat(sequence(token<frontend::Token::Kind::punc_pipe>(), type_name())), token<frontend::Token::Kind::punc_semicolon>());
     inline constexpr auto operation_requirement_alternatives =
         alternative(capture<"function-requirement">(function_operation_requirement), capture<"operator-requirement">(operator_operation_requirement));
 

@@ -39,10 +39,8 @@ namespace intermediate::template_detail {
             visitor.syntax(node.callee);
             visitor.syntax(node.callee_span);
             visitor.syntax(node.explicitly_qualified);
+            visitor.type(node.qualified_owner_candidate);
             visitor.owned(node.arguments);
-            visitor.derived(node.selected_function);
-            visitor.derived(node.selected_constructor_id);
-            visitor.derived(node.resolved_return_type);
         }
 
         template <typename Node, typename Visitor>
@@ -54,7 +52,6 @@ namespace intermediate::template_detail {
             visitor.syntax(node.receiver_access);
             visitor.syntax(node.receiver_access_marker);
             visitor.owned(node.arguments);
-            visitor.derived(node.selected_function);
         }
 
         template <typename Node, typename Visitor>
@@ -76,8 +73,6 @@ namespace intermediate::template_detail {
             visitor.syntax(node.operation);
             visitor.owned(node.operand);
             visitor.syntax(node.is_postfix);
-            visitor.derived(node.selected_function);
-            visitor.derived(node.member_relocation);
         }
 
         template <typename Node, typename Visitor>
@@ -86,7 +81,6 @@ namespace intermediate::template_detail {
             visitor.owned(node.target);
             visitor.syntax(node.operation);
             visitor.owned(node.value);
-            visitor.derived(node.selected_function);
         }
 
         template <typename Node, typename Visitor>
@@ -199,8 +193,6 @@ namespace intermediate::template_detail {
             visitor.syntax(node.receiver_access_marker);
             visitor.syntax(node.span);
             visitor.owned(node.arguments);
-            visitor.derived(node.selected_function);
-            visitor.derived(node.receiver_base_path);
             visitor.derived(node.access);
         }
 
@@ -273,7 +265,6 @@ namespace intermediate::template_detail {
             requires std::same_as<std::remove_cvref_t<Node>, DiscardStmt>
         void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
-            visitor.derived(node.relocated_local);
         }
 
         template <typename Node, typename Visitor>
@@ -341,10 +332,12 @@ namespace intermediate::template_detail {
         void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.kind);
             visitor.type(node.member_owner);
+            visitor.syntax(node.namespace_owner);
             visitor.syntax(node.name);
             visitor.syntax(node.operator_kind);
             visitor.types(node.parameter_types);
             visitor.type(node.return_type);
+            visitor.types(node.return_alternatives);
             visitor.syntax(node.span);
         }
 
@@ -427,14 +420,11 @@ namespace intermediate::template_detail {
             visitor.syntax(node.c_linkage_name);
             visitor.reference(node.owner_class);
             visitor.syntax(node.name_span);
-            visitor.derived(node.is_template_instance);
             visitor.syntax(node.is_exported);
-            visitor.reference(node.template_origin);
             visitor.reference(node.class_method_origin);
             visitor.reference(node.declaration_entity);
             visitor.derived(node.body_validation);
             visitor.types(node.template_arguments);
-            visitor.derived(node.template_instance_link_name);
             visitor.binders(node.template_parameters);
             visitor.constraint(node.constraint);
             visitor.type(node.return_type);

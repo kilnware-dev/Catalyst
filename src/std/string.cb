@@ -1,31 +1,30 @@
-import "memory.cb";
-import "error.cb";
+import<std>
 
 namespace std {
-    template<typename obj_t>
-    requires concept { fn obj_t::to_string(obj_t) -> string; }
-    export fn to_string(obj_t obj) -> string {
+    export template<typename obj_t>
+    requires concept { fn obj_t::to_string(obj_t obj) -> std::string | std::allocation_failure | std::overflow; }
+    fn to_string(obj_t obj) -> string {
         return obj_t::to_string(obj);
     }
 
-    template<typename char_t>
-    export class basic_string {
+    export template<typename char_t> 
+    class basic_string {
       public:
         fn basic_string(mut this) {}
 
-        fn basic_string(mut this, char_t* data, usize length) ! allocation_failure | overflow {
+        fn basic_string(mut this, char_t* data, usize length) ! std::allocation_failure | std::overflow {
             @this.append(data, length) ?? {
                 case void: yield;
-                case allocation_failure failure: raise $failure;
-                case overflow failure: raise $failure;
+                case std::allocation_failure failure: raise $failure;
+                case std::overflow failure: raise $failure;
             };
         }
 
-        fn basic_string(mut this, basic_string& other) ! allocation_failure | overflow {
+        fn basic_string(mut this, basic_string& other) ! std::allocation_failure | std::overflow {
             @this.append(other) ?? {
                 case void: yield;
-                case allocation_failure failure: raise $failure;
-                case overflow failure: raise $failure;
+                case std::allocation_failure failure: raise $failure;
+                case std::overflow failure: raise $failure;
             };
         }
 
@@ -37,9 +36,9 @@ namespace std {
             if (this.data != nullptr) { free(this.data); }
         }
 
-        fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
+        fn reserve(mut this, usize capacity) -> void | std::allocation_failure | std::overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity > usize::max / sizeof(char_t)) { return overflow(); }
+            if (capacity > usize::max / sizeof(char_t)) { return std::overflow(); }
 
             usize bytes = capacity * sizeof(char_t);
             usize alignment = alignof(char_t);
@@ -57,7 +56,7 @@ namespace std {
             this.capacity = capacity;
         }
 
-        fn resize(mut this, usize length) -> void | allocation_failure | overflow {
+        fn resize(mut this, usize length) -> void | std::allocation_failure | std::overflow {
             if (length > this.length) {
                 @this.reserve(length) ?? void;
 
@@ -73,9 +72,9 @@ namespace std {
             this.length = length;
         }
 
-        fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
+        fn append(mut this, char_t* data, usize length) -> void | std::allocation_failure | std::overflow {
             if (length == 0) { return; }
-            if (length > usize::max - this.length) { return overflow(); }
+            if (length > usize::max - this.length) { return std::overflow(); }
 
             usize required = this.length + length;
 
@@ -101,21 +100,21 @@ namespace std {
             this.length = required;
         }
 
-        fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
+        fn append(mut this, basic_string& other) -> void | std::allocation_failure | std::overflow {
             @this.append(other.data, other.length) ?? void;
         }
 
-        fn append(mut this, char_t* data) -> void | allocation_failure | overflow {
+        fn append(mut this, char_t* data) -> void | std::allocation_failure | std::overflow {
             usize length = 0;
             for (; data[length] != char_t(); ++length) {}
 
             @this.append(data, length) ?? void;
         }
 
-        fn operator+(this, basic_string& other) -> basic_string | allocation_failure | overflow {
+        fn operator+(this, basic_string& other) -> basic_string | std::allocation_failure | std::overflow {
             basic_string result;
 
-            if (other.length > usize::max - this.length) { return overflow(); }
+            if (other.length > usize::max - this.length) { return std::overflow(); }
 
             @result.reserve(this.length + other.length) ?? void;
             @result.append(this) ?? void;
@@ -124,7 +123,7 @@ namespace std {
             return $result;
         }
 
-        fn operator+(this, char_t* other) -> basic_string | allocation_failure | overflow {
+        fn operator+(this, char_t* other) -> basic_string | std::allocation_failure | std::overflow {
             basic_string result;
 
             @result.append(this) ?? void;
@@ -133,7 +132,7 @@ namespace std {
             return $result;
         }
 
-        fn push_back(mut this, char_t value) -> void | allocation_failure | overflow {
+        fn push_back(mut this, char_t value) -> void | std::allocation_failure | std::overflow {
             @this.append(&value, 1) ?? void;
         }
 
@@ -151,14 +150,12 @@ namespace std {
             this.length = 0;
         }
 
-        fn operator[](this, usize index) -> char_t& | out_of_range {
-            if (index >= this.length) { return out_of_range(index, this.length); }
+        fn operator[](this, usize index) -> char_t&  {
 
             return this.data[index];
         }
 
-        fn operator[](mut this, usize index) -> mut char_t& | out_of_range {
-            if (index >= this.length) { return out_of_range(index, this.length); }
+        fn operator[](mut this, usize index) -> mut char_t& {
 
             return this.data[index];
         }
@@ -169,21 +166,12 @@ namespace std {
 
         fn get(this) -> char_t* { return this.data; }
         fn get(mut this) -> mut char_t* { return this.data; }
-
       private:
         mut char_t* data;
         usize capacity;
         usize length;
     };
 
+
     export using string = basic_string<char>;
-
-    export fn operator+(char* lhs, string& rhs) -> string | allocation_failure | overflow {
-        string result;
-
-        @result.append(lhs) ?? void;
-        @result.append(rhs) ?? void;
-
-        return $result;
-    }
 }

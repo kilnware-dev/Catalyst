@@ -7,6 +7,7 @@
 namespace intermediate {
 
     struct InitializerListExpr {
+        static constexpr bool is_expression_node = true;
         std::vector<Expr::ID> elements;
 
         static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();

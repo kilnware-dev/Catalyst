@@ -762,7 +762,7 @@ namespace intermediate {
             }
             return std::nullopt;
         }
-        core::Result<TypeSyntax> parse_type_name(Parser&);
+        core::Result<TypeSyntax> parse_type_name(Parser&, bool stop_before_function_component = false);
         template <typename... Exprs>
         struct Dispatch;
 
@@ -892,7 +892,8 @@ namespace intermediate {
             return {};
         }
 
-        inline core::Result<TypeSyntax> parse_type_name(Parser& parser) {
+        inline core::Result<TypeSyntax> parse_type_name(Parser& parser, bool stop_before_function_component) {
+            const usize type_start = parser.current_span().offset;
             TypeSyntax type;
             bool is_const = false;
             bool is_mutable = false;
@@ -923,14 +924,24 @@ namespace intermediate {
                 return std::unexpected(token.error());
             }
             std::string spelling(parser.text(*token));
+            const usize type_name_start = token->offset;
+            usize type_name_end = token->offset + token->length;
+            frontend::Token final_type_name_component = *token;
             bool explicitly_qualified = false;
-            while (parser.match(frontend::Token::Kind::punc_coloncolon)) {
+            while (parser.check(frontend::Token::Kind::punc_coloncolon)) {
+                if (stop_before_function_component && parser.peek_kind(1) == frontend::Token::Kind::identifier &&
+                    parser.peek_kind(2) == frontend::Token::Kind::punc_lparen) {
+                    break;
+                }
+                parser.match(frontend::Token::Kind::punc_coloncolon);
                 auto component = parser.expect(frontend::Token::Kind::identifier);
                 if (!component) {
                     return std::unexpected(component.error());
                 }
                 spelling += "::";
                 spelling += parser.text(*component);
+                type_name_end = component->offset + component->length;
+                final_type_name_component = *component;
                 explicitly_qualified = true;
             }
             const core::BuiltinType builtin = core::find_builtin_type(spelling);
@@ -1008,6 +1019,8 @@ namespace intermediate {
                 return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
                                                    "Invalid qualifiers or declarator for intrinsic type " + type.name));
             }
+            type.span = parser.span_from(type_start);
+            type.name_span = {type_name_start, type_name_end - type_name_start, parser.span(final_type_name_component).file};
             return type;
         }
 
@@ -1573,8 +1586,20 @@ namespace intermediate {
         template <typename... Exprs>
         template <typename Node>
         usize Dispatch<Exprs...>::match_node(Parser& parser) {
-            const auto matched = match_rule(Node::grammar, parser, 0);
-            return matched.value_or(0);
+            if constexpr (requires { Node::match_declaration_prefix(parser); }) {
+                const auto matched = Node::match_declaration_prefix(parser);
+                return matched.value_or(0);
+            } else if constexpr ((grammar::role_mask_v<decltype(Node::grammar)> & grammar::declaration_role) != 0) {
+                // Keep nested template closers decomposed for the whole rule
+                // match so later sequence elements see offsets in the same
+                // token view as the template head.
+                auto template_angles = parser.template_angle_token_scope();
+                const auto matched = match_rule(Node::grammar, parser, 0);
+                return matched.value_or(0);
+            } else {
+                const auto matched = match_rule(Node::grammar, parser, 0);
+                return matched.value_or(0);
+            }
         }
 
         template <typename AST, typename State>
@@ -1663,6 +1688,7 @@ namespace intermediate {
 
         template <typename AST>
         core::Result<Expr::ID> parse_result_dispatch_suffix(Parser& parser, AST& ast, Expr::ID operand) {
+            const usize start = operand.span.file ? operand.span.offset : parser.current_span().offset;
             auto operator_token = parser.expect(frontend::Token::Kind::punc_questionquestion);
             if (!operator_token) {
                 return std::unexpected(operator_token.error());
@@ -1742,7 +1768,9 @@ namespace intermediate {
                 }
             }
 
-            return ast.template emplace<ResultDispatchExpr>(std::move(dispatch));
+            Expr::ID result = ast.template emplace<ResultDispatchExpr>(std::move(dispatch));
+            result.span = parser.span_from(start);
+            return result;
         }
 
         template <typename AST>
@@ -1812,10 +1840,12 @@ namespace intermediate {
                 }
             }
             if (cast_expression) {
+                const usize cast_start = parser.current_span().offset;
                 auto open = parser.expect(frontend::Token::Kind::punc_lparen);
                 if (!open) {
                     return std::unexpected(open.error());
                 }
+                const usize target_type_start = parser.current_span().offset;
                 auto target_type = parse_type_name(parser);
                 if (!target_type) {
                     return std::unexpected(target_type.error());
@@ -1828,7 +1858,8 @@ namespace intermediate {
                 if (!operand) {
                     return std::unexpected(operand.error());
                 }
-                left = ast.template emplace<CastExpr>(CastExpr{std::move(*target_type), *operand});
+                left = ast.template emplace<CastExpr>(CastExpr{std::move(*target_type), parser.span_from(target_type_start), *operand});
+                left->span = parser.span_from(cast_start);
             } else if (next_kind && (*next_kind == frontend::Token::Kind::punc_plus || *next_kind == frontend::Token::Kind::punc_minus ||
                                      *next_kind == frontend::Token::Kind::punc_plusplus || *next_kind == frontend::Token::Kind::punc_minusminus ||
                                      *next_kind == frontend::Token::Kind::punc_star || *next_kind == frontend::Token::Kind::punc_ampersand ||

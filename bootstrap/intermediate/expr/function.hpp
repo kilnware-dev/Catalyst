@@ -56,74 +56,131 @@ namespace intermediate {
         }
     } // namespace detail
 
-    inline bool FunctionDecl::matches_operator_prefix(detail::Parser& parser) {
+    inline std::optional<usize> FunctionDecl::operator_prefix_endpoint(detail::Parser& parser) {
         using Kind = frontend::Token::Kind;
         auto token_decomposition = parser.template_angle_token_scope();
         usize offset = 0;
-        if (parser.peek_kind() == Kind::kw_template) {
-            if (parser.peek_kind(1) != Kind::punc_lchevron) {
-                return false;
+        if (parser.peek_kind(offset) == Kind::kw_export) ++offset;
+        if (parser.peek_kind(offset) == Kind::kw_template) {
+            if (parser.peek_kind(offset + 1) != Kind::punc_lchevron) {
+                return std::nullopt;
             }
-            offset = 2;
-            usize nested_angle_depth = 0;
+            usize depth = 0;
             bool closed = false;
-            while (const auto kind = parser.peek_kind(offset)) {
+            for (usize cursor = offset + 1; const auto kind = parser.peek_kind(cursor); ++cursor) {
                 if (*kind == Kind::punc_lchevron) {
-                    ++nested_angle_depth;
+                    ++depth;
                 } else if (*kind == Kind::punc_rchevron) {
-                    if (nested_angle_depth == 0) {
-                        ++offset;
+                    if (--depth == 0) {
+                        offset = cursor + 1;
                         closed = true;
                         break;
                     }
-                    --nested_angle_depth;
                 }
-                ++offset;
             }
             if (!closed) {
-                return false;
+                return std::nullopt;
             }
         }
 
-        if (parser.peek_kind(offset) == Kind::kw_op) {
-            return true;
-        }
-        const auto is_operator_function = [&](usize function_offset) {
-            if (parser.peek_kind(function_offset) != Kind::kw_fn || parser.peek_kind(function_offset + 1) != Kind::identifier) {
-                return false;
+        if (parser.peek_kind(offset) == Kind::kw_requires) {
+            usize parentheses = 0;
+            usize brackets = 0;
+            usize braces = 0;
+            usize angles = 0;
+            bool found_declarator = false;
+            for (usize cursor = offset + 1; const auto kind = parser.peek_kind(cursor); ++cursor) {
+                if (parentheses == 0 && brackets == 0 && braces == 0 && angles == 0 &&
+                    (*kind == Kind::kw_fn || *kind == Kind::kw_op)) {
+                    offset = cursor;
+                    found_declarator = true;
+                    break;
+                }
+                switch (*kind) {
+                case Kind::punc_lparen: ++parentheses; break;
+                case Kind::punc_rparen: if (parentheses != 0) --parentheses; break;
+                case Kind::punc_lbracket: ++brackets; break;
+                case Kind::punc_rbracket: if (brackets != 0) --brackets; break;
+                case Kind::punc_lbrace: ++braces; break;
+                case Kind::punc_rbrace: if (braces != 0) --braces; break;
+                case Kind::punc_lchevron: ++angles; break;
+                case Kind::punc_rchevron: if (angles != 0) --angles; break;
+                case Kind::punc_semicolon:
+                    if (parentheses == 0 && brackets == 0 && braces == 0 && angles == 0) return std::nullopt;
+                    break;
+                default: break;
             }
-            const auto name = parser.peek_view(function_offset + 1);
-            return name && parser.text(name->token) == "operator";
-        };
-        if (is_operator_function(offset)) {
-            return true;
-        }
-        if (parser.peek_kind(offset) != Kind::kw_requires) {
-            return false;
+            }
+            if (!found_declarator) return std::nullopt;
         }
 
-        usize brace_depth = 0;
-        while (const auto kind = parser.peek_kind(offset)) {
-            if (brace_depth == 0) {
-                if (*kind == Kind::kw_op) {
-                    return true;
-                }
-                if (*kind == Kind::kw_fn) {
-                    return is_operator_function(offset);
-                }
-                if (*kind == Kind::punc_semicolon || *kind == Kind::punc_lbrace || *kind == Kind::kw_using || *kind == Kind::kw_class ||
-                    *kind == Kind::kw_concept) {
-                    return false;
-                }
-            }
-            if (*kind == Kind::punc_lbrace) {
-                ++brace_depth;
-            } else if (*kind == Kind::punc_rbrace && brace_depth != 0) {
-                --brace_depth;
-            }
-            ++offset;
+        if (parser.peek_kind(offset) == Kind::kw_op) return offset + 1;
+        if (parser.peek_kind(offset) != Kind::kw_fn || parser.peek_kind(offset + 1) != Kind::identifier) {
+            return std::nullopt;
         }
-        return false;
+        const auto name = parser.peek_view(offset + 1);
+        return name && parser.text(name->token) == "operator" ? std::optional<usize>{offset + 2} : std::nullopt;
+    }
+
+    inline std::optional<usize> FunctionDecl::match_declaration_prefix(detail::Parser& parser) {
+        using Kind = frontend::Token::Kind;
+        if (operator_prefix_endpoint(parser)) return std::nullopt;
+        auto token_decomposition = parser.template_angle_token_scope();
+        usize offset = 0;
+        if (parser.peek_kind(offset) == Kind::kw_export) ++offset;
+        if (parser.peek_kind(offset) == Kind::kw_template) {
+            if (parser.peek_kind(offset + 1) != Kind::punc_lchevron) return std::nullopt;
+            usize depth = 0;
+            bool closed = false;
+            for (usize cursor = offset + 1; const auto kind = parser.peek_kind(cursor); ++cursor) {
+                if (*kind == Kind::punc_lchevron) ++depth;
+                else if (*kind == Kind::punc_rchevron && --depth == 0) {
+                    offset = cursor + 1;
+                    closed = true;
+                    break;
+                }
+            }
+            if (!closed) return std::nullopt;
+        }
+        if (parser.peek_kind(offset) == Kind::kw_requires) {
+            usize parentheses = 0;
+            usize brackets = 0;
+            usize braces = 0;
+            usize angles = 0;
+            bool found_function = false;
+            for (usize cursor = offset + 1; const auto kind = parser.peek_kind(cursor); ++cursor) {
+                if (parentheses == 0 && brackets == 0 && braces == 0 && angles == 0 &&
+                    *kind == Kind::kw_fn) {
+                    offset = cursor;
+                    found_function = true;
+                    break;
+                }
+                switch (*kind) {
+                case Kind::punc_lparen: ++parentheses; break;
+                case Kind::punc_rparen: if (parentheses != 0) --parentheses; break;
+                case Kind::punc_lbracket: ++brackets; break;
+                case Kind::punc_rbracket: if (brackets != 0) --brackets; break;
+                case Kind::punc_lbrace: ++braces; break;
+                case Kind::punc_rbrace: if (braces != 0) --braces; break;
+                case Kind::punc_lchevron: ++angles; break;
+                case Kind::punc_rchevron: if (angles != 0) --angles; break;
+                case Kind::punc_semicolon:
+                    if (parentheses == 0 && brackets == 0 && braces == 0 && angles == 0) return std::nullopt;
+                    break;
+                default: break;
+                }
+            }
+            if (!found_function) return std::nullopt;
+        }
+        if (parser.peek_kind(offset) == Kind::kw_extern) {
+            if (parser.peek_kind(offset + 1) != Kind::string_literal) return std::nullopt;
+            offset += 2;
+        }
+        return parser.peek_kind(offset) == Kind::kw_fn ? std::optional<usize>{offset + 1} : std::nullopt;
+    }
+
+    inline bool FunctionDecl::matches_operator_prefix(detail::Parser& parser) {
+        return operator_prefix_endpoint(parser).has_value();
     }
     inline bool FunctionDecl::matches_special_prefix(detail::Parser& parser) {
         using Kind = frontend::Token::Kind;
@@ -230,6 +287,7 @@ namespace intermediate {
     template <typename AST>
     core::Result<Expr::ID> FunctionDecl::parse_operator(detail::Parser& parser, AST& ast, std::optional<FunctionDecl::Name> owner_class) {
         using Kind = frontend::Token::Kind;
+        const bool is_exported = parser.match(Kind::kw_export);
         if (parser.peek_kind() == Kind::kw_template) {
             return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
                                                "Template heads on operator declarations are not specified yet"));
@@ -269,6 +327,7 @@ namespace intermediate {
         if (modern && kind == Kind::identifier) {
             FunctionDecl conversion;
             conversion.owner_class = owner_class;
+            conversion.is_exported = is_exported;
             conversion.form = ConversionOperatorFunctionForm{};
             conversion.constraint = constraint;
             conversion.name_span = parser.span(*operation);
@@ -332,6 +391,7 @@ namespace intermediate {
         FunctionDecl function;
         function.form = call_operator ? FunctionForm{CallOperatorFunctionForm{}} : FunctionForm{TokenOperatorFunctionForm{kind}};
         function.owner_class = owner_class;
+        function.is_exported = is_exported;
         function.constraint = std::move(constraint);
         function.name_span = parser.span(*operation);
         std::string mangled_name = call_operator ? "__cinnabar_callop" : "__cinnabar_op_" + std::to_string(static_cast<unsigned>(kind));
@@ -479,6 +539,7 @@ namespace intermediate {
         FunctionDecl function;
         function.owner_class = owner_class;
         function.is_implicit = is_implicit;
+        function.is_exported = parser.match(frontend::Token::Kind::kw_export);
         auto template_scope = parser.template_parameter_scope();
         if (parser.match(frontend::Token::Kind::kw_template)) {
             using Kind = frontend::Token::Kind;
@@ -505,7 +566,6 @@ namespace intermediate {
             }
             function.constraint = std::move(*constraint);
         }
-        function.is_exported = parser.match(frontend::Token::Kind::kw_export);
         if (parser.match(frontend::Token::Kind::kw_extern)) {
             auto linkage = parser.expect(frontend::Token::Kind::string_literal);
             if (!linkage) {
@@ -523,15 +583,35 @@ namespace intermediate {
             return std::unexpected(keyword.error());
         }
 
-        auto name = parser.expect(frontend::Token::Kind::identifier);
-        if (!name) {
-            return std::unexpected(name.error());
+        frontend::Token function_name{};
+        if (owner_class) {
+            auto name = parser.expect(frontend::Token::Kind::identifier);
+            if (!name) {
+                return std::unexpected(name.error());
+            }
+            function_name = *name;
+        } else {
+            const frontend::Token first_name = parser.peek();
+            auto declarator_prefix = detail::parse_type_name(parser, true);
+            if (!declarator_prefix) {
+                return std::unexpected(declarator_prefix.error());
+            }
+            if (parser.match(frontend::Token::Kind::punc_coloncolon)) {
+                function.type_associated_owner = std::move(*declarator_prefix);
+                auto name = parser.expect(frontend::Token::Kind::identifier);
+                if (!name) {
+                    return std::unexpected(name.error());
+                }
+                function_name = *name;
+            } else {
+                function_name = first_name;
+            }
         }
-        function.name = owner_class ? name->text : parser.qualify_symbol(name->text);
+        function.name = owner_class ? function_name.text : parser.qualify_symbol(function_name.text);
         if (function.c_linkage) {
-            function.c_linkage_name = name->text;
+            function.c_linkage_name = function_name.text;
         }
-        function.name_span = parser.span(*name);
+        function.name_span = parser.span(function_name);
 
         auto open_paren = parser.expect(frontend::Token::Kind::punc_lparen);
         if (!open_paren) {
@@ -760,8 +840,12 @@ namespace intermediate {
         return ast.template emplace<FunctionDecl>(std::move(function));
     }
 struct OperatorDecl {
-    static constexpr auto grammar = grammar::declaration(grammar::token<frontend::Token::Kind::kw_op>());
+    static constexpr auto grammar = grammar::declaration(grammar::alternative(grammar::token<frontend::Token::Kind::kw_op>(),
+                                                                               grammar::token<frontend::Token::Kind::kw_fn>()));
 
+    static std::optional<usize> match_declaration_prefix(detail::Parser& parser) {
+        return FunctionDecl::operator_prefix_endpoint(parser);
+    }
     static bool matches_special_prefix(detail::Parser& parser) { return FunctionDecl::matches_operator_prefix(parser); }
 
     template <typename AST>

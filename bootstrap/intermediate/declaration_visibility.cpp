@@ -22,7 +22,8 @@ namespace intermediate {
 
     void DeclarationCatalog::append_type_use(const TypeSyntax& type, core::SourceSpan span, bool requires_definition,
                                              std::vector<DeclaredTypeUse>& result) {
-        result.push_back(DeclaredTypeUse{type, span, requires_definition});
+        result.push_back(DeclaredTypeUse{type, type.name_span.length != 0 ? type.name_span : (type.span.length != 0 ? type.span : span),
+                                         requires_definition});
     }
 
     bool DeclarationCatalog::pending_before(const PendingOccurrence& left, const PendingOccurrence& right) {
@@ -147,6 +148,9 @@ namespace intermediate {
         }
 
         void collect_function_type_uses(const FunctionDecl& declaration, std::vector<DeclaredTypeUse>& type_uses) const {
+            if (declaration.type_associated_owner) {
+                DeclarationCatalog::append_type_use(*declaration.type_associated_owner, declaration.name_span, false, type_uses);
+            }
             DeclarationCatalog::append_type_use(declaration.return_type, declaration.name_span, false, type_uses);
             for (const TypeSyntax& alternative : declaration.return_alternatives) {
                 DeclarationCatalog::append_type_use(alternative, declaration.name_span, false, type_uses);
