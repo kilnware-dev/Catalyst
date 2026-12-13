@@ -2,6 +2,7 @@
 
 #include "intermediate/grammar/declaration_rules.hpp"
 #include "intermediate/grammar/source_directive_plan.hpp"
+#include "intermediate/grammar/statement_rules.hpp"
 
 #include <stdexcept>
 
@@ -40,7 +41,10 @@ namespace intermediate::grammar {
         schemas.push_back(unresolved_rule(TypeTag::rule_id, "type", "the complete Cinnabar type grammar is not installed"));
         schemas.push_back(unresolved_rule(TypeNameTag::rule_id, "type-name", "the current type-name recognizer is not a complete type grammar"));
         schemas.push_back(unresolved_rule(QualifiedNameTag::rule_id, "qualified-name", "the complete qualified-name production is not installed"));
-        schemas.push_back(unresolved_rule(CompoundBlockTag::rule_id, "compound-block", "the plan-driven statement grammar is not installed"));
+        schemas.push_back(unresolved_rule(ConstantExpressionTag::rule_id, "constant-expression", "the constant-expression grammar is not installed"));
+        schemas.push_back(
+            unresolved_rule(VariableDeclarationTag::rule_id, "variable-declaration", "the shared variable-declaration grammar is not installed"));
+        schemas.push_back(unresolved_rule(InitDeclaratorTag::rule_id, "init-declarator", "the shared init-declarator grammar is not installed"));
 
         schemas.push_back(schema_for(ProductionId{ConstraintExpressionTag::rule_id}, "constraint-expression", constraint_disjunction,
                                      ProductionCompleteness::complete));
@@ -94,6 +98,19 @@ namespace intermediate::grammar {
         schemas.push_back(
             schema_for(class_declaration_production, "class-declaration", class_declaration_rule, ProductionCompleteness::incomplete,
                        "class forward/definition actions, bases, constraints, members, and semantic registration have no typed lowerer"));
+        schemas.push_back(schema_for(ProductionId{CompoundBlockTag::rule_id}, "compound-block", compound_block_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "statement children and scope/lifetime lowering are incomplete; recursive dependencies remain nonselectable"));
+        schemas.push_back(schema_for(ProductionId{StatementTag::rule_id}, "statement", statement_rule, ProductionCompleteness::incomplete,
+                                     "all statement child plans, lookup-sensitive declaration selection, and typed lowerers remain incomplete"));
+        schemas.push_back(schema_for(ProductionId{ForInitializerTag::rule_id}, "for-initializer", for_initializer_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "type/expression/init-declarator dependencies, per-declarator scope updates, and lowerers remain incomplete"));
+        schemas.push_back(schema_for(ProductionId{CaseLabelStatementTag::rule_id}, "case-label-statement", case_label_statement_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "constant-expression validation, nearest-switch binding, CFG entry, and scope checks remain incomplete"));
+        schemas.push_back(schema_for(ProductionId{JumpStatementTag::rule_id}, "jump-statement", jump_statement_rule, ProductionCompleteness::complete,
+                                     "syntax only; loop/switch legality is checked by semantic analysis"));
 
         SyntaxPlanCatalog plan_schemas(std::move(schemas));
         if (!plan_schemas.valid()) {
@@ -121,6 +138,12 @@ namespace intermediate::grammar {
                                                    {ContainmentContext::file_scope, ContainmentContext::namespace_body}});
         descriptors.push_back(
             ProductionDescriptor{class_member_production, "class-member", {SelectionRole::member_declaration}, {ContainmentContext::class_body}});
+        descriptors.push_back(
+            ProductionDescriptor{ProductionId{StatementTag::rule_id}, "statement", {SelectionRole::statement}, {ContainmentContext::function_body}});
+        descriptors.push_back(ProductionDescriptor{
+            ProductionId{ForInitializerTag::rule_id}, "for-initializer", {SelectionRole::for_initializer}, {ContainmentContext::function_body}});
+        descriptors.push_back(ProductionDescriptor{
+            ProductionId{JumpStatementTag::rule_id}, "jump-statement", {SelectionRole::statement}, {ContainmentContext::function_body}});
 
         GrammarCatalog catalog(std::move(descriptors), std::move(plan_schemas));
         if (!catalog.valid()) {

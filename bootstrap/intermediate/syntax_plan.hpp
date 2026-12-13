@@ -275,7 +275,7 @@ namespace intermediate {
             }
             bool valid_references = true;
             bool valid_source_lease = true;
-            const auto prior_node = [&](ID id) { return id && id.index() <= _nodes.size(); };
+            const auto prior_node = [&](ID id) { return id && id.index() < _nodes.size(); };
             std::visit(
                 [&](const auto& content) {
                     using Content = std::remove_cvref_t<decltype(content)>;
@@ -315,10 +315,10 @@ namespace intermediate {
         }
 
         const SyntaxPlanNode* find(ID id) const noexcept {
-            if (!id || id.index() == 0 || id.index() > _nodes.size()) {
+            if (!id || id.index() >= _nodes.size()) {
                 return nullptr;
             }
-            return &_nodes[id.index() - 1];
+            return &_nodes[id.index()];
         }
 
         const SyntaxPlanNode& get(ID id) const {

@@ -114,6 +114,27 @@ namespace intermediate::grammar {
     struct SourceDirectiveTag {
         static constexpr std::uint32_t rule_id = 0x3000B;
     };
+    struct StatementTag {
+        static constexpr std::uint32_t rule_id = 0x30019;
+    };
+    struct ForInitializerTag {
+        static constexpr std::uint32_t rule_id = 0x3001A;
+    };
+    struct CaseLabelStatementTag {
+        static constexpr std::uint32_t rule_id = 0x3001B;
+    };
+    struct JumpStatementTag {
+        static constexpr std::uint32_t rule_id = 0x3001F;
+    };
+    struct ConstantExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3001C;
+    };
+    struct VariableDeclarationTag {
+        static constexpr std::uint32_t rule_id = 0x3001D;
+    };
+    struct InitDeclaratorTag {
+        static constexpr std::uint32_t rule_id = 0x3001E;
+    };
     struct TemplateAngleContextTag {};
     template <typename RuleTag>
     struct Nonterminal {
@@ -191,6 +212,13 @@ namespace intermediate::grammar {
     constexpr auto constraint_primary() { return ConstraintPrimary{}; }
     constexpr auto operation_requirement() { return OperationRequirement{}; }
     constexpr auto source_directive() { return SourceDirective{}; }
+    constexpr auto statement() { return Nonterminal<StatementTag>{}; }
+    constexpr auto for_initializer() { return RuleRef<ForInitializerTag>{}; }
+    constexpr auto case_label_statement() { return RuleRef<CaseLabelStatementTag>{}; }
+    constexpr auto jump_statement() { return RuleRef<JumpStatementTag>{}; }
+    constexpr auto constant_expression() { return RuleRef<ConstantExpressionTag>{}; }
+    constexpr auto variable_declaration() { return RuleRef<VariableDeclarationTag>{}; }
+    constexpr auto init_declarator_reference() { return RuleRef<InitDeclaratorTag>{}; }
     template <frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename Rule>
     constexpr auto delimited_list(Rule rule) {
         return DelimitedList<Rule, Separator, Terminator, true>{rule};

@@ -139,6 +139,10 @@ namespace intermediate::ir {
         struct Instruction {
             struct Constant {
                 Value::ID result;
+                // V1 uses this only for fixed-width, byte-aligned integers. Bytes
+                // are the canonical value bit pattern, least-significant first;
+                // signed values use the Cinnabar two's-complement width. This is
+                // not a target memory image. Producers validate type and width.
                 std::vector<u08> representation;
             };
 

@@ -53,6 +53,8 @@ add_executable(semantic_fact_context_check EXCLUDE_FROM_ALL
     "bootstrap/core/arena_allocator.cpp"
     "bootstrap/core/string_interner.cpp"
     "bootstrap/intermediate/constant_expression.cpp"
+    "bootstrap/intermediate/ir/body_verifier.cpp"
+    "bootstrap/intermediate/ir/program.cpp"
     "bootstrap/frontend/lexer.cpp"
 )
 target_compile_features(semantic_fact_context_check PRIVATE cxx_std_23)
