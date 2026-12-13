@@ -1,5 +1,7 @@
 #include "frontend/lexer.hpp"
 #include "intermediate/cinnabar_ast.hpp"
+#include "intermediate/expr/function_decl.hpp"
+#include "intermediate/grammar/catalog.hpp"
 #include "intermediate/grammar/matcher.hpp"
 #include "intermediate/grammar/statement_rules.hpp"
 #include "intermediate/grammar/syntax_schema.hpp"
@@ -44,7 +46,7 @@ namespace {
 
     struct LookupFact {
         LookupFactKind kind = LookupFactKind::error;
-        std::optional<FunctionDeclId> declaration;
+        std::optional<FunctionDecl::ID> declaration;
         std::vector<frontend::SourceFile::ID> dependencies;
 
         bool operator==(const LookupFact&) const = default;
@@ -81,7 +83,7 @@ namespace {
 
     struct SemanticOwner {
         SemanticOwnerId _id;
-        FunctionDeclId _source_declaration;
+        FunctionDecl::ID _source_declaration;
     };
 
     struct LookupSnapshot {
@@ -93,8 +95,8 @@ namespace {
         std::vector<frontend::SourceFile::ID> _registered_sources;
         std::vector<frontend::SourceFile::ID> _pending_sources;
         std::vector<frontend::SourceFile::ID> _imported_sources;
-        std::vector<FunctionDeclId> _lexical_declarations;
-        std::optional<FunctionDeclId> _class_owner;
+        std::vector<FunctionDecl::ID> _lexical_declarations;
+        std::optional<FunctionDecl::ID> _class_owner;
         MemberAccess _class_access = MemberAccess::none;
         std::vector<TemplateParameterId> _binders;
     };
@@ -134,7 +136,7 @@ namespace {
 
         SessionId session_id() const noexcept { return SessionId{&_owner_token, 1}; }
 
-        SemanticOwnerId add_owner(FunctionDeclId source_declaration) {
+        SemanticOwnerId add_owner(FunctionDecl::ID source_declaration) {
             if (!is_function(source_declaration)) {
                 return {};
             }
@@ -152,7 +154,7 @@ namespace {
             return id;
         }
 
-        std::optional<FunctionDeclId> source_declaration(SemanticOwnerId id) const {
+        std::optional<FunctionDecl::ID> source_declaration(SemanticOwnerId id) const {
             if (!valid_owner(id)) {
                 return std::nullopt;
             }
@@ -171,7 +173,7 @@ namespace {
                 snapshot._lookup_point.file != snapshot._lexical_source || snapshot._source_graph_revision == 0) {
                 return {};
             }
-            const FunctionDeclId owner_declaration = _owners[snapshot._lexical_owner._value - 1]._source_declaration;
+            const FunctionDecl::ID owner_declaration = _owners[snapshot._lexical_owner._value - 1]._source_declaration;
             if (_ast.pool<FunctionDecl>().at(owner_declaration.index()).name_span.file != snapshot._lexical_source) {
                 return {};
             }
@@ -203,9 +205,9 @@ namespace {
             }
             const LookupSnapshot& snapshot = _snapshots[key._snapshot._value - 1];
             const NameExpr& occurrence = _ast.get<NameExpr>(key._occurrence);
-            std::vector<FunctionDeclId> matches;
+            std::vector<FunctionDecl::ID> matches;
             for (usize index = 0; index < _ast.pool<FunctionDecl>().size(); ++index) {
-                const FunctionDeclId candidate{static_cast<u32>(index + 1)};
+                const FunctionDecl::ID candidate{static_cast<u32>(index + 1)};
                 const FunctionDecl& declaration = _ast.pool<FunctionDecl>().at(index);
                 const bool source_registered = std::find(snapshot._registered_sources.begin(), snapshot._registered_sources.end(),
                                                          declaration.name_span.file) != snapshot._registered_sources.end();
@@ -241,7 +243,7 @@ namespace {
         }
 
       private:
-        bool is_function(FunctionDeclId id) const noexcept { return id && id.index() < _ast.pool<FunctionDecl>().size(); }
+        bool is_function(FunctionDecl::ID id) const noexcept { return id && id.index() < _ast.pool<FunctionDecl>().size(); }
 
         bool valid_owner(SemanticOwnerId id) const noexcept { return id._owner == &_owner_token && id && id._value <= _owners.size(); }
 
@@ -250,11 +252,11 @@ namespace {
                    std::find_if(_sources.begin(), _sources.end(), [&](const ParsedSourceFile& source) { return source._id == id; }) != _sources.end();
         }
 
-        std::optional<FunctionDeclId> declaration_in_source(frontend::Token::Symbol name, frontend::SourceFile::ID source) const {
+        std::optional<FunctionDecl::ID> declaration_in_source(frontend::Token::Symbol name, frontend::SourceFile::ID source) const {
             for (usize index = 0; index < _ast.pool<FunctionDecl>().size(); ++index) {
                 const FunctionDecl& declaration = _ast.pool<FunctionDecl>().at(index);
                 if (declaration.name == name && declaration.name_span.file == source) {
-                    return FunctionDeclId{static_cast<u32>(index + 1)};
+                    return FunctionDecl::ID{static_cast<u32>(index + 1)};
                 }
             }
             return std::nullopt;
@@ -379,7 +381,7 @@ namespace {
             mix(result, declaration.object_is_mutable);
             mix(result, declaration.is_implicit);
             mix(result, declaration.form.index());
-            mix(result, declaration.template_origin ? FunctionDeclId::Hash{}(*declaration.template_origin) : 0);
+            mix(result, declaration.template_origin ? FunctionDecl::ID::Hash{}(*declaration.template_origin) : 0);
             mix(result, declaration.declaration_entity ? FunctionEntity::ID::Hash{}(*declaration.declaration_entity) : 0);
             mix(result, declaration.owner_class ? StringInterner::Symbol::Hash{}(*declaration.owner_class) : 0);
             mix(result, declaration.c_linkage_name ? StringInterner::Symbol::Hash{}(declaration.c_linkage_name) : 0);
@@ -483,19 +485,31 @@ namespace {
         GrammarContextArena contexts;
         const GrammarContextId grammar_context = contexts.append(GrammarContext{LookupContextId{1}, false});
         const grammar::ImmutableTokenViewReader token_reader(source_owner->_tokens, source_owner->_source_id, lease, contexts);
+        const auto schema = grammar::make_syntax_schema(ProductionId{grammar::JumpStatementTag::rule_id}, "jump-statement",
+                                                        grammar::jump_statement_rule, ProductionCompleteness::complete);
+        if (!schema) {
+            return false;
+        }
+        const grammar::GrammarCatalog grammar_catalog({grammar::ProductionDescriptor{ProductionId{grammar::JumpStatementTag::rule_id},
+                                                                                     "jump-statement",
+                                                                                     {grammar::SelectionRole::statement},
+                                                                                     {grammar::ContainmentContext::function_body}}},
+                                                      SyntaxPlanCatalog({schema.production}));
         grammar::PlanMatcher matcher(
-            arena, contexts, [&](const TokenCursor& cursor, GrammarContextId context) { return token_reader(cursor, context); },
-            [](std::type_index, const TokenCursor&, GrammarContextId, LookupContextId) { return std::vector<grammar::RecognizedNonterminal>{}; },
+            arena, contexts, grammar_catalog, [&](const TokenCursor& cursor, GrammarContextId context) { return token_reader(cursor, context); },
             [&](const TokenCursor& cursor) { return token_reader.point_span(cursor); });
-        const grammar::MatchResult matched = matcher.match(grammar::jump_statement_rule, token_reader.begin(), grammar_context, LookupContextId{1});
+        const grammar::MatchResult matched = matcher.match_production(ProductionId{grammar::JumpStatementTag::rule_id}, grammar::jump_statement_rule,
+                                                                      token_reader.begin(), grammar_context, LookupContextId{1});
+        const std::span<const grammar::MatchAlternative> alternatives = matched.candidate_alternatives();
         const usize eof_index = source_owner->_tokens.size() - 1;
-        const auto exact = std::find_if(matched.alternatives.begin(), matched.alternatives.end(), [&](const grammar::MatchAlternative& alternative) {
+        const auto exact = std::find_if(alternatives.begin(), alternatives.end(), [&](const grammar::MatchAlternative& alternative) {
             return alternative.endpoint.raw_token_index == eof_index;
         });
-        const usize exact_count = static_cast<usize>(
-            std::count_if(matched.alternatives.begin(), matched.alternatives.end(),
-                          [&](const grammar::MatchAlternative& alternative) { return alternative.endpoint.raw_token_index == eof_index; }));
-        if (matched.resource_exhausted || should_parse != (exact != matched.alternatives.end()) || (should_parse && exact_count != 1)) {
+        const usize exact_count =
+            static_cast<usize>(std::count_if(alternatives.begin(), alternatives.end(), [&](const grammar::MatchAlternative& alternative) {
+                return alternative.endpoint.raw_token_index == eof_index;
+            }));
+        if (matched.exhausted() || should_parse != (exact != alternatives.end()) || (should_parse && exact_count != 1)) {
             return false;
         }
         if (!should_parse) {
@@ -517,12 +531,7 @@ namespace {
         if (forward_reference.status != SyntaxPlanArena::AppendResult::Status::invalid_reference) {
             return false;
         }
-        const auto schema = grammar::make_syntax_schema(ProductionId{grammar::JumpStatementTag::rule_id}, "jump-statement",
-                                                        grammar::jump_statement_rule, ProductionCompleteness::complete);
-        if (!schema) {
-            return false;
-        }
-        SyntaxPlanCatalog catalog({schema.production});
+        const SyntaxPlanCatalog& catalog = grammar_catalog.schemas();
         const SyntaxPlanNode& root = arena.get(exact->plan);
         const auto appended = arena.append(SyntaxPlanNode{
             SyntaxPlanNode::Production{ProductionId{grammar::JumpStatementTag::rule_id}, LookupContextId{1}, root.source_span, {exact->plan}},
@@ -545,9 +554,9 @@ namespace {
         return left.kind == right.kind && left.index == right.index && same_span(left.span, right.span);
     }
 
-    std::optional<Expr::ID> function_syntax_id(const CinnabarAST& ast, FunctionDeclId function) {
+    std::optional<Expr::ID> function_syntax_id(const CinnabarAST& ast, FunctionDecl::ID function) {
         for (const Expr::ID declaration : ast.top_level_declarations) {
-            if (ast.is<FunctionDecl>(declaration) && FunctionDeclId{static_cast<u32>(declaration.index.index() + 1)} == function) {
+            if (ast.is<FunctionDecl>(declaration) && FunctionDecl::ID{static_cast<u32>(declaration.index.index() + 1)} == function) {
                 return declaration;
             }
         }
@@ -557,7 +566,7 @@ namespace {
     struct ScalarReturnContext {
         SemanticContextId _semantic_context;
         SemanticOwnerId _semantic_owner;
-        FunctionDeclId _source_function;
+        FunctionDecl::ID _source_function;
         ir::Type::ID _return_type;
         ir::FunctionInstance::ID _instance;
     };
@@ -622,12 +631,12 @@ namespace {
         return body;
     }
 
-    std::optional<FunctionDeclId> find_function(const CinnabarAST& ast, const StringInterner& interner, std::string_view name,
-                                                frontend::SourceFile::ID source) {
+    std::optional<FunctionDecl::ID> find_function(const CinnabarAST& ast, const StringInterner& interner, std::string_view name,
+                                                  frontend::SourceFile::ID source) {
         for (usize index = 0; index < ast.pool<FunctionDecl>().size(); ++index) {
             const FunctionDecl& function = ast.pool<FunctionDecl>().at(index);
             if (interner.find(function.name) == name && function.name_span.file == source) {
-                return FunctionDeclId{static_cast<u32>(index + 1)};
+                return FunctionDecl::ID{static_cast<u32>(index + 1)};
             }
         }
         return std::nullopt;

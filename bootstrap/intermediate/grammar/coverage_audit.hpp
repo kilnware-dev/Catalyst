@@ -8,6 +8,8 @@
 
 namespace intermediate::grammar {
 
+    class PlanLowererRegistry;
+
     struct PlanLowererActionId {
         std::uint32_t value{};
         constexpr auto operator<=>(const PlanLowererActionId&) const = default;
@@ -34,12 +36,6 @@ namespace intermediate::grammar {
     struct AstOutputNode {
         std::uint32_t node_kind{};
         std::string_view node_name;
-    };
-
-    struct PlanLowererAuditEntry {
-        PlanLowererActionId action;
-        ProductionId production;
-        std::span<const std::uint32_t> output_node_kinds;
     };
 
     enum class GrammarAuditState : unsigned char { ready, incomplete, unresolved, resource_limit, missing, invalid };
@@ -69,9 +65,8 @@ namespace intermediate::grammar {
         std::span<const AuditedSourceRoute> source_routes;
         std::span<const AstOutputNode> ast_nodes;
         std::span<const AstOutputAuditEntry> ast_outputs;
-        // nullopt means no typed registration table exists. A present span is
-        // a read-only projection of actual callable registrations.
-        std::optional<std::span<const PlanLowererAuditEntry>> plan_lowerers;
+        // Null means that no finalized typed registration table is available.
+        const PlanLowererRegistry* plan_lowerers = nullptr;
     };
 
     struct ParserCoverageAuditReport {

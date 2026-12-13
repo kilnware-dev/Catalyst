@@ -1,6 +1,7 @@
 #pragma once
 
 #include "intermediate/expr/argument.hpp"
+#include "intermediate/expr/function_decl.hpp"
 #include "intermediate/parser.hpp"
 
 #include <optional>
@@ -17,7 +18,7 @@ namespace intermediate {
         AccessRequest receiver_access = AccessRequest::ordinary;
         std::optional<core::SourceSpan> receiver_access_marker;
         ArgumentList arguments;
-        std::optional<FunctionDeclId> selected_function;
+        std::optional<FunctionDecl::ID> selected_function;
 
         static constexpr auto grammar = grammar::token<Kind::none>();
     };
@@ -97,8 +98,8 @@ namespace intermediate {
         core::SourceSpan callee_span{};
         bool explicitly_qualified = false;
         ArgumentList arguments;
-        std::optional<FunctionDeclId> selected_function;
-        std::optional<FunctionDeclId> selected_constructor_id;
+        std::optional<FunctionDecl::ID> selected_function;
+        std::optional<FunctionDecl::ID> selected_constructor_id;
         std::optional<TypeSyntax> resolved_return_type;
 
         static constexpr auto grammar = grammar::expression(

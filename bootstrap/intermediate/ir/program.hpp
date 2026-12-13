@@ -22,7 +22,7 @@ namespace intermediate::ir {
         std::vector<Function> functions;
         std::vector<FunctionInstance> function_instances;
         std::vector<TypedExpression> typed_expressions;
-        std::unordered_map<FunctionDeclId, ConstraintFormula, FunctionDeclId::Hash> resolved_function_constraints;
+        std::unordered_map<FunctionDecl::ID, ConstraintFormula, FunctionDecl::ID::Hash> resolved_function_constraints;
 
         Type::ID intern_type(Type type) {
             if (const auto existing = _type_ids.find(type); existing != _type_ids.end()) {
@@ -191,7 +191,7 @@ namespace intermediate::ir {
             return true;
         }
 
-        const Function* find_function(FunctionDeclId id) const {
+        const Function* find_function(FunctionDecl::ID id) const {
             if (!id) {
                 return nullptr;
             }
@@ -202,7 +202,7 @@ namespace intermediate::ir {
             return &functions[index];
         }
 
-        std::optional<FunctionInstance::ID> get_or_create_function_instance(FunctionInstanceKey key, FunctionDeclId source_declaration);
+        std::optional<FunctionInstance::ID> get_or_create_function_instance(FunctionInstanceKey key, FunctionDecl::ID source_declaration);
 
         FunctionInstance* find_function_instance(FunctionInstance::ID id) {
             if (!id || id.index() >= function_instances.size()) {

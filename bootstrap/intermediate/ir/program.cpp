@@ -4,7 +4,7 @@
 
 namespace intermediate::ir {
 
-    std::optional<FunctionInstance::ID> Program::get_or_create_function_instance(FunctionInstanceKey key, FunctionDeclId source_declaration) {
+    std::optional<FunctionInstance::ID> Program::get_or_create_function_instance(FunctionInstanceKey key, FunctionDecl::ID source_declaration) {
         if (!key.entity || !source_declaration) {
             return std::nullopt;
         }

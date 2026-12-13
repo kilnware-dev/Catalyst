@@ -4,6 +4,7 @@
 #include "core/diagnostic.hpp"
 #include "core/integer_type.hpp"
 #include "frontend/token.hpp"
+#include "grammar/expression_rules.hpp"
 #include "grammar/grammar.hpp"
 #include "grammar/matcher.hpp"
 #include "intermediate/expr/argument.hpp"

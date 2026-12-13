@@ -23,7 +23,7 @@ namespace intermediate {
     };
 
     struct ArrayElementInitializationPlan {
-        FunctionDeclId constructor_id;
+        FunctionDecl::ID constructor_id;
         ArgumentList arguments;
     };
 
@@ -35,8 +35,8 @@ namespace intermediate {
         core::SourceSpan name_span{};
         std::optional<Expr::ID> initializer;
         bool is_inferred = false;
-        std::optional<FunctionDeclId> selected_constructor_id;
-        std::optional<FunctionDeclId> selected_array_element_constructor_id;
+        std::optional<FunctionDecl::ID> selected_constructor_id;
+        std::optional<FunctionDecl::ID> selected_array_element_constructor_id;
         std::vector<ArrayElementInitializationPlan> array_element_initialization_plan;
 
         static constexpr auto grammar = grammar::declaration_statement(grammar::alternative(

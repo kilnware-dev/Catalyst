@@ -83,12 +83,17 @@ namespace intermediate::template_detail {
     };
 
     struct SyntaxGraphTypeUse {
+        using ID = identifier<SyntaxGraphTypeUse>;
+
+        // IDs are one-based and valid only inside the snapshot that contains them.
+        ID id;
         Expr::ID owner;
         TemplateParameterId binder;
-        core::SourceSpan span;
+        // The walker does not currently carry type-token spans, so this is the owner node's span.
+        core::SourceSpan owner_span;
         bool pack_expansion = false;
         bool operator==(const SyntaxGraphTypeUse& other) const noexcept {
-            return same_syntax_id(owner, other.owner) && binder == other.binder && same_source_span(span, other.span) &&
+            return id == other.id && same_syntax_id(owner, other.owner) && binder == other.binder && same_source_span(owner_span, other.owner_span) &&
                    pack_expansion == other.pack_expansion;
         }
     };
@@ -129,6 +134,15 @@ namespace intermediate::template_detail {
         std::vector<SyntaxGraphReference> references;
         std::vector<SyntaxGraphProvenance> provenance;
         std::vector<SyntaxGraphConstraint> constraints;
+
+        const SyntaxGraphTypeUse* find_type_use(SyntaxGraphTypeUse::ID id) const noexcept {
+            if (!id || id.index() >= type_uses.size()) {
+                return nullptr;
+            }
+            const SyntaxGraphTypeUse& use = type_uses[id.index()];
+            return use.id == id ? &use : nullptr;
+        }
+
         bool operator==(const SyntaxGraphSnapshot& other) const noexcept {
             return same_syntax_id(root, other.root) && nodes == other.nodes && edges == other.edges && binders == other.binders &&
                    type_uses == other.type_uses && references == other.references && provenance == other.provenance &&

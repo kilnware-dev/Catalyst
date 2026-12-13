@@ -3,6 +3,7 @@
 #include "core/identifier.hpp"
 #include "intermediate/ast.hpp"
 #include "intermediate/declaration_identity.hpp"
+#include "intermediate/expr/function_decl.hpp"
 
 #include <functional>
 #include <memory>
@@ -156,7 +157,7 @@ namespace intermediate::ir {
     };
 
     struct ClassDestructionPlan {
-        std::optional<FunctionDeclId> destructor;
+        std::optional<FunctionDecl::ID> destructor;
         // Children are stored in the order they are destroyed after the class destructor.
         std::vector<DestructionSubobject> subobjects;
         bool requires_destruction = false;
@@ -199,7 +200,7 @@ namespace intermediate::ir {
     using FunctionContract = std::variant<OrdinaryResultContract, ConstructorContract>;
 
     struct Function {
-        FunctionDeclId id;
+        FunctionDecl::ID id;
         Expr::ID syntax_declaration;
         std::optional<FunctionEntity::ID> entity;
         bool is_template = false;

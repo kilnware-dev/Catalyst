@@ -1,4 +1,5 @@
 #include "intermediate/grammar/coverage_audit.hpp"
+#include "intermediate/grammar/plan_lowerer.hpp"
 
 #include <algorithm>
 #include <map>
@@ -70,8 +71,9 @@ namespace intermediate::grammar {
             report.grammar_complete = false;
             return report;
         }
+        const bool lowerer_registry_available = input.plan_lowerers != nullptr && input.plan_lowerers->sealed();
         if (input.ast_nodes.size() > maximum_productions || input.ast_outputs.size() > maximum_productions ||
-            (input.plan_lowerers && input.plan_lowerers->size() > maximum_productions)) {
+            (lowerer_registry_available && input.plan_lowerers->registrations().size() > maximum_productions)) {
             report.errors.emplace_back("An audit inventory exceeds the audit resource limit");
             report.lowerers_complete = false;
             return report;
@@ -81,13 +83,13 @@ namespace intermediate::grammar {
             report.grammar_complete = false;
             report.lowerers_complete = false;
         }
-        if (!input.plan_lowerers) {
+        if (!lowerer_registry_available) {
             report.lowerers_complete = false;
         }
 
         std::set<ProductionId> route_ids;
-        std::map<ProductionId, std::vector<const PlanLowererAuditEntry*>> lowerers_by_production;
-        std::map<PlanLowererActionId, const PlanLowererAuditEntry*> lowerers_by_action;
+        std::map<ProductionId, std::vector<const PlanLowererRegistration*>> lowerers_by_production;
+        std::map<PlanLowererActionId, std::vector<const PlanLowererRegistration*>> lowerers_by_action;
         std::map<std::uint32_t, const AstOutputNode*> nodes_by_kind;
         std::map<std::uint32_t, const AstOutputAuditEntry*> outputs_by_kind;
 
@@ -101,15 +103,17 @@ namespace intermediate::grammar {
             report.grammar_complete = false;
         }
 
-        const std::span<const PlanLowererAuditEntry> lowerer_table = input.plan_lowerers.value_or(std::span<const PlanLowererAuditEntry>{});
-        for (const PlanLowererAuditEntry& lowerer : lowerer_table) {
+        const std::span<const PlanLowererRegistration> lowerer_table =
+            lowerer_registry_available ? input.plan_lowerers->registrations() : std::span<const PlanLowererRegistration>{};
+        for (const PlanLowererRegistration& lowerer : lowerer_table) {
             const ProductionSchema* schema = catalog.schemas().find(lowerer.production);
-            if (lowerer.action.value == 0 || lowerer.production.value == 0 || schema == nullptr || !route_ids.contains(lowerer.production) ||
-                !lowerers_by_action.emplace(lowerer.action, &lowerer).second) {
-                report.errors.emplace_back("The typed lowerer table contains an unknown or duplicate registration");
+            if (lowerer.action.value == 0 || lowerer.production.value == 0 || schema == nullptr || lowerer.handler == nullptr ||
+                !route_ids.contains(lowerer.production) || lowerers_by_production.contains(lowerer.production)) {
+                report.errors.emplace_back("The typed lowerer table contains an unknown or duplicate production registration");
                 report.lowerers_complete = false;
                 continue;
             }
+            lowerers_by_action[lowerer.action].push_back(&lowerer);
             lowerers_by_production[lowerer.production].push_back(&lowerer);
         }
 
@@ -131,7 +135,7 @@ namespace intermediate::grammar {
             }
         }
 
-        for (const PlanLowererAuditEntry& lowerer : lowerer_table) {
+        for (const PlanLowererRegistration& lowerer : lowerer_table) {
             for (const std::uint32_t node_kind : lowerer.output_node_kinds) {
                 const auto output = outputs_by_kind.find(node_kind);
                 if (output == outputs_by_kind.end() || output->second->disposition != AstOutputDisposition::mapped ||
@@ -150,21 +154,23 @@ namespace intermediate::grammar {
                 audited.detail = "AST output identity is invalid or duplicated";
                 report.lowerers_complete = false;
             } else if (output.disposition == AstOutputDisposition::mapped) {
-                audited.state = input.plan_lowerers ? AstOutputAuditState::covered : AstOutputAuditState::unverified;
-                if (!input.plan_lowerers) {
+                audited.state = lowerer_registry_available ? AstOutputAuditState::covered : AstOutputAuditState::unverified;
+                if (!lowerer_registry_available) {
                     audited.detail = "Typed lowerer registry is unavailable; AST output coverage is unverified";
                 } else if (output.actions.empty()) {
                     audited.state = AstOutputAuditState::missing_mapping;
                     audited.detail = "Mapped AST output has no typed lowerer actions";
                 }
                 for (const PlanLowererActionId action : output.actions) {
-                    if (!input.plan_lowerers) {
+                    if (!lowerer_registry_available) {
                         break;
                     }
                     const auto registered = lowerers_by_action.find(action);
                     if (registered == lowerers_by_action.end() ||
-                        std::find(registered->second->output_node_kinds.begin(), registered->second->output_node_kinds.end(), output.node_kind) ==
-                            registered->second->output_node_kinds.end()) {
+                        std::none_of(registered->second.begin(), registered->second.end(), [&](const PlanLowererRegistration* registration) {
+                            return std::find(registration->output_node_kinds.begin(), registration->output_node_kinds.end(), output.node_kind) !=
+                                   registration->output_node_kinds.end();
+                        })) {
                         audited.state = AstOutputAuditState::invalid_mapping;
                         audited.detail = "AST output mapping references an absent or inconsistent typed lowerer action";
                         break;
@@ -254,7 +260,7 @@ namespace intermediate::grammar {
             }
 
             const auto registrations = lowerers_by_production.find(route.production);
-            if (!input.plan_lowerers) {
+            if (!lowerer_registry_available) {
                 audited.lowerer = LowererAuditState::registry_unavailable;
                 report.lowerers_complete = false;
             } else if (registrations == lowerers_by_production.end()) {

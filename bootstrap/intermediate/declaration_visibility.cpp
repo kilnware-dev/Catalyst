@@ -114,7 +114,7 @@ namespace intermediate {
         }
 
         void append_occurrence(Expr::ID syntax, DeclarationKind kind, DeclarationKey name, core::SourceSpan name_span, bool directly_exported,
-                               std::optional<FunctionDeclId> function_id = std::nullopt, std::optional<Expr::ID> parent_group = std::nullopt,
+                               std::optional<FunctionDecl::ID> function_id = std::nullopt, std::optional<Expr::ID> parent_group = std::nullopt,
                                std::optional<usize> group_element = std::nullopt, std::optional<Expr::ID> owning_class_syntax = std::nullopt,
                                std::optional<MemberAccess> member_access = std::nullopt) {
             const DeclarationCatalog::SyntaxKey syntax_key = DeclarationCatalog::key(syntax);
@@ -216,7 +216,7 @@ namespace intermediate {
         void append_class_members(Expr::ID class_syntax, const ClassDecl& declaration) {
             for (const MemberFunctionDecl& member : declaration.member_functions) {
                 const FunctionDecl& function = _ast.get<FunctionDecl>(member.function);
-                const FunctionDeclId function_id{static_cast<u32>(member.function.index.index() + 1)};
+                const FunctionDecl::ID function_id{static_cast<u32>(member.function.index.index() + 1)};
                 const DeclarationKey key =
                     function.operator_token() ? DeclarationKey::operated(*function.operator_token()) : DeclarationKey::named(function.name);
                 append_occurrence(member.function, DeclarationKind::function, key, function.name_span, false, function_id, std::nullopt, std::nullopt,
@@ -244,7 +244,7 @@ namespace intermediate {
                 if (declaration.owner_class) {
                     return;
                 }
-                const FunctionDeclId id{static_cast<u32>(syntax.index.index() + 1)};
+                const FunctionDecl::ID id{static_cast<u32>(syntax.index.index() + 1)};
                 const DeclarationKey key =
                     declaration.operator_token() ? DeclarationKey::operated(*declaration.operator_token()) : DeclarationKey::named(declaration.name);
                 append_occurrence(syntax, DeclarationKind::function, key, declaration.name_span, directly_exported || declaration.is_exported, id,

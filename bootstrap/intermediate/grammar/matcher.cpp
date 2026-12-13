@@ -1,5 +1,9 @@
 #include "intermediate/grammar/matcher.hpp"
 #include "intermediate/cinnabar_ast.hpp"
+#include "intermediate/grammar/declaration_rules.hpp"
+#include "intermediate/grammar/expression_rules.hpp"
+#include "intermediate/grammar/source_directive_plan.hpp"
+#include "intermediate/grammar/statement_rules.hpp"
 
 namespace intermediate::grammar {
 

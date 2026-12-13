@@ -50,7 +50,7 @@ namespace intermediate::ir {
 
         ID id;
         FunctionInstanceKey key;
-        FunctionDeclId source_declaration;
+        FunctionDecl::ID source_declaration;
         State state = State::declared;
 
         // The instance is inserted in the program before lowering starts, so recursive calls

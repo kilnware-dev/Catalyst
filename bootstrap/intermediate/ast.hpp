@@ -24,6 +24,8 @@
 
 namespace intermediate {
 
+    struct FunctionDecl;
+
     enum class MemberAccess : unsigned char {
         none,
         public_access,
@@ -33,7 +35,6 @@ namespace intermediate {
 
     enum class ExpressionDiscardability { requires_explicit_discard, may_be_discarded };
 
-    using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
     using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
     using TypeAliasDeclId = identifier<struct TypeAliasDeclIdTag>;
 

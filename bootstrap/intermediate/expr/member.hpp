@@ -2,6 +2,7 @@
 
 #include "intermediate/expr/argument.hpp"
 #include "intermediate/expr/call.hpp"
+#include "intermediate/expr/function_decl.hpp"
 #include "intermediate/parser.hpp"
 
 #include <vector>
@@ -35,7 +36,7 @@ namespace intermediate {
         std::optional<core::SourceSpan> receiver_access_marker;
         core::SourceSpan span{};
         ArgumentList arguments;
-        std::optional<FunctionDeclId> selected_function;
+        std::optional<FunctionDecl::ID> selected_function;
         std::vector<usize> receiver_base_path;
         std::optional<MemberAccess> access;
 

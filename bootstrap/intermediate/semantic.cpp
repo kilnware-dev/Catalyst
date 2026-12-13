@@ -352,7 +352,7 @@ namespace intermediate {
 
             Scope scope = Scope::function;
             ir::Class::ID enclosing_class{};
-            FunctionDeclId owner_function;
+            FunctionDecl::ID owner_function;
             usize position = 0;
             bool is_pack = false;
             bool operator==(const TemplateParameterPattern&) const = default;
@@ -383,7 +383,7 @@ namespace intermediate {
 
         struct FunctionIdentityContext {
             const FunctionDecl* function = nullptr;
-            FunctionDeclId declaration;
+            FunctionDecl::ID declaration;
         };
 
         struct TemplateParameterShape {
@@ -414,7 +414,7 @@ namespace intermediate {
                                                const ir::Program& program)
                 : _ast(ast), _visibility(visibility), _class_ids(class_ids), _program(program) {}
 
-            std::optional<PrimaryFunctionSignature> primary_function_signature(const FunctionDecl& function, FunctionDeclId function_id,
+            std::optional<PrimaryFunctionSignature> primary_function_signature(const FunctionDecl& function, FunctionDecl::ID function_id,
                                                                                FunctionDeclarationScope scope, DeclarationKey name) const {
                 PrimaryFunctionSignature signature;
                 signature.scope = scope;
@@ -438,8 +438,8 @@ namespace intermediate {
             }
 
             std::optional<bool> equivalent_primary_function_signatures(const PrimaryFunctionSignature& left_signature, const FunctionDecl& left,
-                                                                       FunctionDeclId left_id, const PrimaryFunctionSignature& right_signature,
-                                                                       const FunctionDecl& right, FunctionDeclId right_id) const {
+                                                                       FunctionDecl::ID left_id, const PrimaryFunctionSignature& right_signature,
+                                                                       const FunctionDecl& right, FunctionDecl::ID right_id) const {
                 if (left_signature.scope != right_signature.scope || left_signature.name != right_signature.name ||
                     left_signature.form != right_signature.form || left_signature.has_object_parameter != right_signature.has_object_parameter ||
                     left_signature.object_is_mutable != right_signature.object_is_mutable ||
@@ -463,8 +463,8 @@ namespace intermediate {
                 return true;
             }
 
-            std::optional<bool> equivalent_constraints(const FunctionDecl& left, FunctionDeclId left_id, const FunctionDecl& right,
-                                                       FunctionDeclId right_id) const {
+            std::optional<bool> equivalent_constraints(const FunctionDecl& left, FunctionDecl::ID left_id, const FunctionDecl& right,
+                                                       FunctionDecl::ID right_id) const {
                 const auto left_context = std::make_shared<FunctionIdentityContext>(FunctionIdentityContext{&left, left_id});
                 const auto right_context = std::make_shared<FunctionIdentityContext>(FunctionIdentityContext{&right, right_id});
                 const auto left_identity = constraint_formula(left, left_context);
@@ -479,8 +479,8 @@ namespace intermediate {
                 return constraints_equivalent(*left_identity, *right_identity, equivalent_atoms);
             }
 
-            std::optional<bool> compatible_function_redeclarations(const FunctionDecl& left, FunctionDeclId left_id, const FunctionDecl& right,
-                                                                   FunctionDeclId right_id) const {
+            std::optional<bool> compatible_function_redeclarations(const FunctionDecl& left, FunctionDecl::ID left_id, const FunctionDecl& right,
+                                                                   FunctionDecl::ID right_id) const {
                 if (left.c_linkage != right.c_linkage || left.is_implicit != right.is_implicit || left.is_deleted() != right.is_deleted() ||
                     left.return_discardability != right.return_discardability ||
                     left.return_alternatives.size() != right.return_alternatives.size() || left.parameters.size() != right.parameters.size() ||
@@ -527,11 +527,11 @@ namespace intermediate {
                 return true;
             }
 
-            std::optional<FunctionDeclId> function_id(const FunctionDecl& function) const {
+            std::optional<FunctionDecl::ID> function_id(const FunctionDecl& function) const {
                 const auto& declarations = _ast.pool<FunctionDecl>();
                 for (usize index = 0; index < declarations.size(); ++index) {
                     if (&declarations[index] == &function) {
-                        return FunctionDeclId{static_cast<u32>(index + 1)};
+                        return FunctionDecl::ID{static_cast<u32>(index + 1)};
                     }
                 }
                 return std::nullopt;
@@ -635,7 +635,7 @@ namespace intermediate {
                 return ir::Concept::ID{static_cast<u32>(syntax.index.index() + 1)};
             }
 
-            std::optional<TemplateParameterPattern> template_parameter_pattern(const FunctionDecl& function, FunctionDeclId function_id,
+            std::optional<TemplateParameterPattern> template_parameter_pattern(const FunctionDecl& function, FunctionDecl::ID function_id,
                                                                                TemplateParameterId id) const {
                 if (function.owner_class) {
                     const auto owner_id = class_declaration(*function.owner_class, function.name_span);
@@ -754,7 +754,7 @@ namespace intermediate {
                 return true;
             }
 
-            std::optional<TypePatternIdentity> type_pattern(const TypeSyntax& type, const FunctionDecl& function, FunctionDeclId function_id,
+            std::optional<TypePatternIdentity> type_pattern(const TypeSyntax& type, const FunctionDecl& function, FunctionDecl::ID function_id,
                                                             core::SourceSpan use) const {
                 TypePatternIdentity pattern;
                 pattern.builtin = type.builtin;
@@ -1016,8 +1016,8 @@ namespace intermediate {
         struct FunctionEntityRecord {
             FunctionEntity::ID id;
             PrimaryFunctionSignature signature;
-            FunctionDeclId primary_declaration;
-            std::vector<FunctionDeclId> declarations;
+            FunctionDecl::ID primary_declaration;
+            std::vector<FunctionDecl::ID> declarations;
             std::vector<SourceDecl::ID> occurrences;
             bool resolved = true;
         };
@@ -1038,7 +1038,7 @@ namespace intermediate {
                     if (occurrence.kind != DeclarationKind::function || occurrence.syntax.kind != CinnabarAST::kind<FunctionDecl>()) {
                         continue;
                     }
-                    const FunctionDeclId function_id{static_cast<u32>(occurrence.syntax.index.index() + 1)};
+                    const FunctionDecl::ID function_id{static_cast<u32>(occurrence.syntax.index.index() + 1)};
                     if (!function_id || function_id.index() >= _ast.pool<FunctionDecl>().size()) {
                         continue;
                     }
@@ -1084,7 +1084,7 @@ namespace intermediate {
                             comparison_unknown = true;
                             _unresolved_by_function[function_id.index()] = true;
                             entity.resolved = false;
-                            for (const FunctionDeclId declaration : entity.declarations) {
+                            for (const FunctionDecl::ID declaration : entity.declarations) {
                                 _unresolved_by_function[declaration.index()] = true;
                                 _declaration_by_function[declaration.index()].reset();
                             }
@@ -1105,7 +1105,7 @@ namespace intermediate {
                             comparison_unknown = true;
                             _unresolved_by_function[function_id.index()] = true;
                             entity.resolved = false;
-                            for (const FunctionDeclId declaration : entity.declarations) {
+                            for (const FunctionDecl::ID declaration : entity.declarations) {
                                 _unresolved_by_function[declaration.index()] = true;
                                 _declaration_by_function[declaration.index()].reset();
                             }
@@ -1147,14 +1147,14 @@ namespace intermediate {
                 return &_entities[id.index()];
             }
 
-            std::optional<FunctionEntity::ID> entity_for(FunctionDeclId declaration) const noexcept {
+            std::optional<FunctionEntity::ID> entity_for(FunctionDecl::ID declaration) const noexcept {
                 if (!declaration || declaration.index() >= _declaration_by_function.size() || _unresolved_by_function[declaration.index()]) {
                     return std::nullopt;
                 }
                 return _declaration_by_function[declaration.index()];
             }
 
-            bool unresolved(FunctionDeclId declaration) const noexcept {
+            bool unresolved(FunctionDecl::ID declaration) const noexcept {
                 return declaration && declaration.index() < _unresolved_by_function.size() && _unresolved_by_function[declaration.index()];
             }
 
@@ -1171,9 +1171,9 @@ namespace intermediate {
             FunctionEntityResolutionState state = FunctionEntityResolutionState::unavailable;
             std::optional<FunctionEntity::ID> entity;
         };
-        FunctionEntityResolution resolve_function_entity(const CinnabarAST& ast, FunctionDeclId declaration) {
-            std::vector<FunctionDeclId> active_declarations;
-            const auto resolve = [&](const auto& self, FunctionDeclId current) -> FunctionEntityResolution {
+        FunctionEntityResolution resolve_function_entity(const CinnabarAST& ast, FunctionDecl::ID declaration) {
+            std::vector<FunctionDecl::ID> active_declarations;
+            const auto resolve = [&](const auto& self, FunctionDecl::ID current) -> FunctionEntityResolution {
                 const auto& declarations = ast.pool<FunctionDecl>();
                 if (!current || current.index() >= declarations.size()) {
                     return {FunctionEntityResolutionState::invalid, std::nullopt};
@@ -1183,7 +1183,7 @@ namespace intermediate {
                 }
                 active_declarations.push_back(current);
                 struct PopDeclaration {
-                    std::vector<FunctionDeclId>& declarations;
+                    std::vector<FunctionDecl::ID>& declarations;
                     ~PopDeclaration() { declarations.pop_back(); }
                 } pop{active_declarations};
 
@@ -1244,7 +1244,7 @@ namespace intermediate {
         }
 
         struct TemplateInstantiationRequest {
-            FunctionDeclId origin;
+            FunctionDecl::ID origin;
             Expr::ID source_declaration;
             std::vector<CanonicalTypeKey> canonical_arguments;
             std::vector<ir::Type::ID> type_arguments;
@@ -1275,7 +1275,7 @@ namespace intermediate {
         };
 
         struct DeferredMethodBodyRequest {
-            FunctionDeclId specialized_function;
+            FunctionDecl::ID specialized_function;
         };
 
         using SemanticWorkPayload = std::variant<TemplateInstantiationRequest, DeferredMethodBodyRequest>;
@@ -1285,7 +1285,7 @@ namespace intermediate {
             SemanticWorkKey key;
             SemanticWorkState state = SemanticWorkState::pending;
             SemanticWorkPayload payload;
-            FunctionDeclId materialized_function;
+            FunctionDecl::ID materialized_function;
             core::SourceSpan use_span;
         };
 
@@ -1985,13 +1985,13 @@ namespace intermediate {
                     template_detail::InstantiationEnvironment environment{substitution, pack_substitution, {{source.symbol, specialized_class_type}}};
                     std::vector<Expr::ID> associated_roots;
                     for (const MemberFunctionDecl& method : source.member_functions) {
-                        const FunctionDeclId source_function{static_cast<u32>(method.function.index.index() + 1)};
+                        const FunctionDecl::ID source_function{static_cast<u32>(method.function.index.index() + 1)};
                         const auto entity_id = function_entities.entity_for(source_function);
                         const FunctionEntityRecord* entity_record = entity_id ? function_entities.find(*entity_id) : nullptr;
                         if (entity_record == nullptr) {
                             continue;
                         }
-                        for (const FunctionDeclId declaration : entity_record->declarations) {
+                        for (const FunctionDecl::ID declaration : entity_record->declarations) {
                             associated_roots.emplace_back(CinnabarAST::kind<FunctionDecl>(), Expr::Index{static_cast<u32>(declaration.index() + 1)});
                         }
                     }
@@ -2051,13 +2051,13 @@ namespace intermediate {
                     struct MethodEntity {
                         MemberAccess access = MemberAccess::none;
                         FunctionEntity::ID primary_entity;
-                        FunctionDeclId selected_source;
-                        std::vector<FunctionDeclId> source_declarations;
+                        FunctionDecl::ID selected_source;
+                        std::vector<FunctionDecl::ID> source_declarations;
                     };
                     std::vector<MethodEntity> method_entities;
                     std::unordered_set<FunctionEntity::ID, FunctionEntity::ID::Hash> emitted_entities;
                     for (const MemberFunctionDecl& method : source.member_functions) {
-                        const FunctionDeclId source_function{static_cast<u32>(method.function.index.index() + 1)};
+                        const FunctionDecl::ID source_function{static_cast<u32>(method.function.index.index() + 1)};
                         const FunctionDecl& function = ast.pool<FunctionDecl>().at(source_function.index());
                         const auto entity_id = function_entities.entity_for(source_function);
                         if (!entity_id) {
@@ -2083,7 +2083,7 @@ namespace intermediate {
                         entity.selected_source = entity_record->declarations.front();
                         entity.source_declarations = entity_record->declarations;
                         bool definition_found = false;
-                        for (const FunctionDeclId declaration_id : entity.source_declarations) {
+                        for (const FunctionDecl::ID declaration_id : entity.source_declarations) {
                             const FunctionDecl& declaration = ast.pool<FunctionDecl>().at(declaration_id.index());
                             if (!declaration.is_definition()) {
                                 continue;
@@ -2105,7 +2105,7 @@ namespace intermediate {
                         const Expr::ID source_method_id{CinnabarAST::kind<FunctionDecl>(),
                                                         Expr::Index{static_cast<u32>(entity.selected_source.index() + 1)}};
                         const FunctionDecl source_method = ast.get<FunctionDecl>(source_method_id);
-                        for (const FunctionDeclId occurrence_id : entity.source_declarations) {
+                        for (const FunctionDecl::ID occurrence_id : entity.source_declarations) {
                             if (occurrence_id == entity.selected_source) {
                                 continue;
                             }
@@ -2834,7 +2834,7 @@ namespace intermediate {
                 ir::ClassDestructionPlan plan;
                 const ClassDecl& declaration = get<ClassDecl>(ast, class_type.syntax_declaration);
                 for (const MemberFunctionDecl& method : declaration.member_functions) {
-                    const FunctionDeclId function_id{static_cast<u32>(method.function.index.index() + 1)};
+                    const FunctionDecl::ID function_id{static_cast<u32>(method.function.index.index() + 1)};
                     if (ast.pool<FunctionDecl>().at(function_id.index()).is_destructor()) {
                         plan.destructor = function_id;
                         break;
@@ -2900,7 +2900,7 @@ namespace intermediate {
         }
         core::Diagnostics analyze_semantics(CinnabarAST& ast, const frontend::TokenBuffer& tokens, ir::Program& program, const ClassIds& class_ids,
                                             std::vector<TemplateInstantiationRequest>& instantiations,
-                                            std::unordered_set<FunctionDeclId, FunctionDeclId::Hash>& analyzed_function_bodies,
+                                            std::unordered_set<FunctionDecl::ID, FunctionDecl::ID::Hash>& analyzed_function_bodies,
                                             const DeclarationVisibilityIndex* declaration_visibility) {
             core::Diagnostics diagnostics;
             const auto& interner = tokens.string_interner();
@@ -3780,8 +3780,8 @@ namespace intermediate {
                 result->right = self(self, formula->right.get(), context);
                 return result;
             };
-            const auto constraint_implies = [&](const ir::ConstraintFormula* antecedent, FunctionDeclId antecedent_id,
-                                                const ir::ConstraintFormula* consequent, FunctionDeclId consequent_id) -> std::optional<bool> {
+            const auto constraint_implies = [&](const ir::ConstraintFormula* antecedent, FunctionDecl::ID antecedent_id,
+                                                const ir::ConstraintFormula* consequent, FunctionDecl::ID consequent_id) -> std::optional<bool> {
                 const auto& declarations = ast.pool<FunctionDecl>();
                 if (!antecedent_id || !consequent_id || antecedent_id.index() >= declarations.size() ||
                     consequent_id.index() >= declarations.size()) {
@@ -3822,7 +3822,7 @@ namespace intermediate {
                     const auto& declarations = ast.pool<FunctionDecl>();
                     const auto found = std::find_if(declarations.begin(), declarations.end(),
                                                     [&](const FunctionDecl& candidate) { return &candidate == &declaration; });
-                    return FunctionDeclId{static_cast<u32>(std::distance(declarations.begin(), found) + 1)};
+                    return FunctionDecl::ID{static_cast<u32>(std::distance(declarations.begin(), found) + 1)};
                 };
                 const auto constraint = program.resolved_function_constraints.find(declaration_id(function));
                 if (constraint == program.resolved_function_constraints.end()) {
@@ -4116,7 +4116,7 @@ namespace intermediate {
                 const auto& declarations = ast.pool<FunctionDecl>();
                 for (usize index = 0; index < declarations.size(); ++index) {
                     if (&declarations[index] == &function) {
-                        return FunctionDeclId{static_cast<u32>(index + 1)};
+                        return FunctionDecl::ID{static_cast<u32>(index + 1)};
                     }
                 }
                 throw std::logic_error("Function declaration is not in the AST pool");
@@ -4594,7 +4594,7 @@ namespace intermediate {
                     continue;
                 }
                 const usize errors_before_function = diagnostics.errors.size();
-                const FunctionDeclId analyzed_function = function_id(function);
+                const FunctionDecl::ID analyzed_function = function_id(function);
 
                 const std::string function_name(interner.find(function.name));
                 const auto matches_function_result = [&](const TypeSyntax& result) {
@@ -4677,7 +4677,7 @@ namespace intermediate {
                     }
                 }
 
-                const auto discardability_for_function = [&](const std::optional<FunctionDeclId>& selected_function) {
+                const auto discardability_for_function = [&](const std::optional<FunctionDecl::ID>& selected_function) {
                     if (!selected_function) {
                         return ExpressionDiscardability::requires_explicit_discard;
                     }
@@ -4737,7 +4737,7 @@ namespace intermediate {
                                        [&](const TypeSyntax& argument) { return self(self, argument); });
                 };
                 struct CandidateTypes {
-                    FunctionDeclId declaration;
+                    FunctionDecl::ID declaration;
                     std::vector<TypeSyntax> parameters;
                     TypeSyntax return_type;
                     template_detail::TypeSubstitution substitution;
@@ -4759,7 +4759,7 @@ namespace intermediate {
                            std::any_of(type.alias_arguments.begin(), type.alias_arguments.end(),
                                        [&](const TypeSyntax& argument) { return self(self, argument); });
                 };
-                const auto candidate_types = [&](FunctionDeclId declaration_id, std::span<const FunctionParameter> parameters,
+                const auto candidate_types = [&](FunctionDecl::ID declaration_id, std::span<const FunctionParameter> parameters,
                                                  std::span<const Argument> arguments) -> CandidateTypesResult {
                     if (!declaration_id || declaration_id.index() >= ast.pool<FunctionDecl>().size()) {
                         return {CandidateTypesResult::Status::unsupported, std::nullopt, "The candidate declaration identity is unavailable"};
@@ -5045,7 +5045,7 @@ namespace intermediate {
                     Status status = Status::satisfied;
                     std::vector<Cause> causes;
                 };
-                const auto evaluate_constraint = [&](FunctionDeclId declaration_id, const FunctionDecl& declaration,
+                const auto evaluate_constraint = [&](FunctionDecl::ID declaration_id, const FunctionDecl& declaration,
                                                      const CandidateTypes& candidate_types) -> ConstraintEvaluation {
                     const auto constraint = program.resolved_function_constraints.find(declaration_id);
                     if (constraint == program.resolved_function_constraints.end()) {
@@ -5558,7 +5558,7 @@ namespace intermediate {
                     };
                     return evaluate_formula(evaluate_formula, formula);
                 };
-                const auto find_template_instance = [&](FunctionDeclId origin, const std::vector<ir::Type::ID>& arguments) -> const FunctionDecl* {
+                const auto find_template_instance = [&](FunctionDecl::ID origin, const std::vector<ir::Type::ID>& arguments) -> const FunctionDecl* {
                     for (const FunctionDecl& candidate : ast.pool<FunctionDecl>()) {
                         if (!candidate.is_template_instance || candidate.template_origin != origin ||
                             candidate.template_arguments.size() != arguments.size()) {
@@ -6176,7 +6176,7 @@ namespace intermediate {
                             }
                             return std::nullopt;
                         }
-                        FunctionDeclId selected_id = function_id(*selected->function);
+                        FunctionDecl::ID selected_id = function_id(*selected->function);
                         if (!selected->function->template_parameters.empty()) {
                             const FunctionDecl* instance = find_template_instance(selected_id, selected->types.canonical_arguments);
                             if (instance != nullptr) {
@@ -6485,7 +6485,7 @@ namespace intermediate {
                         }
                         struct Candidate {
                             const FunctionDecl* function;
-                            FunctionDeclId declaration;
+                            FunctionDecl::ID declaration;
                             const MemberFunctionDecl* method;
                             MemberAccess effective_access;
                             bool accessible;
@@ -6678,7 +6678,7 @@ namespace intermediate {
                                 continue;
                             }
 
-                            const FunctionDeclId candidate_id = function_id(candidate);
+                            const FunctionDecl::ID candidate_id = function_id(candidate);
                             CandidateTypesResult resolved_result = candidate_types(candidate_id, ordinary_parameters, call.arguments);
                             if (resolved_result.status == CandidateTypesResult::Status::definite_nonmatch) {
                                 continue;
@@ -6973,7 +6973,7 @@ namespace intermediate {
                             return std::nullopt;
                         }
 
-                        FunctionDeclId selected_id = selected->declaration;
+                        FunctionDecl::ID selected_id = selected->declaration;
                         TypeSyntax return_type = selected->types.return_type;
                         if (!selected->function->template_parameters.empty()) {
                             if (const FunctionDecl* instance = find_template_instance(selected_id, selected->types.canonical_arguments)) {
@@ -7865,7 +7865,7 @@ namespace intermediate {
                         bool requires_unsupported_element_lowering;
                     };
                     std::vector<ConstructorCandidate> candidates;
-                    std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> seen_candidates;
+                    std::unordered_set<FunctionDecl::ID, FunctionDecl::ID::Hash> seen_candidates;
                     for (const MemberFunctionDecl& method : class_entry->member_functions) {
                         const FunctionDecl& candidate = ast.get<FunctionDecl>(method.function);
                         if (!candidate.is_constructor() || (implicit_only && !candidate.is_implicit)) {
@@ -9615,7 +9615,7 @@ namespace intermediate {
         detail::SemanticWorkRegistry semantic_work;
         const auto reserve_function_instance =
             [&](FunctionEntity::ID entity, ClassEntity::ID primary_class, const std::vector<ir::Type::ID>& class_arguments,
-                const std::vector<ir::Type::ID>& template_arguments, LookupPoint definition_lookup, FunctionDeclId source_function,
+                const std::vector<ir::Type::ID>& template_arguments, LookupPoint definition_lookup, FunctionDecl::ID source_function,
                 core::SourceSpan use_span) -> std::optional<ir::FunctionInstance::ID> {
             if (!entity || !source_function || source_function.index() >= ast.pool<FunctionDecl>().size()) {
                 diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, use_span,
@@ -9647,13 +9647,13 @@ namespace intermediate {
         };
         const auto enqueue_selected_method_bodies = [&]() {
             detail::TypeIdentity work_type_identity(program, class_ids, interner);
-            std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> selected_functions;
-            const auto select_id = [&](FunctionDeclId function) {
+            std::unordered_set<FunctionDecl::ID, FunctionDecl::ID::Hash> selected_functions;
+            const auto select_id = [&](FunctionDecl::ID function) {
                 if (function) {
                     selected_functions.insert(function);
                 }
             };
-            const auto select = [&](const std::optional<FunctionDeclId>& function) {
+            const auto select = [&](const std::optional<FunctionDecl::ID>& function) {
                 if (function) {
                     select_id(*function);
                 }
@@ -9693,7 +9693,7 @@ namespace intermediate {
                 }
             }
 
-            for (const FunctionDeclId selected : selected_functions) {
+            for (const FunctionDecl::ID selected : selected_functions) {
                 if (selected.index() >= ast.pool<FunctionDecl>().size()) {
                     continue;
                 }
@@ -9759,7 +9759,7 @@ namespace intermediate {
             std::unordered_set<ir::Class::ID, ir::Class::ID::Hash> visited_classes;
             std::function<bool(ir::Type::ID, core::SourceSpan)> collect_type_dependencies;
             std::function<bool(ir::Class::ID, core::SourceSpan)> collect_class_dependencies;
-            const auto enqueue_destructor = [&](ir::Class::ID class_id, FunctionDeclId destructor_id, core::SourceSpan use_span) {
+            const auto enqueue_destructor = [&](ir::Class::ID class_id, FunctionDecl::ID destructor_id, core::SourceSpan use_span) {
                 const FunctionDecl& destructor = ast.pool<FunctionDecl>().at(destructor_id.index());
                 if (destructor.body_validation != FunctionBodyValidation::deferred) {
                     return true;
@@ -9896,7 +9896,7 @@ namespace intermediate {
                 return true;
             };
 
-            for (const FunctionDeclId function_id : analyzed_function_bodies) {
+            for (const FunctionDecl::ID function_id : analyzed_function_bodies) {
                 if (!function_id || function_id.index() >= ast.pool<FunctionDecl>().size()) {
                     continue;
                 }
@@ -9977,7 +9977,7 @@ namespace intermediate {
             }
 
             std::vector<detail::TemplateInstantiationRequest> instantiations;
-            std::unordered_set<FunctionDeclId, FunctionDeclId::Hash> analyzed_function_bodies;
+            std::unordered_set<FunctionDecl::ID, FunctionDecl::ID::Hash> analyzed_function_bodies;
             diagnostics =
                 detail::analyze_semantics(ast, tokens, program, class_ids, instantiations, analyzed_function_bodies, declaration_visibility);
             if (!diagnostics.errors.empty()) {
@@ -10003,7 +10003,7 @@ namespace intermediate {
                 key.class_arguments = instantiation.class_arguments;
                 key.function_arguments = instantiation.canonical_arguments;
                 key.definition_lookup = instantiation.definition_lookup;
-                FunctionDeclId source_function = instantiation.origin;
+                FunctionDecl::ID source_function = instantiation.origin;
                 if (source_function && source_function.index() < ast.pool<FunctionDecl>().size()) {
                     const FunctionDecl& source = ast.pool<FunctionDecl>().at(source_function.index());
                     if (source.class_method_origin) {
@@ -10033,7 +10033,7 @@ namespace intermediate {
                     std::find_if(semantic_work.items().begin(), semantic_work.items().end(),
                                  [](const detail::SemanticWorkItem& item) { return item.state == detail::SemanticWorkState::materialized; });
                 if (unverified_body != semantic_work.items().end()) {
-                    const FunctionDeclId function_id = unverified_body->materialized_function;
+                    const FunctionDecl::ID function_id = unverified_body->materialized_function;
                     const FunctionDecl& function = ast.pool<FunctionDecl>().at(function_id.index());
                     diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, function.name_span,
                                                     "A selected template body was not analyzed to completion");
@@ -10086,7 +10086,7 @@ namespace intermediate {
                     instance.declaration_entity.reset();
                     instance.body_validation = FunctionBodyValidation::eager;
                     ast.get<FunctionDecl>(generated->root) = std::move(instance);
-                    item.materialized_function = FunctionDeclId{static_cast<u32>(generated->root.index.index() + 1)};
+                    item.materialized_function = FunctionDecl::ID{static_cast<u32>(generated->root.index.index() + 1)};
                     ++instantiated_functions;
                 } else if (auto* method_body = std::get_if<detail::DeferredMethodBodyRequest>(&item.payload)) {
                     ast.pool<FunctionDecl>().at(method_body->specialized_function.index()).body_validation = FunctionBodyValidation::eager;
@@ -10108,7 +10108,7 @@ namespace intermediate {
         for (usize index = 0; index < functions.size(); ++index) {
             const FunctionDecl& declaration = functions[index];
             ir::Function function;
-            function.id = FunctionDeclId{static_cast<u32>(index + 1)};
+            function.id = FunctionDecl::ID{static_cast<u32>(index + 1)};
             function.syntax_declaration = Expr::ID{CinnabarAST::kind<FunctionDecl>(), Expr::Index{static_cast<u32>(index + 1)}};
             const detail::FunctionEntityResolution entity_resolution = detail::resolve_function_entity(ast, function.id);
             if (entity_resolution.state == detail::FunctionEntityResolutionState::available) {

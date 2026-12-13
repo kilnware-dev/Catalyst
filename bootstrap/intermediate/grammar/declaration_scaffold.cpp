@@ -35,16 +35,51 @@ namespace intermediate::grammar {
         }
 
         std::vector<ProductionSchema> schemas;
-        schemas.push_back(unresolved_rule(ExpressionTag::rule_id, "expression", "the complete expression grammar is not installed"));
-        schemas.push_back(unresolved_rule(AssignmentExpressionTag::rule_id, "assignment-expression",
-                                          "the complete assignment-expression grammar is not installed"));
-        schemas.push_back(unresolved_rule(TypeTag::rule_id, "type", "the complete Cinnabar type grammar is not installed"));
-        schemas.push_back(unresolved_rule(TypeNameTag::rule_id, "type-name", "the current type-name recognizer is not a complete type grammar"));
-        schemas.push_back(unresolved_rule(QualifiedNameTag::rule_id, "qualified-name", "the complete qualified-name production is not installed"));
-        schemas.push_back(unresolved_rule(ConstantExpressionTag::rule_id, "constant-expression", "the constant-expression grammar is not installed"));
+        const auto add_incomplete_schema = [&](ProductionId id, std::string_view name, const auto& rule) {
+            schemas.push_back(schema_for(id, name, rule, ProductionCompleteness::incomplete,
+                                         "The grammar is defined, but selected-plan lowering and semantic consumers are incomplete"));
+        };
+        add_incomplete_schema(ProductionId{ExpressionTag::rule_id}, "expression", comma_expression_rule);
+        add_incomplete_schema(ProductionId{AssignmentExpressionTag::rule_id}, "assignment-expression", assignment_expression_rule);
+        add_incomplete_schema(ProductionId{ConditionalExpressionTag::rule_id}, "conditional-expression", conditional_expression_rule);
+        add_incomplete_schema(ProductionId{LogicalOrExpressionTag::rule_id}, "logical-or-expression", logical_or_expression_rule);
+        add_incomplete_schema(ProductionId{LogicalAndExpressionTag::rule_id}, "logical-and-expression", logical_and_expression_rule);
+        add_incomplete_schema(ProductionId{InclusiveOrExpressionTag::rule_id}, "inclusive-or-expression", inclusive_or_expression_rule);
+        add_incomplete_schema(ProductionId{ExclusiveOrExpressionTag::rule_id}, "exclusive-or-expression", exclusive_or_expression_rule);
+        add_incomplete_schema(ProductionId{AndExpressionTag::rule_id}, "and-expression", and_expression_rule);
+        add_incomplete_schema(ProductionId{EqualityExpressionTag::rule_id}, "equality-expression", equality_expression_rule);
+        add_incomplete_schema(ProductionId{RelationalExpressionTag::rule_id}, "relational-expression", relational_expression_rule);
+        add_incomplete_schema(ProductionId{ThreeWayComparisonExpressionTag::rule_id}, "three-way-comparison-expression",
+                              three_way_comparison_expression_rule);
+        add_incomplete_schema(ProductionId{ShiftExpressionTag::rule_id}, "shift-expression", shift_expression_rule);
+        add_incomplete_schema(ProductionId{AdditiveExpressionTag::rule_id}, "additive-expression", additive_expression_rule);
+        add_incomplete_schema(ProductionId{MultiplicativeExpressionTag::rule_id}, "multiplicative-expression", multiplicative_expression_rule);
+        add_incomplete_schema(ProductionId{PointerToMemberExpressionTag::rule_id}, "pointer-to-member-expression", pointer_to_member_expression_rule);
+        add_incomplete_schema(ProductionId{UnaryExpressionTag::rule_id}, "unary-expression", unary_expression_rule);
+        add_incomplete_schema(ProductionId{PostfixExpressionTag::rule_id}, "postfix-expression", postfix_expression_rule);
+        add_incomplete_schema(ProductionId{PrimaryExpressionTag::rule_id}, "primary-expression", primary_expression_rule);
+        add_incomplete_schema(ProductionId{ResultDispatchExpressionTag::rule_id}, "result-dispatch-expression", result_dispatch_expression_rule);
+        add_incomplete_schema(ProductionId{CallArgumentTag::rule_id}, "call-argument", call_argument_rule);
+        add_incomplete_schema(ProductionId{TemplateArgumentListTag::rule_id}, "template-argument-list", template_argument_list_rule);
+        add_incomplete_schema(ProductionId{TypeNameComponentTag::rule_id}, "type-name-component", type_name_component_rule);
+        add_incomplete_schema(ProductionId{PackIndexTag::rule_id}, "pack-index", pack_index_rule);
+        add_incomplete_schema(ProductionId{TypeTag::rule_id}, "type", type_rule);
+        add_incomplete_schema(ProductionId{TypeNameTag::rule_id}, "type-name", type_name_rule);
         schemas.push_back(
-            unresolved_rule(VariableDeclarationTag::rule_id, "variable-declaration", "the shared variable-declaration grammar is not installed"));
-        schemas.push_back(unresolved_rule(InitDeclaratorTag::rule_id, "init-declarator", "the shared init-declarator grammar is not installed"));
+            schema_for(ProductionId{QualifiedNameTag::rule_id}, "qualified-name", qualified_name_rule, ProductionCompleteness::complete));
+        schemas.push_back(schema_for(ProductionId{QualifiedIdentifierTag::rule_id}, "qualified-identifier", qualified_identifier_rule,
+                                     ProductionCompleteness::complete));
+        schemas.push_back(schema_for(ProductionId{ConstantExpressionTag::rule_id}, "constant-expression", constant_expression_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "qualified value lookup and integer meta-value validation are not lowered from selected plans"));
+        schemas.push_back(schema_for(ProductionId{BracedInitializerTag::rule_id}, "braced-initializer", braced_initializer_rule,
+                                     ProductionCompleteness::incomplete, "recursive initializer clauses have no selected-plan lowerer"));
+        schemas.push_back(schema_for(ProductionId{InitDeclaratorTag::rule_id}, "init-declarator", init_declarator_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "dependent array bounds, initializer actions, and ordered declarator scope updates are not lowered"));
+        schemas.push_back(schema_for(ProductionId{VariableDeclarationTag::rule_id}, "variable-declaration", variable_declaration_rule,
+                                     ProductionCompleteness::incomplete,
+                                     "types, dependent bounds, initializer actions, and ordered declaration effects have no selected-plan lowerer"));
 
         schemas.push_back(schema_for(ProductionId{ConstraintExpressionTag::rule_id}, "constraint-expression", constraint_disjunction,
                                      ProductionCompleteness::complete));
@@ -136,6 +171,8 @@ namespace intermediate::grammar {
                                                    "class-declaration",
                                                    {SelectionRole::file_declaration},
                                                    {ContainmentContext::file_scope, ContainmentContext::namespace_body}});
+        descriptors.push_back(ProductionDescriptor{
+            ProductionId{VariableDeclarationTag::rule_id}, "variable-declaration", {SelectionRole::statement}, {ContainmentContext::function_body}});
         descriptors.push_back(
             ProductionDescriptor{class_member_production, "class-member", {SelectionRole::member_declaration}, {ContainmentContext::class_body}});
         descriptors.push_back(

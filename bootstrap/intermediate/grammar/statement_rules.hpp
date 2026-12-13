@@ -1,6 +1,6 @@
 #pragma once
 
-#include "intermediate/grammar/grammar.hpp"
+#include "intermediate/grammar/variable_rules.hpp"
 
 namespace intermediate::grammar {
 
@@ -35,9 +35,7 @@ namespace intermediate::grammar {
                  token<frontend::Token::Kind::punc_lparen>(), capture<"do-condition">(expression()), token<frontend::Token::Kind::punc_rparen>(),
                  token<frontend::Token::Kind::punc_semicolon>()));
 
-    inline constexpr auto for_init_declaration = capture<"for-init-declaration">(sequence(
-        capture<"for-init-type">(type()), capture<"for-init-first-declarator">(init_declarator_reference()),
-        repeat(sequence(token<frontend::Token::Kind::punc_comma>(), capture<"for-init-additional-declarator">(init_declarator_reference())))));
+    inline constexpr auto for_init_declaration = capture<"for-init-declaration">(typed_variable_declaration_body);
 
     inline constexpr auto for_initializer_rule = alternative(capture<"for-init-expression">(expression()), for_init_declaration);
 

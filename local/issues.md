@@ -44,6 +44,12 @@ outside the current `src/main.cb` registration closure are separated below.
 
 ## Spec consistency question
 
+## Compiler implementation gap found in the current source closure
+
+- [`src/std/string.cb:5-7`](../src/std/string.cb#L5) declares a function template with an inline-concept `requires` clause between its template head and `export fn`. The Cinnabar grammar permits a template head followed by a requires clause before a function declarator (05, “Declarators”; 06, “Explicit Constraint Clauses”), and inline concept requirements are valid constraint primaries (06, “Concept Declarations”). The current `FunctionDecl::grammar` prefix does not include `requires`, so `Dispatch::classify` fails before the existing function parser can consume it. This is a compiler parsing gap, not an unspecified source construct.
+  The placement of `export` after the template head and requires clause is not fully settled: §03 says exact export-declaration grammar remains open, while its example uses `export fn`. Preserve the source's currently accepted placement as an explicitly open compatibility form; do not claim that ordering is normative or reject it during parser migration.
+- The same omission exists in the current class and type-alias selection prefixes. The specification permits requires clauses on class and type-alias declarations (05, “Type Declarations”); `ClassDecl::parse` does not consume one, and `TypeAliasDecl::parse` explicitly reports constrained aliases unsupported. These are implementation gaps, not source/spec mismatches. Resolve them through the reviewed complete grammar-plan cutover rather than a parallel active prefix classifier.
+
 - The import rules say that an import exposes exported declarations, but do not
   state whether a visible declaration's signature also exposes the nominal
   identity of a referenced class whose declaration is not exported. The compiler
@@ -72,6 +78,32 @@ outside the current `src/main.cb` registration closure are separated below.
   operator witnesses. Clarify whether deleted ordinary functions and operators
   should be added to the grammar, or narrow the witness rule to an expressible
   declaration form.
+- [`src/std/string.cb:47`](../src/std/string.cb#L47) writes
+  `malloc(bytes, alignment) ?? mut void*`. The abbreviated-dispatch grammar
+  permits a primitive keyword or type name; a complete pointer type must be
+  parenthesized as `?? (mut void*)` (04, “Result Dispatch Expressions,”
+  §04:499). The current source spelling is outside the specified grammar.
+- [`src/main.cb:16,21,29,34`](../src/main.cb#L16) uses
+  `failure.text() ?? std::string`. `text()` declares the ordinary result
+  alternatives `string | allocation_failure | overflow`, while `main` returns
+  only `i32`. Abbreviated dispatch propagates a nonselected alternative only
+  when the enclosing function declares that same alternative (04, “Result
+  Dispatch Expressions,” §04:542–545); these uses therefore do not have a
+  specified propagation destination.
+
+## Specification ambiguity affecting result dispatch
+
+- [04, §04:509 and example §04:514](../../Cinnabar/docs/spec/sections/04-expressions.tex#L509)
+  says an explicit-result compound dispatch automatically initializes its
+  result from a normally completed operand, and the example handles only the
+  `allocation_failure` branch from `mut void* | allocation_failure`.
+  [04, §04:557](../../Cinnabar/docs/spec/sections/04-expressions.tex#L557)
+  separately requires every function-result alternative to match a `case` or
+  `default`. The text does not define precedence when an alternative can both
+  initialize the explicit result and match a handler, how `default` interacts
+  with automatic initialization, or how multiple convertible alternatives are
+  routed. Do not select an implementation precedence as normative without a
+  specification decision; diagnose ambiguous uses until clarified.
 
 ## Present in `src/`, outside the current `src/main.cb` registration closure
 

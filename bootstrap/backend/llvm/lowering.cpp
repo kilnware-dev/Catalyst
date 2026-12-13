@@ -109,11 +109,11 @@ namespace backend {
         auto& context = module.getContext();
         const auto& interner = tokens.string_interner();
         llvm::IRBuilder<> builder(context);
-        const auto find_function_declaration = [&](intermediate::FunctionDeclId id) -> const intermediate::FunctionDecl* {
+        const auto find_function_declaration = [&](intermediate::FunctionDecl::ID id) -> const intermediate::FunctionDecl* {
             const intermediate::ir::Function* function = program.find_function(id);
             return function ? &ast.get<intermediate::FunctionDecl>(function->syntax_declaration) : nullptr;
         };
-        const auto find_function_link_name = [&](intermediate::FunctionDeclId id) -> const std::string* {
+        const auto find_function_link_name = [&](intermediate::FunctionDecl::ID id) -> const std::string* {
             const intermediate::ir::Function* function = program.find_function(id);
             return function ? &function->link_name : nullptr;
         };
@@ -2359,11 +2359,11 @@ namespace backend {
                 }
 
                 std::function<core::Result<void>(const intermediate::TypeSyntax&, llvm::Value*, std::optional<intermediate::Expr::ID>,
-                                                 const std::optional<intermediate::FunctionDeclId>&, const intermediate::ArgumentList&)>
+                                                 const std::optional<intermediate::FunctionDecl::ID>&, const intermediate::ArgumentList&)>
                     initialize_subobject;
                 initialize_subobject = [&](const intermediate::TypeSyntax& type, llvm::Value* address,
                                            std::optional<intermediate::Expr::ID> initializer,
-                                           const std::optional<intermediate::FunctionDeclId>& selected_constructor,
+                                           const std::optional<intermediate::FunctionDecl::ID>& selected_constructor,
                                            const intermediate::ArgumentList& constructor_arguments) -> core::Result<void> {
                     if (!type.array_extents.empty()) {
                         if (initializer) {

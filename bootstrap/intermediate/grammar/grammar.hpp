@@ -99,6 +99,9 @@ namespace intermediate::grammar {
     struct QualifiedNameTag {
         static constexpr std::uint32_t rule_id = 0x30006;
     };
+    struct QualifiedIdentifierTag {
+        static constexpr std::uint32_t rule_id = 0x30036;
+    };
     struct TemplateHeadTag {
         static constexpr std::uint32_t rule_id = 0x30007;
     };
@@ -126,6 +129,72 @@ namespace intermediate::grammar {
     struct JumpStatementTag {
         static constexpr std::uint32_t rule_id = 0x3001F;
     };
+    struct CommaExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30020;
+    };
+    struct ConditionalExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30021;
+    };
+    struct LogicalOrExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30022;
+    };
+    struct LogicalAndExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30023;
+    };
+    struct InclusiveOrExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30024;
+    };
+    struct ExclusiveOrExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30025;
+    };
+    struct AndExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30026;
+    };
+    struct EqualityExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30027;
+    };
+    struct RelationalExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30028;
+    };
+    struct ThreeWayComparisonExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30029;
+    };
+    struct ShiftExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002A;
+    };
+    struct AdditiveExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002B;
+    };
+    struct MultiplicativeExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002C;
+    };
+    struct PointerToMemberExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002D;
+    };
+    struct UnaryExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002E;
+    };
+    struct PostfixExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x3002F;
+    };
+    struct PrimaryExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30030;
+    };
+    struct ResultDispatchExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30031;
+    };
+    struct CallArgumentTag {
+        static constexpr std::uint32_t rule_id = 0x30032;
+    };
+    struct TemplateArgumentListTag {
+        static constexpr std::uint32_t rule_id = 0x30033;
+    };
+    struct TypeNameComponentTag {
+        static constexpr std::uint32_t rule_id = 0x30034;
+    };
+    struct PackIndexTag {
+        static constexpr std::uint32_t rule_id = 0x30035;
+    };
     struct ConstantExpressionTag {
         static constexpr std::uint32_t rule_id = 0x3001C;
     };
@@ -134,6 +203,9 @@ namespace intermediate::grammar {
     };
     struct InitDeclaratorTag {
         static constexpr std::uint32_t rule_id = 0x3001E;
+    };
+    struct BracedInitializerTag {
+        static constexpr std::uint32_t rule_id = 0x30037;
     };
     struct TemplateAngleContextTag {};
     template <typename RuleTag>
@@ -150,10 +222,32 @@ namespace intermediate::grammar {
     };
     using Expression = Nonterminal<ExpressionTag>;
     using AssignmentExpression = Nonterminal<AssignmentExpressionTag>;
+    using ConditionalExpression = Nonterminal<ConditionalExpressionTag>;
+    using LogicalOrExpression = Nonterminal<LogicalOrExpressionTag>;
+    using LogicalAndExpression = Nonterminal<LogicalAndExpressionTag>;
+    using InclusiveOrExpression = Nonterminal<InclusiveOrExpressionTag>;
+    using ExclusiveOrExpression = Nonterminal<ExclusiveOrExpressionTag>;
+    using AndExpression = Nonterminal<AndExpressionTag>;
+    using EqualityExpression = Nonterminal<EqualityExpressionTag>;
+    using RelationalExpression = Nonterminal<RelationalExpressionTag>;
+    using ThreeWayComparisonExpression = Nonterminal<ThreeWayComparisonExpressionTag>;
+    using ShiftExpression = Nonterminal<ShiftExpressionTag>;
+    using AdditiveExpression = Nonterminal<AdditiveExpressionTag>;
+    using MultiplicativeExpression = Nonterminal<MultiplicativeExpressionTag>;
+    using PointerToMemberExpression = Nonterminal<PointerToMemberExpressionTag>;
+    using UnaryExpression = Nonterminal<UnaryExpressionTag>;
+    using PostfixExpression = Nonterminal<PostfixExpressionTag>;
+    using PrimaryExpression = Nonterminal<PrimaryExpressionTag>;
+    using ResultDispatchExpression = Nonterminal<ResultDispatchExpressionTag>;
+    using CallArgument = RuleRef<CallArgumentTag>;
+    using TemplateArgumentList = RuleRef<TemplateArgumentListTag>;
+    using TypeNameComponent = RuleRef<TypeNameComponentTag>;
+    using PackIndex = RuleRef<PackIndexTag>;
     using Type = Nonterminal<TypeTag>;
     using TypeName = Nonterminal<TypeNameTag>;
     using CompoundBlock = Nonterminal<CompoundBlockTag>;
     using QualifiedName = Nonterminal<QualifiedNameTag>;
+    using QualifiedIdentifier = Nonterminal<QualifiedIdentifierTag>;
     using TemplateHead = Nonterminal<TemplateHeadTag>;
     using ConstraintExpression = RuleRef<ConstraintExpressionTag>;
     using ConstraintPrimary = RuleRef<ConstraintPrimaryTag>;
@@ -202,10 +296,32 @@ namespace intermediate::grammar {
     }
     constexpr auto expression() { return Expression{}; }
     constexpr auto assignment_expression() { return AssignmentExpression{}; }
+    constexpr auto conditional_expression() { return ConditionalExpression{}; }
+    constexpr auto logical_or_expression() { return LogicalOrExpression{}; }
+    constexpr auto logical_and_expression() { return LogicalAndExpression{}; }
+    constexpr auto inclusive_or_expression() { return InclusiveOrExpression{}; }
+    constexpr auto exclusive_or_expression() { return ExclusiveOrExpression{}; }
+    constexpr auto and_expression() { return AndExpression{}; }
+    constexpr auto equality_expression() { return EqualityExpression{}; }
+    constexpr auto relational_expression() { return RelationalExpression{}; }
+    constexpr auto three_way_comparison_expression() { return ThreeWayComparisonExpression{}; }
+    constexpr auto shift_expression() { return ShiftExpression{}; }
+    constexpr auto additive_expression() { return AdditiveExpression{}; }
+    constexpr auto multiplicative_expression() { return MultiplicativeExpression{}; }
+    constexpr auto pointer_to_member_expression() { return PointerToMemberExpression{}; }
+    constexpr auto unary_expression() { return UnaryExpression{}; }
+    constexpr auto postfix_expression() { return PostfixExpression{}; }
+    constexpr auto primary_expression() { return PrimaryExpression{}; }
+    constexpr auto result_dispatch_expression() { return ResultDispatchExpression{}; }
+    constexpr auto call_argument() { return CallArgument{}; }
+    constexpr auto template_argument_list() { return TemplateArgumentList{}; }
+    constexpr auto type_name_component() { return TypeNameComponent{}; }
+    constexpr auto pack_index() { return PackIndex{}; }
     constexpr auto type() { return Type{}; }
     constexpr auto type_name() { return TypeName{}; }
     constexpr auto compound_block() { return CompoundBlock{}; }
     constexpr auto qualified_name() { return QualifiedName{}; }
+    constexpr auto qualified_identifier() { return QualifiedIdentifier{}; }
     constexpr auto template_head() { return TemplateHead{}; }
     constexpr auto template_head_reference() { return RuleRef<TemplateHeadTag>{}; }
     constexpr auto constraint_expression() { return ConstraintExpression{}; }
@@ -253,10 +369,23 @@ namespace intermediate::grammar {
         sequence(constraint_conjunction, repeat(sequence(token<frontend::Token::Kind::punc_pipepipe>(), constraint_conjunction)));
     inline constexpr auto requires_clause = sequence(token<frontend::Token::Kind::kw_requires>(), constraint_disjunction);
 
+    inline constexpr auto qualified_name_rule = capture<"qualified-name">(
+        sequence(optional(capture<"global-name-qualifier">(token<frontend::Token::Kind::punc_coloncolon>())),
+                 capture<"qualified-name-owner">(token<frontend::Token::Kind::identifier>()), token<frontend::Token::Kind::punc_coloncolon>(),
+                 capture<"qualified-name-final-component">(token<frontend::Token::Kind::identifier>()),
+                 repeat(sequence(token<frontend::Token::Kind::punc_coloncolon>(),
+                                 capture<"qualified-name-trailing-component">(token<frontend::Token::Kind::identifier>())))));
+
+    inline constexpr auto qualified_identifier_rule = capture<"qualified-identifier">(
+        sequence(optional(capture<"global-identifier-qualifier">(token<frontend::Token::Kind::punc_coloncolon>())),
+                 capture<"qualified-identifier-component">(token<frontend::Token::Kind::identifier>()),
+                 repeat(sequence(token<frontend::Token::Kind::punc_coloncolon>(),
+                                 capture<"qualified-identifier-trailing-component">(token<frontend::Token::Kind::identifier>())))));
+
     inline constexpr auto named_concept_predicate =
-        sequence(qualified_name(), optional(with_context<TemplateAngleContextTag>(sequence(
-                                       token<frontend::Token::Kind::punc_lchevron>(),
-                                       delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rchevron>(type_name())))));
+        sequence(qualified_identifier(), optional(with_context<TemplateAngleContextTag>(sequence(
+                                             token<frontend::Token::Kind::punc_lchevron>(),
+                                             delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rchevron>(type_name())))));
     inline constexpr auto inline_concept_requirements =
         sequence(token<frontend::Token::Kind::kw_concept>(), token<frontend::Token::Kind::punc_lbrace>(), repeat(operation_requirement()),
                  token<frontend::Token::Kind::punc_rbrace>());
@@ -297,8 +426,17 @@ namespace intermediate::grammar {
     // The following requirement spellings mirror the current compiler's
     // implementation subset. The specification leaves this grammar open, so
     // catalog completeness must remain false until its normative rule settles.
+    inline constexpr auto function_requirement_name =
+        alternative(capture<"unqualified-function-requirement-name">(token<frontend::Token::Kind::identifier>()),
+                    capture<"qualified-function-requirement-name">(
+                        sequence(capture<"function-requirement-owner">(token<frontend::Token::Kind::identifier>()),
+                                 repeat(sequence(token<frontend::Token::Kind::punc_coloncolon>(),
+                                                 capture<"function-requirement-owner-component">(token<frontend::Token::Kind::identifier>()))),
+                                 token<frontend::Token::Kind::punc_coloncolon>(),
+                                 capture<"function-requirement-member-name">(token<frontend::Token::Kind::identifier>()))));
     inline constexpr auto function_operation_requirement =
-        sequence(token<frontend::Token::Kind::kw_fn>(), qualified_name(), token<frontend::Token::Kind::punc_lparen>(),
+        sequence(token<frontend::Token::Kind::kw_fn>(), capture<"function-requirement-name">(function_requirement_name),
+                 token<frontend::Token::Kind::punc_lparen>(),
                  delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(type_name()),
                  token<frontend::Token::Kind::punc_arrow>(), type_name(), token<frontend::Token::Kind::punc_semicolon>());
     inline constexpr auto operator_operation_requirement = sequence(
@@ -342,6 +480,16 @@ namespace intermediate::grammar {
     template <>
     struct GrammarDefinition<ConstraintExpressionTag> {
         static constexpr auto rule() { return constraint_disjunction; }
+    };
+
+    template <>
+    struct GrammarDefinition<QualifiedNameTag> {
+        static constexpr auto rule() { return qualified_name_rule; }
+    };
+
+    template <>
+    struct GrammarDefinition<QualifiedIdentifierTag> {
+        static constexpr auto rule() { return qualified_identifier_rule; }
     };
 
     template <>

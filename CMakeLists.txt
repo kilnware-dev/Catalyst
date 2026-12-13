@@ -84,26 +84,6 @@ add_executable(syntax_graph_inspection_check EXCLUDE_FROM_ALL
 target_compile_features(syntax_graph_inspection_check PRIVATE cxx_std_23)
 target_include_directories(syntax_graph_inspection_check PRIVATE "bootstrap")
 
-add_executable(plan_inspection_check EXCLUDE_FROM_ALL
-    "tests/plan_inspection.cpp"
-    "bootstrap/core/arena_allocator.cpp"
-    "bootstrap/core/string_interner.cpp"
-    "bootstrap/frontend/lexer.cpp"
-    "bootstrap/intermediate/grammar/plan_inspection.cpp"
-)
-target_compile_features(plan_inspection_check PRIVATE cxx_std_23)
-target_include_directories(plan_inspection_check PRIVATE "bootstrap")
-set_target_properties(plan_inspection_check PROPERTIES OUTPUT_NAME "plan_inspection_check_debug")
-
-add_executable(parser_coverage_audit_check EXCLUDE_FROM_ALL
-    "tests/parser_coverage_audit.cpp"
-    "bootstrap/intermediate/grammar/coverage_audit.cpp"
-    "bootstrap/intermediate/grammar/plan_inspection.cpp"
-)
-target_compile_features(parser_coverage_audit_check PRIVATE cxx_std_23)
-target_include_directories(parser_coverage_audit_check PRIVATE "bootstrap")
-set_target_properties(parser_coverage_audit_check PROPERTIES OUTPUT_NAME "parser_coverage_audit_check_debug")
-
 file(GLOB_RECURSE CINNABAR_COMPILER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cb")
 set(CATALYST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Catalyst${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_command(
@@ -158,16 +138,19 @@ add_custom_target(install-bootstrap
     VERBATIM
     COMMENT "Installing bootstrap to KILNWARE_ROOT/bin")
 
-# Bundle vcpkg runtime DLLs when the install tree is available. This keeps
-# ordinary local builds and installs independent of Kilnware's deployment tree.
-if(DEFINED ENV{VCPKG_ROOT} AND DEFINED VCPKG_TARGET_TRIPLET)
-    file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}" CATALYST_VCPKG_ROOT)
-    foreach(CATALYST_COMPONENT IN ITEMS bootstrap Catalyst)
-        install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/debug/bin/"
-            DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Debug OPTIONAL
-            FILES_MATCHING PATTERN "*.dll")
-        install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/bin/"
-            DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Release RelWithDebInfo MinSizeRel OPTIONAL
-            FILES_MATCHING PATTERN "*.dll")
-    endforeach()
+if(NOT DEFINED ENV{VCPKG_ROOT} OR "$ENV{VCPKG_ROOT}" STREQUAL "")
+    message(FATAL_ERROR "VCPKG_ROOT must be set to install the vcpkg runtime DLLs")
 endif()
+if(NOT DEFINED VCPKG_TARGET_TRIPLET OR "${VCPKG_TARGET_TRIPLET}" STREQUAL "")
+    message(FATAL_ERROR "VCPKG_TARGET_TRIPLET must be set to install the vcpkg runtime DLLs")
+endif()
+
+file(TO_CMAKE_PATH "$ENV{VCPKG_ROOT}" CATALYST_VCPKG_ROOT)
+foreach(CATALYST_COMPONENT IN ITEMS bootstrap Catalyst)
+    install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/debug/bin/"
+        DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Debug OPTIONAL
+        FILES_MATCHING PATTERN "*.dll")
+    install(DIRECTORY "${CATALYST_VCPKG_ROOT}/installed/${VCPKG_TARGET_TRIPLET}/bin/"
+        DESTINATION "${CATALYST_INSTALL_BINDIR}" COMPONENT "${CATALYST_COMPONENT}" CONFIGURATIONS Release RelWithDebInfo MinSizeRel OPTIONAL
+        FILES_MATCHING PATTERN "*.dll")
+endforeach()

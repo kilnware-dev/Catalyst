@@ -1,6 +1,7 @@
 #include "intermediate/template_instantiation.hpp"
 
 #include <concepts>
+#include <limits>
 
 namespace intermediate::template_detail {
 
@@ -59,10 +60,7 @@ namespace intermediate::template_detail {
         template <typename Node, typename Visitor>
             requires std::same_as<std::remove_cvref_t<Node>, BinaryExpr>
         void visit_instantiation_fields(Node& node, Visitor& visitor) {
-            visitor.owned(node.left);
-            visitor.syntax(node.operation);
-            visitor.owned(node.right);
-            visitor.derived(node.selected_function);
+            syntax_schema::visit_binary_expr(node, visitor);
         }
 
         template <typename Node, typename Visitor>
@@ -574,7 +572,7 @@ namespace intermediate::template_detail {
                         _walker.add_edge(value, SyntaxGraphEdgeKind::referenced);
                     } else if constexpr (std::same_as<Value, frontend::Token::Symbol>) {
                         _walker.add_reference(SyntaxGraphReferenceKind::symbol);
-                    } else if constexpr (std::same_as<Value, FunctionDeclId>) {
+                    } else if constexpr (std::same_as<Value, FunctionDecl::ID>) {
                         _walker.add_reference(SyntaxGraphReferenceKind::source_declaration);
                     } else if constexpr (std::same_as<Value, ClassMethodSpecializationOrigin>) {
                         _walker.add_reference(SyntaxGraphReferenceKind::specialization_origin);
@@ -694,8 +692,13 @@ namespace intermediate::template_detail {
 
             void visit_type(const TypeSyntax& type) {
                 if (type.template_parameter) {
+                    if (_snapshot.type_uses.size() >= std::numeric_limits<u32>::max()) {
+                        _invalid = true;
+                        return;
+                    }
+                    const SyntaxGraphTypeUse::ID id{static_cast<u32>(_snapshot.type_uses.size() + 1)};
                     _snapshot.type_uses.push_back(
-                        SyntaxGraphTypeUse{_current, *type.template_parameter, _current.span, type.template_pack_expansion});
+                        SyntaxGraphTypeUse{id, _current, *type.template_parameter, _current.span, type.template_pack_expansion});
                 }
                 for (const TypeSyntax& argument : type.type_arguments) {
                     visit_type(argument);

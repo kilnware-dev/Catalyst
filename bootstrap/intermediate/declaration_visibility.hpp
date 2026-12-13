@@ -156,7 +156,7 @@ namespace intermediate {
             return found == _occurrence_by_syntax.end() ? std::nullopt : std::optional<SourceDecl::ID>(found->second);
         }
 
-        std::optional<SourceDecl::ID> source_id(FunctionDeclId declaration) const {
+        std::optional<SourceDecl::ID> source_id(FunctionDecl::ID declaration) const {
             const auto found = _occurrence_by_function.find(declaration);
             return found == _occurrence_by_function.end() ? std::nullopt : std::optional<SourceDecl::ID>(found->second);
         }
@@ -191,7 +191,7 @@ namespace intermediate {
             core::SourceSpan name_span;
             std::vector<frontend::Token::Symbol> namespace_path;
             bool directly_exported;
-            std::optional<FunctionDeclId> function_id;
+            std::optional<FunctionDecl::ID> function_id;
             std::vector<DeclaredTypeUse> type_uses;
             std::optional<Expr::ID> owning_class_syntax;
             std::optional<MemberAccess> member_access;
@@ -204,7 +204,7 @@ namespace intermediate {
 
         std::vector<SourceDecl> _entries;
         std::unordered_map<SyntaxKey, SourceDecl::ID, SyntaxKeyHash> _occurrence_by_syntax;
-        std::unordered_map<FunctionDeclId, SourceDecl::ID, FunctionDeclId::Hash> _occurrence_by_function;
+        std::unordered_map<FunctionDecl::ID, SourceDecl::ID, FunctionDecl::ID::Hash> _occurrence_by_function;
         std::unordered_map<DeclarationKey, std::vector<SourceDecl::ID>, DeclarationKey::Hash> _occurrences_by_name;
     };
 
@@ -313,7 +313,7 @@ namespace intermediate {
             build_opaque_exposures(ast);
         }
 
-        std::optional<SourceDecl::ID> source_id(FunctionDeclId declaration) const { return _catalog.source_id(declaration); }
+        std::optional<SourceDecl::ID> source_id(FunctionDecl::ID declaration) const { return _catalog.source_id(declaration); }
         const DeclarationCatalog& declarations() const noexcept { return _catalog; }
         const DeclarationScopeIndex& scopes() const noexcept { return _scopes; }
         const ClassEntityIndex& class_entities() const noexcept { return _class_entities; }
