@@ -4595,6 +4595,37 @@ namespace intermediate {
                 }
                 const usize errors_before_function = diagnostics.errors.size();
                 const FunctionDecl::ID analyzed_function = function_id(function);
+                const FunctionDecl::ID source_declaration =
+                    function.class_method_origin ? FunctionDecl::ID{static_cast<u32>(function.class_method_origin->source_function.index() + 1)}
+                    : function.template_origin    ? *function.template_origin
+                                                   : analyzed_function;
+                ir::SemanticFactContext semantic_fact_context;
+                semantic_fact_context.owner_declaration = source_declaration;
+                const FunctionEntityResolution function_entity = resolve_function_entity(ast, analyzed_function);
+                if (function.class_method_origin) {
+                    semantic_fact_context.function_entity = function.class_method_origin->primary_entity;
+                } else if (function_entity.state == FunctionEntityResolutionState::available && function_entity.entity) {
+                    semantic_fact_context.function_entity = *function_entity.entity;
+                }
+                const FunctionDecl& lexical_declaration = ast.pool<FunctionDecl>().at(source_declaration.index());
+                semantic_fact_context.definition_lookup = LookupPoint{lexical_declaration.name_span.file, lexical_declaration.name_span.offset};
+                if (function.owner_class) {
+                    const auto owner = class_ids.find(*function.owner_class);
+                    const ir::Class* class_record = owner == class_ids.end() ? nullptr : program.find_class(owner->second);
+                    const ir::Class* primary_class = class_record && class_record->primary_template
+                                                         ? program.find_class(*class_record->primary_template)
+                                                         : class_record;
+                    if (primary_class != nullptr && primary_class->semantic_entity) {
+                        semantic_fact_context.primary_class = *primary_class->semantic_entity;
+                    }
+                    if (class_record != nullptr) {
+                        semantic_fact_context.class_arguments = class_record->template_arguments;
+                    }
+                }
+                semantic_fact_context.function_arguments.reserve(function.template_arguments.size());
+                for (const TypeSyntax& argument : function.template_arguments) {
+                    semantic_fact_context.function_arguments.push_back(type_identity.intern(argument));
+                }
 
                 const std::string function_name(interner.find(function.name));
                 const auto matches_function_result = [&](const TypeSyntax& result) {
@@ -4721,12 +4752,13 @@ namespace intermediate {
                 expression_type = [&](Expr::ID expression) -> std::optional<TypeSyntax> {
                     const auto type = compute_expression_type(expression);
                     if (type) {
-                        program.set_expression_type(expression, type_identity.intern(*type), expression_discardability(expression));
+                        program.set_expression_type(expression, semantic_fact_context, type_identity.intern(*type),
+                                                    expression_discardability(expression));
                     }
                     return type;
                 };
                 const auto resolved_expression_discardability = [&](Expr::ID expression) {
-                    const ir::TypedExpression* typed = program.find_typed_expression(expression);
+                    const ir::TypedExpression* typed = program.find_typed_expression(expression, semantic_fact_context);
                     return typed ? typed->discardability : expression_discardability(expression);
                 };
                 const auto type_contains_template_parameter = [](auto&& self, const TypeSyntax& type) -> bool {

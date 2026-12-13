@@ -888,9 +888,9 @@ int main() {
                verification.unsupported_checks.end();
     };
     if (!require(verification.supported_checks_passed(), "the scalar CFG must pass the checks implemented by the IR verifier") ||
-        !require(reports_unsupported("SSA definition uniqueness and dominance") && reports_unsupported("per-operation type and ABI compatibility") &&
+        !require(!reports_unsupported("SSA definition uniqueness and dominance") && reports_unsupported("per-operation type and ABI compatibility") &&
                      reports_unsupported("object lifetime and destruction-responsibility dataflow") && reports_unsupported("backend readiness"),
-                 "the proof must report that the verifier does not establish full IR or backend correctness")) {
+                 "the proof must report implemented SSA checks and remaining IR/backend limits")) {
         return 1;
     }
 

@@ -5,8 +5,44 @@
 
 namespace intermediate::ir {
 
+    struct SemanticFactContext {
+        FunctionDecl::ID owner_declaration;
+        FunctionEntity::ID function_entity;
+        ClassEntity::ID primary_class;
+        std::vector<Type::ID> class_arguments;
+        std::vector<Type::ID> function_arguments;
+        LookupPoint definition_lookup;
+
+        bool operator==(const SemanticFactContext&) const = default;
+    };
+
+    struct SemanticFactContextHash {
+        usize operator()(const SemanticFactContext& context) const noexcept {
+            usize result = FunctionDecl::ID::Hash{}(context.owner_declaration);
+            combine(result, FunctionEntity::ID::Hash{}(context.function_entity));
+            combine(result, ClassEntity::ID::Hash{}(context.primary_class));
+            combine(result, identifier<frontend::SourceFile>::Hash{}(context.definition_lookup.file));
+            combine(result, context.definition_lookup.offset);
+            for (const Type::ID argument : context.class_arguments) {
+                combine(result, Type::ID::Hash{}(argument));
+            }
+            for (const Type::ID argument : context.function_arguments) {
+                combine(result, Type::ID::Hash{}(argument));
+            }
+            combine(result, context.class_arguments.size());
+            combine(result, context.function_arguments.size());
+            return result;
+        }
+
+      private:
+        static void combine(usize& seed, usize value) noexcept {
+            seed ^= value + static_cast<usize>(0x9e3779b9) + (seed << 6) + (seed >> 2);
+        }
+    };
+
     struct TypedExpression {
         Expr::ID syntax_expression;
+        SemanticFactContext context;
         Type::ID type;
         ExpressionDiscardability discardability = ExpressionDiscardability::requires_explicit_discard;
     };
@@ -80,19 +116,19 @@ namespace intermediate::ir {
             return pattern;
         }
 
-        void set_expression_type(Expr::ID expression, Type::ID type, ExpressionDiscardability discardability) {
-            const ExpressionKey key{expression.kind, expression.index};
+        void set_expression_type(Expr::ID expression, SemanticFactContext context, Type::ID type, ExpressionDiscardability discardability) {
+            const ExpressionKey key{expression.kind, expression.index, std::move(context)};
             if (const auto existing = _expression_indices.find(key); existing != _expression_indices.end()) {
                 typed_expressions[existing->second].type = type;
                 typed_expressions[existing->second].discardability = discardability;
                 return;
             }
             _expression_indices.emplace(key, typed_expressions.size());
-            typed_expressions.push_back(TypedExpression{expression, type, discardability});
+            typed_expressions.push_back(TypedExpression{expression, key.context, type, discardability});
         }
 
-        const TypedExpression* find_typed_expression(Expr::ID expression) const {
-            const ExpressionKey key{expression.kind, expression.index};
+        const TypedExpression* find_typed_expression(Expr::ID expression, const SemanticFactContext& context) const {
+            const ExpressionKey key{expression.kind, expression.index, context};
             const auto found = _expression_indices.find(key);
             return found == _expression_indices.end() ? nullptr : &typed_expressions[found->second];
         }
@@ -307,11 +343,17 @@ namespace intermediate::ir {
         struct ExpressionKey {
             Expr::Kind kind;
             Expr::Index index;
+            SemanticFactContext context;
             bool operator==(const ExpressionKey&) const = default;
         };
 
         struct ExpressionKeyHash {
-            usize operator()(const ExpressionKey& key) const noexcept { return (Expr::Kind::Hash{}(key.kind) << 1) ^ Expr::Index::Hash{}(key.index); }
+            usize operator()(const ExpressionKey& key) const noexcept {
+                usize result = (Expr::Kind::Hash{}(key.kind) << 1) ^ Expr::Index::Hash{}(key.index);
+                const usize context_hash = SemanticFactContextHash{}(key.context);
+                result ^= context_hash + static_cast<usize>(0x9e3779b9) + (result << 6) + (result >> 2);
+                return result;
+            }
         };
 
         std::unordered_map<Type, Type::ID, TypeHash, TypeEqual> _type_ids;

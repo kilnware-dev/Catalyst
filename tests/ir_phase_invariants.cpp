@@ -37,9 +37,31 @@ namespace {
 } // namespace
 
 int main() {
+    using namespace intermediate;
     using namespace intermediate::ir;
 
     Program program = make_program();
+    Type second_type_record;
+    second_type_record.kind = TypeKind::builtin;
+    second_type_record.builtin = core::BuiltinType::i64;
+    const Type::ID second_type = program.intern_type(std::move(second_type_record));
+    const Type::ID first_type = program.types.front().id;
+    const Expr::ID shared_occurrence{Expr::Kind{1}, Expr::Index{1}};
+    SemanticFactContext first_context;
+    first_context.owner_declaration = FunctionDecl::ID{1};
+    first_context.function_arguments = {first_type};
+    SemanticFactContext second_context = first_context;
+    second_context.function_arguments = {second_type};
+    program.set_expression_type(shared_occurrence, first_context, first_type, ExpressionDiscardability::may_be_discarded);
+    program.set_expression_type(shared_occurrence, second_context, second_type, ExpressionDiscardability::requires_explicit_discard);
+    if (program.find_typed_expression(shared_occurrence, first_context) == nullptr ||
+        program.find_typed_expression(shared_occurrence, first_context)->type != first_type ||
+        program.find_typed_expression(shared_occurrence, second_context) == nullptr ||
+        program.find_typed_expression(shared_occurrence, second_context)->type != second_type) {
+        std::cerr << "typed semantic facts must remain distinct across specialization contexts\n";
+        return 1;
+    }
+
     FunctionBody body;
     body.stage = FunctionBody::Stage::cleanup_elaborated;
     body.cleanup_obligations.push_back(CleanupObligation{
