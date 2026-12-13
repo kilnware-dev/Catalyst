@@ -60,6 +60,13 @@ add_executable(semantic_fact_context_check EXCLUDE_FROM_ALL
 target_compile_features(semantic_fact_context_check PRIVATE cxx_std_23)
 target_include_directories(semantic_fact_context_check PRIVATE "bootstrap")
 
+add_executable(external_type_identity_check EXCLUDE_FROM_ALL
+    "tests/external_type_identity.cpp"
+    "bootstrap/intermediate/ir/external_type_identity.cpp"
+)
+target_compile_features(external_type_identity_check PRIVATE cxx_std_23)
+target_include_directories(external_type_identity_check PRIVATE "bootstrap")
+
 file(GLOB_RECURSE CINNABAR_COMPILER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cb")
 set(CATALYST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Catalyst${CMAKE_EXECUTABLE_SUFFIX}")
 add_custom_command(
