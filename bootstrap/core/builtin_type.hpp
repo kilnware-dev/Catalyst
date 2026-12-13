@@ -34,9 +34,7 @@ namespace core {
         "",    "void", "bool", "char", "wchar", "wwchar", "f32", "f64",  "i08",   "i16",
         "i32", "i64",  "i128", "u08",  "u16",   "u32",    "u64", "u128", "usize", "ptrdiff"};
 
-    inline constexpr std::string_view builtin_type_name(BuiltinType type) noexcept {
-        return builtin_type_names[static_cast<usize>(type)];
-    }
+    inline constexpr std::string_view builtin_type_name(BuiltinType type) noexcept { return builtin_type_names[static_cast<usize>(type)]; }
 
     inline constexpr BuiltinType find_builtin_type(std::string_view name) noexcept {
         for (usize index = 1; index < builtin_type_names.size(); ++index) {

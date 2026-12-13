@@ -3,14 +3,18 @@
 #include <optional>
 
 namespace frontend {
-    std::vector<core::SyntaxHighlight> syntax_highlights(const TokenBuffer& tokens, core::SourceFileId source_file) {
+    std::vector<core::SyntaxHighlight> syntax_highlights(const TokenBuffer& tokens, identifier<SourceFile> source_file) {
         std::vector<core::SyntaxHighlight> highlights;
         for (const Token& token : tokens) {
             std::optional<core::SyntaxHighlightStyle> style;
             if (token.kind == Token::Kind::number_literal || token.kind == Token::Kind::string_literal ||
-                token.kind == Token::Kind::character_literal || token.kind == Token::Kind::kw_true ||
-                token.kind == Token::Kind::kw_false || token.kind == Token::Kind::kw_nullptr) {
+                token.kind == Token::Kind::character_literal || token.kind == Token::Kind::kw_true || token.kind == Token::Kind::kw_false ||
+                token.kind == Token::Kind::kw_nullptr) {
                 style = core::SyntaxHighlightStyle::literal;
+            } else if (token.kind == Token::Kind::kw_fn) {
+                style = core::SyntaxHighlightStyle::function_keyword;
+            } else if (token.kind == Token::Kind::kw_return) {
+                style = core::SyntaxHighlightStyle::return_keyword;
             } else if (token.kind >= Token::Kind::kw_alignas && token.kind <= Token::Kind::kw_while) {
                 style = core::SyntaxHighlightStyle::keyword;
                 switch (token.kind) {
@@ -42,8 +46,7 @@ namespace frontend {
                 style = core::SyntaxHighlightStyle::identifier;
             }
             if (style) {
-                highlights.push_back(
-                    core::SyntaxHighlight{core::SourceSpan{token.offset, token.length, source_file}, *style});
+                highlights.push_back(core::SyntaxHighlight{core::SourceSpan{token.offset, token.length, source_file}, *style});
             }
         }
         return highlights;

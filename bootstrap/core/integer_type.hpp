@@ -18,8 +18,7 @@ namespace core {
                 if (bit_width > 64) {
                     return true;
                 }
-                const u64 maximum =
-                    bit_width == 64 ? static_cast<u64>(std::numeric_limits<i64>::max()) : (u64{1} << (bit_width - 1)) - 1;
+                const u64 maximum = bit_width == 64 ? static_cast<u64>(std::numeric_limits<i64>::max()) : (u64{1} << (bit_width - 1)) - 1;
                 return value <= maximum;
             }
             if (bit_width >= 64) {

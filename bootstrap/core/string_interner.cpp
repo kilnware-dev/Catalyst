@@ -39,8 +39,7 @@ StringInterner::Symbol StringInterner::intern(std::string_view str) {
 
     const std::string_view owned(storage, str.size());
     const Symbol symbol(static_cast<u32>(strings.size() + 1));
-    const std::pair<std::unordered_map<std::string_view, Symbol>::iterator, bool> insertion =
-        string_to_id.emplace(owned, symbol);
+    const std::pair<std::unordered_map<std::string_view, Symbol>::iterator, bool> insertion = string_to_id.emplace(owned, symbol);
     if (!insertion.second) {
         return insertion.first->second;
     }

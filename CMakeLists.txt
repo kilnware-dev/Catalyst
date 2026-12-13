@@ -13,18 +13,50 @@ llvm_map_components_to_libnames(CATALYST_LLVM_LIBS core bitreader bitwriter nati
 add_executable(bootstrap
     "bootstrap/main.cpp"
     "bootstrap/compiler/compiler.cpp"
+    "bootstrap/driver/command_line.cpp"
     "bootstrap/driver/compilation_reporter.cpp"
     "bootstrap/backend/llvm/backend.cpp"
     "bootstrap/backend/llvm/lowering.cpp"
     "bootstrap/backend/llvm/string_literals.cpp"
     "bootstrap/backend/llvm/types.cpp"
     "bootstrap/core/arena_allocator.cpp"
+    "bootstrap/core/diagnostic.cpp"
+    "bootstrap/core/scoped_timer.cpp"
+    "bootstrap/core/terminal.cpp"
     "bootstrap/core/string_interner.cpp"
     "bootstrap/core/trie.cpp"
     "bootstrap/frontend/lexer.cpp"
     "bootstrap/frontend/syntax_highlighting.cpp"
-    "bootstrap/intermediate/parser.cpp"
+    "bootstrap/intermediate/semantic.cpp"
+    "bootstrap/intermediate/grammar/matcher.cpp"
+    "bootstrap/intermediate/grammar/source_directive_plan.cpp"
+    "bootstrap/intermediate/grammar/declaration_scaffold.cpp"
+    "bootstrap/intermediate/constant_expression.cpp"
+    "bootstrap/intermediate/ir/program.cpp"
+    "bootstrap/intermediate/ir/canonical_type.cpp"
+    "bootstrap/intermediate/ir/body_verifier.cpp"
+    "bootstrap/intermediate/constraint_logic.cpp"
+    "bootstrap/intermediate/declaration_visibility.cpp"
+    "bootstrap/intermediate/template_instantiation.cpp"
 )
+
+add_executable(canonical_type_identity_check EXCLUDE_FROM_ALL
+    "tests/canonical_type_identity.cpp"
+    "bootstrap/intermediate/ir/program.cpp"
+    "bootstrap/intermediate/ir/canonical_type.cpp"
+)
+target_compile_features(canonical_type_identity_check PRIVATE cxx_std_23)
+target_include_directories(canonical_type_identity_check PRIVATE "bootstrap")
+
+add_executable(semantic_fact_context_check EXCLUDE_FROM_ALL
+    "tests/semantic_fact_context.cpp"
+    "bootstrap/core/arena_allocator.cpp"
+    "bootstrap/core/string_interner.cpp"
+    "bootstrap/intermediate/constant_expression.cpp"
+    "bootstrap/frontend/lexer.cpp"
+)
+target_compile_features(semantic_fact_context_check PRIVATE cxx_std_23)
+target_include_directories(semantic_fact_context_check PRIVATE "bootstrap")
 
 file(GLOB_RECURSE CINNABAR_COMPILER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cb")
 set(CATALYST_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/Catalyst${CMAKE_EXECUTABLE_SUFFIX}")

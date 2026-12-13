@@ -20,9 +20,8 @@ namespace intermediate {
 
             InitializerListExpr list;
             while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rbrace)) {
-                core::Result<Expr::ID> element = parser.check(frontend::Token::Kind::punc_lbrace)
-                                                     ? parse(parser, ast)
-                                                     : detail::parse_assignment_expression(parser, ast);
+                core::Result<Expr::ID> element =
+                    parser.check(frontend::Token::Kind::punc_lbrace) ? parse(parser, ast) : detail::parse_assignment_expression(parser, ast);
                 if (!element) {
                     return std::unexpected(element.error());
                 }

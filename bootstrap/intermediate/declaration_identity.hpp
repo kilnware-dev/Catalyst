@@ -5,12 +5,19 @@
 
 namespace intermediate {
 
-    // Identifies one source declaration occurrence within a single compilation.
-    using SourceDeclId = identifier<struct SourceDeclIdTag>;
+    // A semantic function declaration entity may have several source occurrences.
+    struct FunctionEntity {
+        using ID = identifier<FunctionEntity>;
+    };
+
+    struct ClassEntity {
+        using ID = identifier<ClassEntity>;
+    };
 
     struct LookupPoint {
-        core::SourceFileId file;
+        identifier<frontend::SourceFile> file;
         usize offset = 0;
+        bool operator==(const LookupPoint&) const = default;
     };
 
 } // namespace intermediate

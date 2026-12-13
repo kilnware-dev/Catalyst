@@ -19,6 +19,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace intermediate {
@@ -35,6 +36,19 @@ namespace intermediate {
     using FunctionDeclId = identifier<struct FunctionDeclIdTag>;
     using TemplateParameterId = identifier<struct TemplateParameterIdTag>;
     using TypeAliasDeclId = identifier<struct TypeAliasDeclIdTag>;
+
+    struct Expr {
+        using Kind = identifier<struct KindTag>;
+        using Index = identifier<struct IndexTag>;
+
+        struct ID {
+            Kind kind;
+            Index index;
+            core::SourceSpan span{};
+
+            explicit operator bool() const noexcept { return static_cast<bool>(kind) && static_cast<bool>(index); }
+        };
+    };
 
     struct TypeSyntax {
         TypeSyntax() = default;
@@ -64,8 +78,8 @@ namespace intermediate {
         }
 
         bool is_void() const {
-            return builtin == core::BuiltinType::void_type && pointer_depth == 0 && array_extents.empty() &&
-                   reference_kind == ReferenceKind::none && !qualifiers.is_slice();
+            return builtin == core::BuiltinType::void_type && pointer_depth == 0 && array_extents.empty() && reference_kind == ReferenceKind::none &&
+                   !qualifiers.is_slice();
         }
     };
 
@@ -86,15 +100,27 @@ namespace intermediate {
         bool source_directives_allowed = false;
     };
 
+    struct NamedConceptReference {
+        std::vector<frontend::Token::Symbol> qualified_name;
+        std::vector<TypeSyntax> type_arguments;
+    };
+
+    struct InlineConceptReference {
+        Expr::ID definition;
+        std::vector<TypeSyntax> captured_arguments;
+    };
+
+    using ConceptPredicateReference = std::variant<NamedConceptReference, InlineConceptReference>;
+
     struct ConstraintExpression {
         enum class Kind { predicate, conjunction, disjunction };
 
         Kind kind = Kind::predicate;
-        std::vector<frontend::Token::Symbol> concept_name;
-        std::vector<TypeSyntax> type_arguments;
+        std::optional<ConceptPredicateReference> predicate;
         std::shared_ptr<ConstraintExpression> left;
         std::shared_ptr<ConstraintExpression> right;
         core::SourceSpan span{};
+        SyntaxContextSnapshot definition_context;
     };
 
     struct OperationRequirement {
@@ -107,19 +133,6 @@ namespace intermediate {
         std::vector<TypeSyntax> parameter_types;
         std::optional<TypeSyntax> return_type;
         core::SourceSpan span{};
-    };
-
-    struct Expr {
-        using Kind = identifier<struct KindTag>;
-        using Index = identifier<struct IndexTag>;
-
-        struct ID {
-            Kind kind;
-            Index index;
-            core::SourceSpan span{};
-
-            explicit operator bool() const noexcept { return static_cast<bool>(kind) && static_cast<bool>(index); }
-        };
     };
 
     struct ResultDispatchExpr {
@@ -218,8 +231,7 @@ namespace intermediate {
         T& get(Expr::ID id) {
             id = resolved_id(id);
             if (!is<T>(id)) {
-                throw std::invalid_argument(
-                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
+                throw std::invalid_argument(std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
@@ -229,23 +241,22 @@ namespace intermediate {
         const T& get(Expr::ID id) const {
             id = resolved_id(id);
             if (!is<T>(id)) {
-                throw std::invalid_argument(
-                    std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
+                throw std::invalid_argument(std::format("Invalid expression pool: expected {}, got {}", type_index<T>(), id.kind.index()));
             }
 
             return pool<T>().at(id.index.index());
         }
 
       private:
-        static u64 key(Expr::ID id) noexcept {
-            return (static_cast<u64>(id.kind.index()) << 32) | static_cast<u64>(id.index.index());
-        }
+        static u64 key(Expr::ID id) noexcept { return (static_cast<u64>(id.kind.index()) << 32) | static_cast<u64>(id.index.index()); }
 
         Expr::ID resolved_id(Expr::ID id) const {
             usize traversed = 0;
             while (id) {
                 const auto found = resolved_nodes.find(key(id));
-                if (found == resolved_nodes.end()) return id;
+                if (found == resolved_nodes.end()) {
+                    return id;
+                }
                 id = found->second;
                 if (++traversed > resolved_nodes.size()) {
                     throw std::logic_error("AST node resolution cycle");
@@ -259,5 +270,15 @@ namespace intermediate {
         std::tuple<std::vector<Exprs>...> pools;
         std::unordered_map<u64, Expr::ID> resolved_nodes;
     };
+
+    template <typename T, typename AST>
+    decltype(auto) get(AST& ast, Expr::ID id) {
+        return ast.template get<T>(id);
+    }
+
+    template <typename T, typename AST>
+    decltype(auto) get(const AST& ast, Expr::ID id) {
+        return ast.template get<T>(id);
+    }
 
 } // namespace intermediate

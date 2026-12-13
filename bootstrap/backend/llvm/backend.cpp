@@ -1,4 +1,5 @@
 #include "backend.hpp"
+#include "core/scoped_timer.hpp"
 #include "intermediate/cinnabar_ast.hpp"
 #include "lowering.hpp"
 
@@ -28,7 +29,6 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/TargetParser/Host.h>
 #include <llvm/TargetParser/Triple.h>
 
-#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -41,27 +41,6 @@ LLD_HAS_DRIVER(coff);
 namespace backend {
 
     namespace {
-        class CompilationPhaseTimer {
-          public:
-            explicit CompilationPhaseTimer(std::optional<double>& result)
-                : result(result), start(std::chrono::steady_clock::now()) {}
-
-            ~CompilationPhaseTimer() { stop(); }
-
-            void stop() {
-                if (stopped) {
-                    return;
-                }
-                result = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-                stopped = true;
-            }
-
-          private:
-            std::optional<double>& result;
-            std::chrono::steady_clock::time_point start;
-            bool stopped = false;
-        };
-
         core::Error unsupported(std::string message) {
             return core::Error(core::ErrorCode::UnsupportedFeature, core::SourceSpan(), std::move(message));
         }
@@ -92,10 +71,12 @@ namespace backend {
 
     template <typename AST>
     core::Result<void> compile(const AST& ast, const intermediate::ir::Program& program, const frontend::TokenBuffer& tokens,
-                               const std::filesystem::path& output, CompilationTimings& timings) {
-        const std::string extension = output.extension().string();
-        const bool object_output = extension == ".o" || extension == ".obj";
-        timings.linking_requested = extension != ".bc" && !object_output;
+                               const std::filesystem::path& output, ArtifactKind artifact_kind, CompilationTimings& timings) {
+        const bool bitcode_output = artifact_kind == ArtifactKind::bitcode;
+        const bool llvm_ir_output = artifact_kind == ArtifactKind::llvm_ir;
+        const bool object_output = artifact_kind == ArtifactKind::object;
+        const bool assembly_output = artifact_kind == ArtifactKind::assembly;
+        timings.linking_requested = artifact_kind == ArtifactKind::executable;
 #if defined(_MSC_VER)
         timings.linker_runs_in_process = timings.linking_requested;
 #endif
@@ -104,7 +85,7 @@ namespace backend {
         std::unique_ptr<llvm::TargetMachine> target_machine;
         llvm::Triple target_triple = llvm::Triple(llvm::sys::getDefaultTargetTriple());
         {
-            CompilationPhaseTimer timer(timings.llvm_initialization_ms);
+            core::ScopedTimer timer{timings.llvm_initialization_ms};
             context = std::make_unique<llvm::LLVMContext>();
             module = std::make_unique<llvm::Module>("Cinnabar", *context);
             set_module_target_triple(*module, target_triple);
@@ -124,8 +105,8 @@ namespace backend {
             }
 
             const llvm::TargetOptions target_options = llvm::TargetOptions();
-            target_machine.reset(target->createTargetMachine(module->getTargetTriple(), llvm::sys::getHostCPUName(), "",
-                                                             target_options, llvm::Reloc::PIC_));
+            target_machine.reset(
+                target->createTargetMachine(module->getTargetTriple(), llvm::sys::getHostCPUName(), "", target_options, llvm::Reloc::PIC_));
             if (target_machine == nullptr) {
                 return std::unexpected(unsupported("Could not create an LLVM target machine"));
             }
@@ -134,7 +115,7 @@ namespace backend {
 
         core::Result<void> lowered;
         {
-            CompilationPhaseTimer timer(timings.llvm_ir_generation_ms);
+            core::ScopedTimer timer{timings.llvm_ir_generation_ms};
             lowered = lower_to_llvm(ast, program, tokens, *module);
         }
         if (!lowered) {
@@ -143,28 +124,11 @@ namespace backend {
 
         bool invalid_module = false;
         {
-            CompilationPhaseTimer timer(timings.llvm_module_verification_ms);
+            core::ScopedTimer timer{timings.llvm_module_verification_ms};
             invalid_module = llvm::verifyModule(*module, &llvm::errs());
         }
         if (invalid_module) {
             return std::unexpected(unsupported("LLVM rejected the generated module"));
-        }
-
-        llvm::SmallVector<char, 0> bitcode_bytes = llvm::SmallVector<char, 0>();
-        std::unique_ptr<llvm::Module> bitcode_module;
-        {
-            CompilationPhaseTimer timer(timings.llvm_bitcode_round_trip_ms);
-            llvm::raw_svector_ostream bitcode_stream = llvm::raw_svector_ostream(bitcode_bytes);
-            llvm::WriteBitcodeToFile(*module, bitcode_stream);
-
-            const llvm::StringRef bitcode_data = llvm::StringRef(bitcode_bytes.data(), bitcode_bytes.size());
-            const llvm::MemoryBufferRef bitcode_buffer = llvm::MemoryBufferRef(bitcode_data, "Cinnabar bitcode");
-            auto bitcode_module_or_error = llvm::parseBitcodeFile(bitcode_buffer, *context);
-            if (!bitcode_module_or_error) {
-                return std::unexpected(
-                    unsupported("Could not read generated bitcode: " + llvm::toString(bitcode_module_or_error.takeError())));
-            }
-            bitcode_module = std::move(*bitcode_module_or_error);
         }
 
         std::error_code filesystem_error = std::error_code();
@@ -175,11 +139,41 @@ namespace backend {
             return std::unexpected(unsupported("Could not create the output directory: " + filesystem_error.message()));
         }
 
-        if (extension == ".bc") {
+        if (llvm_ir_output) {
+            std::error_code output_error;
+            llvm::raw_fd_ostream ir_output{output.string(), output_error, llvm::sys::fs::OF_Text};
+            if (output_error) {
+                return std::unexpected(unsupported("Could not open LLVM IR output: " + output_error.message()));
+            }
+            module->print(ir_output, nullptr);
+            ir_output.flush();
+            if (ir_output.has_error()) {
+                return std::unexpected(unsupported("Failed while writing LLVM IR output"));
+            }
+            return core::Result<void>();
+        }
+
+        llvm::SmallVector<char, 0> bitcode_bytes = llvm::SmallVector<char, 0>();
+        std::unique_ptr<llvm::Module> bitcode_module;
+        {
+            core::ScopedTimer timer{timings.llvm_bitcode_round_trip_ms};
+            llvm::raw_svector_ostream bitcode_stream = llvm::raw_svector_ostream(bitcode_bytes);
+            llvm::WriteBitcodeToFile(*module, bitcode_stream);
+
+            const llvm::StringRef bitcode_data = llvm::StringRef(bitcode_bytes.data(), bitcode_bytes.size());
+            const llvm::MemoryBufferRef bitcode_buffer = llvm::MemoryBufferRef(bitcode_data, "Cinnabar bitcode");
+            auto bitcode_module_or_error = llvm::parseBitcodeFile(bitcode_buffer, *context);
+            if (!bitcode_module_or_error) {
+                return std::unexpected(unsupported("Could not read generated bitcode: " + llvm::toString(bitcode_module_or_error.takeError())));
+            }
+            bitcode_module = std::move(*bitcode_module_or_error);
+        }
+
+        if (bitcode_output) {
             std::error_code stream_error = std::error_code();
             {
-                CompilationPhaseTimer timer(timings.bitcode_file_emission_ms);
-                llvm::raw_fd_ostream bitcode_output(output.string(), stream_error, llvm::sys::fs::OF_None);
+                core::ScopedTimer timer{timings.bitcode_file_emission_ms};
+                llvm::raw_fd_ostream bitcode_output{output.string(), stream_error, llvm::sys::fs::OF_None};
                 if (stream_error) {
                     return std::unexpected(unsupported("Could not open bitcode output: " + stream_error.message()));
                 }
@@ -200,25 +194,41 @@ namespace backend {
 
         std::filesystem::path object_path = output;
         std::optional<TemporaryObjectCleanup> temporary_object = std::nullopt;
-        llvm::SmallVector<char, 0> object_bytes;
-        llvm::raw_svector_ostream object_buffer = llvm::raw_svector_ostream(object_bytes);
+        llvm::SmallVector<char, 0> native_artifact_bytes;
+        llvm::raw_svector_ostream native_artifact_buffer = llvm::raw_svector_ostream(native_artifact_bytes);
         llvm::legacy::PassManager code_generation = llvm::legacy::PassManager();
         bool code_generation_supported = false;
         {
-            CompilationPhaseTimer timer(timings.llvm_codegen_pipeline_setup_ms);
-            code_generation_supported = !target_machine->addPassesToEmitFile(code_generation, object_buffer, nullptr,
-                                                                             llvm::CodeGenFileType::ObjectFile);
+            core::ScopedTimer timer{timings.llvm_codegen_pipeline_setup_ms};
+            const llvm::CodeGenFileType file_type = assembly_output ? llvm::CodeGenFileType::AssemblyFile : llvm::CodeGenFileType::ObjectFile;
+            code_generation_supported = !target_machine->addPassesToEmitFile(code_generation, native_artifact_buffer, nullptr, file_type);
         }
         if (!code_generation_supported) {
-            return std::unexpected(unsupported("LLVM cannot emit an object file for the host target"));
+            return std::unexpected(unsupported(assembly_output ? "LLVM cannot emit assembly for the host target"
+                                                               : "LLVM cannot emit an object file for the host target"));
         }
         {
-            CompilationPhaseTimer timer(timings.llvm_machine_code_generation_ms);
+            core::ScopedTimer timer{timings.llvm_machine_code_generation_ms};
             code_generation.run(*bitcode_module);
         }
 
+        if (assembly_output) {
+            core::ScopedTimer timer{timings.native_artifact_emission_ms};
+            std::error_code output_error;
+            llvm::raw_fd_ostream assembly_output_stream{output.string(), output_error, llvm::sys::fs::OF_Text};
+            if (output_error) {
+                return std::unexpected(unsupported("Could not open assembly output: " + output_error.message()));
+            }
+            assembly_output_stream.write(native_artifact_bytes.data(), native_artifact_bytes.size());
+            assembly_output_stream.flush();
+            if (assembly_output_stream.has_error()) {
+                return std::unexpected(unsupported("Failed while writing assembly output"));
+            }
+            return core::Result<void>();
+        }
+
         {
-            CompilationPhaseTimer timer(timings.object_file_emission_ms);
+            core::ScopedTimer timer{timings.native_artifact_emission_ms};
             if (!object_output) {
                 llvm::SmallVector<char, 128> temporary_path;
 
@@ -228,11 +238,9 @@ namespace backend {
                 const llvm::StringRef object_suffix = "o";
 #endif
 
-                const std::error_code temporary_error =
-                    llvm::sys::fs::createTemporaryFile("catalyst", object_suffix, temporary_path);
+                const std::error_code temporary_error = llvm::sys::fs::createTemporaryFile("catalyst", object_suffix, temporary_path);
                 if (temporary_error) {
-                    return std::unexpected(
-                        unsupported("Could not create temporary object file: " + temporary_error.message()));
+                    return std::unexpected(unsupported("Could not create temporary object file: " + temporary_error.message()));
                 }
 
                 object_path = std::filesystem::path(std::string(temporary_path.begin(), temporary_path.end()));
@@ -240,12 +248,12 @@ namespace backend {
             }
 
             std::error_code object_stream_error;
-            llvm::raw_fd_ostream object_stream(object_path.string(), object_stream_error, llvm::sys::fs::OF_None);
+            llvm::raw_fd_ostream object_stream{object_path.string(), object_stream_error, llvm::sys::fs::OF_None};
             if (object_stream_error) {
                 return std::unexpected(unsupported("Could not open object output: " + object_stream_error.message()));
             }
 
-            object_stream.write(object_bytes.data(), object_bytes.size());
+            object_stream.write(native_artifact_bytes.data(), native_artifact_bytes.size());
             object_stream.flush();
             object_stream.close();
 
@@ -260,8 +268,8 @@ namespace backend {
 
 #if defined(_MSC_VER)
             timings.linker_runs_in_process = true;
-            std::vector<std::string> linker_argument_storage = {"lld-link", "/nologo", "/out:" + output_path_argument,
-                                                                "/defaultlib:libcmt", object_argument};
+            std::vector<std::string> linker_argument_storage = {"lld-link", "/nologo", "/out:" + output_path_argument, "/defaultlib:libcmt",
+                                                                object_argument};
 
             llvm::SmallVector<const char*, 16> linker_arguments;
             for (const std::string& argument : linker_argument_storage) {
@@ -270,7 +278,7 @@ namespace backend {
             const lld::DriverDef linker_driver = {lld::WinLink, &lld::coff::link};
             lld::Result linker_result;
             {
-                CompilationPhaseTimer timer(timings.linking_ms);
+                core::ScopedTimer timer{timings.linking_ms};
                 linker_result = lld::lldMain(linker_arguments, llvm::outs(), llvm::errs(), linker_driver);
             }
             if (linker_result.retCode != 0) {
@@ -288,9 +296,8 @@ namespace backend {
             bool execution_failed = false;
             llvm::sys::ProcessInfo linker_process;
             {
-                CompilationPhaseTimer timer(timings.linker_process_startup_ms);
-                linker_process = llvm::sys::ExecuteNoWait(linker, linker_arguments, std::nullopt, {}, 0, &linker_error,
-                                                          &execution_failed);
+                core::ScopedTimer timer{timings.linker_process_startup_ms};
+                linker_process = llvm::sys::ExecuteNoWait(linker, linker_arguments, std::nullopt, {}, 0, &linker_error, &execution_failed);
             }
             if (execution_failed || linker_process.Pid == llvm::sys::ProcessInfo::InvalidPid) {
                 return std::unexpected(unsupported("Could not start the system linker: " + linker_error));
@@ -298,7 +305,7 @@ namespace backend {
 
             llvm::sys::ProcessInfo linker_result;
             {
-                CompilationPhaseTimer timer(timings.linking_ms);
+                core::ScopedTimer timer{timings.linking_ms};
                 linker_result = llvm::sys::Wait(linker_process, std::nullopt, &linker_error);
             }
             if (!linker_error.empty() || linker_result.ReturnCode != 0) {
@@ -309,7 +316,7 @@ namespace backend {
         return core::Result<void>();
     }
 
-    template core::Result<void> compile(const intermediate::CinnabarAST&, const intermediate::ir::Program&,
-                                        const frontend::TokenBuffer&, const std::filesystem::path&, CompilationTimings&);
+    template core::Result<void> compile(const intermediate::CinnabarAST&, const intermediate::ir::Program&, const frontend::TokenBuffer&,
+                                        const std::filesystem::path&, ArtifactKind, CompilationTimings&);
 
 } // namespace backend

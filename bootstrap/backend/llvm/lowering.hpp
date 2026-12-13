@@ -13,7 +13,7 @@ namespace backend {
 
     using CinnabarAST = intermediate::CinnabarAST;
 
-    core::Result<void> lower_to_llvm(const CinnabarAST& ast, const intermediate::ir::Program& program,
-                                     const frontend::TokenBuffer& tokens, llvm::Module& module);
+    core::Result<void> lower_to_llvm(const CinnabarAST& ast, const intermediate::ir::Program& program, const frontend::TokenBuffer& tokens,
+                                     llvm::Module& module);
 
 } // namespace backend

@@ -38,8 +38,7 @@ namespace backend {
         }
 
         template <typename Type>
-        llvm::StructType* lower_sequence_type(std::string name, std::string_view element_name, const Type& element,
-                                              llvm::LLVMContext& context) {
+        llvm::StructType* lower_sequence_type(std::string name, std::string_view element_name, const Type& element, llvm::LLVMContext& context) {
             name += element_name;
             name += ".p" + std::to_string(element.pointer_depth);
             name += element.qualifiers.object_is_const() ? ".c" : ".m";
@@ -51,8 +50,7 @@ namespace backend {
             if (!sequence) {
                 sequence = llvm::StructType::create(context, name);
                 const auto usize_type = core::find_integer_type(BuiltinType::usize);
-                sequence->setBody(
-                    {llvm::PointerType::get(context, 0), llvm::IntegerType::get(context, usize_type->bit_width)});
+                sequence->setBody({llvm::PointerType::get(context, 0), llvm::IntegerType::get(context, usize_type->bit_width)});
             }
             return sequence;
         }
@@ -61,10 +59,9 @@ namespace backend {
         const intermediate::IntrinsicTypeDescriptor* sequence_intrinsic(const Type& type) {
             const auto* intrinsic = type.intrinsic_type ? intermediate::find_intrinsic_type(*type.intrinsic_type) : nullptr;
             if (!intrinsic ||
-                !intermediate::valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers,
-                                                                type.pointer_depth, type.array_extents) ||
-                intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor ||
-                type.type_arguments.empty()) {
+                !intermediate::valid_intrinsic_type_application(*intrinsic, type.type_arguments.size(), type.qualifiers, type.pointer_depth,
+                                                                type.array_extents) ||
+                intrinsic->lowering != intermediate::IntrinsicTypeLowering::sequence_descriptor || type.type_arguments.empty()) {
                 return nullptr;
             }
             return intrinsic;
@@ -88,20 +85,18 @@ namespace backend {
             return base;
         }
 
-        const intermediate::ir::Class* find_class(const intermediate::ir::Type& type,
-                                                  const intermediate::ir::Program& program) {
+        const intermediate::ir::Class* find_class(const intermediate::ir::Type& type, const intermediate::ir::Program& program) {
             return type.class_type ? program.find_class(*type.class_type) : nullptr;
         }
 
     } // namespace
 
-    llvm::Type* lower_type(const intermediate::ir::Type& type, const intermediate::ir::Program& program,
-                           llvm::LLVMContext& context, std::span<llvm::StructType* const> class_layouts) {
+    llvm::Type* lower_type(const intermediate::ir::Type& type, const intermediate::ir::Program& program, llvm::LLVMContext& context,
+                           std::span<llvm::StructType* const> class_layouts) {
         using intermediate::ir::TypeKind;
         switch (type.kind) {
         case TypeKind::builtin:
-            return lower_declarator(lower_builtin_type(type.builtin, context), core::builtin_type_name(type.builtin), type,
-                                    context);
+            return lower_declarator(lower_builtin_type(type.builtin, context), core::builtin_type_name(type.builtin), type, context);
         case TypeKind::class_type: {
             const auto* declaration = find_class(type, program);
             if (!declaration || declaration->id.index() >= class_layouts.size()) {
@@ -127,10 +122,10 @@ namespace backend {
             } else {
                 return nullptr;
             }
-            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", name, *element,
-                                       context);
+            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", name, *element, context);
         }
         case TypeKind::template_parameter:
+        case TypeKind::tagged_result:
         case TypeKind::unresolved:
             return nullptr;
         }
@@ -144,8 +139,7 @@ namespace backend {
                 return nullptr;
             }
             const auto& element = type.type_arguments.front();
-            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", element.name, element,
-                                       context);
+            return lower_sequence_type("__cinnabar.intrinsic." + std::string(intrinsic->name) + ".", element.name, element, context);
         }
 
         llvm::Type* base = lower_builtin_type(type.builtin, context);

@@ -10,11 +10,9 @@ namespace intermediate {
         std::vector<Expr::ID> directives;
         std::vector<Expr::ID> nested_modules;
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+        static constexpr auto grammar = grammar::declaration(grammar::token<frontend::Token::Kind::kw_module>());
 
-        static bool matches_special_prefix(detail::Parser& parser) {
-            return parser.peek_kind() == frontend::Token::Kind::kw_module;
-        }
+        static bool matches_special_prefix(detail::Parser& parser) { return parser.peek_kind() == frontend::Token::Kind::kw_module; }
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
@@ -30,7 +28,9 @@ namespace intermediate {
             std::string local_name(parser.token_buffer().string_interner().find(name->text));
             while (parser.match(Kind::punc_coloncolon)) {
                 auto component = parser.expect(Kind::identifier);
-                if (!component) return std::unexpected(component.error());
+                if (!component) {
+                    return std::unexpected(component.error());
+                }
                 local_name += "::";
                 local_name += parser.token_buffer().string_interner().find(component->text);
             }
@@ -47,7 +47,9 @@ namespace intermediate {
                 const auto kind = parser.peek_kind();
                 if (kind == Kind::kw_module) {
                     auto nested = parse(parser, ast);
-                    if (!nested) return std::unexpected(nested.error());
+                    if (!nested) {
+                        return std::unexpected(nested.error());
+                    }
                     declaration.nested_modules.push_back(*nested);
                     continue;
                 }

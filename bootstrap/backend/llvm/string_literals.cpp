@@ -39,8 +39,7 @@ namespace backend {
             if (spelling.substr(quote, 3) == "\"\"\"") {
                 usize begin = quote + 3;
                 const usize end = spelling.size() >= 3 ? spelling.size() - 3 : begin;
-                if (begin < end && spelling[begin] == '\\' && begin + 1 < end &&
-                    (spelling[begin + 1] == '\n' || spelling[begin + 1] == '\r')) {
+                if (begin < end && spelling[begin] == '\\' && begin + 1 < end && (spelling[begin + 1] == '\n' || spelling[begin + 1] == '\r')) {
                     ++begin;
                     if (spelling[begin++] == '\r' && begin < end && spelling[begin] == '\n') {
                         ++begin;
@@ -82,8 +81,7 @@ namespace backend {
                     }
                     if (character >= '0' && character <= '7') {
                         unsigned value_of_escape = static_cast<unsigned>(character - '0');
-                        for (usize digit_count = 1;
-                             digit_count < 3 && index + 1 < end && spelling[index + 1] >= '0' && spelling[index + 1] <= '7';
+                        for (usize digit_count = 1; digit_count < 3 && index + 1 < end && spelling[index + 1] >= '0' && spelling[index + 1] <= '7';
                              ++digit_count) {
                             value_of_escape = value_of_escape * 8 + static_cast<unsigned>(spelling[++index] - '0');
                         }
@@ -93,10 +91,9 @@ namespace backend {
                         u32 code_point = 0;
                         for (usize digit_index = 0; digit_index < digit_count && index + 1 < end; ++digit_index) {
                             const char digit = spelling[++index];
-                            const unsigned value_of_digit = digit >= '0' && digit <= '9' ? static_cast<unsigned>(digit - '0')
-                                                            : digit >= 'a' && digit <= 'f'
-                                                                ? static_cast<unsigned>(digit - 'a') + 10
-                                                                : static_cast<unsigned>(digit - 'A') + 10;
+                            const unsigned value_of_digit = digit >= '0' && digit <= '9'   ? static_cast<unsigned>(digit - '0')
+                                                            : digit >= 'a' && digit <= 'f' ? static_cast<unsigned>(digit - 'a') + 10
+                                                                                           : static_cast<unsigned>(digit - 'A') + 10;
                             code_point = code_point * 16 + value_of_digit;
                         }
                         if (code_point <= 0x7f) {
@@ -145,8 +142,7 @@ namespace backend {
     llvm::Value* lower_string(std::string_view spelling, llvm::Module& module) {
         auto& context = module.getContext();
         llvm::Constant* data = llvm::ConstantDataArray::getString(context, decode_string(spelling), true);
-        auto* global =
-            new llvm::GlobalVariable(module, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, ".str");
+        auto* global = new llvm::GlobalVariable(module, data->getType(), true, llvm::GlobalValue::PrivateLinkage, data, ".str");
         global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
         global->setAlignment(llvm::Align(1));
         llvm::Constant* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0);

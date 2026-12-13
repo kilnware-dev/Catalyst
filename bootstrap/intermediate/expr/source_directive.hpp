@@ -11,11 +11,12 @@ namespace intermediate {
         frontend::Token::Symbol operand{};
         core::SourceSpan span{};
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
+        static constexpr auto grammar = grammar::declaration(
+            grammar::alternative(grammar::token<frontend::Token::Kind::kw_include>(), grammar::token<frontend::Token::Kind::kw_import>()));
 
         static bool matches_special_prefix(detail::Parser& parser) {
-            return parser.source_directives_are_allowed() && (parser.peek_kind() == frontend::Token::Kind::kw_include ||
-                                                              parser.peek_kind() == frontend::Token::Kind::kw_import);
+            return parser.source_directives_are_allowed() &&
+                   (parser.peek_kind() == frontend::Token::Kind::kw_include || parser.peek_kind() == frontend::Token::Kind::kw_import);
         }
 
         template <typename AST>
@@ -24,8 +25,7 @@ namespace intermediate {
             const usize start = parser.current_span().offset;
             const bool is_include = parser.match(Kind::kw_include);
             if (!is_include && !parser.match(Kind::kw_import)) {
-                return std::unexpected(
-                    core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected 'include' or 'import'"));
+                return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected 'include' or 'import'"));
             }
 
             SourceDirective directive;
@@ -49,7 +49,9 @@ namespace intermediate {
                 if (!is_include) {
                     while (parser.match(Kind::punc_coloncolon)) {
                         auto component = parser.expect(Kind::identifier);
-                        if (!component) return std::unexpected(component.error());
+                        if (!component) {
+                            return std::unexpected(component.error());
+                        }
                         qualified_name += "::";
                         qualified_name += parser.token_buffer().string_interner().find(component->text);
                     }
@@ -75,11 +77,7 @@ namespace intermediate {
         Expr::ID declaration{};
         core::SourceSpan span{};
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::none>();
-
-        static bool matches_special_prefix(detail::Parser& parser) {
-            return parser.peek_kind() == frontend::Token::Kind::kw_export;
-        }
+        static constexpr auto grammar = grammar::declaration(grammar::token<frontend::Token::Kind::kw_export>());
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
@@ -89,11 +87,15 @@ namespace intermediate {
             }
             auto target = [&]<typename... Nodes>(std::tuple<Nodes...>*) {
                 using ExportTargetDispatch = detail::Dispatch<Nodes...>;
-                auto decision = ExportTargetDispatch::classify(parser);
+                auto decision = ExportTargetDispatch::classify(parser, grammar::declaration_role);
                 if (!decision) {
                     return core::Result<Expr::ID>(std::unexpected(decision.error()));
                 }
-                return ExportTargetDispatch::parse_selected(*decision, parser, ast);
+                if (!*decision) {
+                    return core::Result<Expr::ID>(
+                        std::unexpected(core::Error(core::ErrorCode::ExpectedToken, parser.current_span(), "Expected an exportable declaration")));
+                }
+                return ExportTargetDispatch::parse_selected(**decision, parser, ast, detail::ParseContext::declaration);
             }(static_cast<typename AST::Types*>(nullptr));
             if (!target) {
                 return std::unexpected(target.error());
@@ -102,8 +104,8 @@ namespace intermediate {
             if (ast.template is<SourceDirective>(*target) &&
                 (ast.template get<SourceDirective>(*target).kind == SourceDirective::Kind::include_file ||
                  ast.template get<SourceDirective>(*target).kind == SourceDirective::Kind::include_library)) {
-                return std::unexpected(core::Error(core::ErrorCode::ExpectedToken, target->span,
-                                                   "A source registration directive cannot be exported"));
+                return std::unexpected(
+                    core::Error(core::ErrorCode::ExpectedToken, target->span, "A source registration directive cannot be exported"));
             }
 
             ExportDecl declaration;

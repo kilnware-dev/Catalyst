@@ -146,8 +146,7 @@ namespace frontend {
 
     class Lexer {
       public:
-        explicit Lexer(std::string_view source, StringInterner& interner)
-            : source(source), position(0), interner(interner) {}
+        explicit Lexer(std::string_view source, StringInterner& interner) : source(source), position(0), interner(interner) {}
         Token next_token();
 
       private:
@@ -190,8 +189,7 @@ namespace frontend {
     void Lexer::skip_whitespace() {
         while (!is_at_end()) {
             const uchar character = static_cast<uchar>(peek());
-            if (character != ' ' && character != '\t' && character != '\n' && character != '\r' && character != '\v' &&
-                character != '\f') {
+            if (character != ' ' && character != '\t' && character != '\n' && character != '\r' && character != '\v' && character != '\f') {
                 return;
             }
             advance();
@@ -273,8 +271,7 @@ namespace frontend {
             advance();
             consume_digits(10);
             consume_exponent('e', 'E');
-        } else if (peek() == '0' && position + 1 < source.size() &&
-                   (source[position + 1] == 'x' || source[position + 1] == 'X')) {
+        } else if (peek() == '0' && position + 1 < source.size() && (source[position + 1] == 'x' || source[position + 1] == 'X')) {
             advance();
             advance();
             const bool before_point = consume_digits(16);
@@ -293,8 +290,7 @@ namespace frontend {
             } else if (has_point) {
                 invalid = true;
             }
-        } else if (peek() == '0' && position + 1 < source.size() &&
-                   (source[position + 1] == 'b' || source[position + 1] == 'B')) {
+        } else if (peek() == '0' && position + 1 < source.size() && (source[position + 1] == 'b' || source[position + 1] == 'B')) {
             advance();
             advance();
             if (!consume_digits(2)) {
@@ -386,8 +382,7 @@ namespace frontend {
 
         if (rest.starts_with("\"\"\"")) {
             position += 3;
-            if (!is_at_end() && peek() == '\\' && position + 1 < source.size() &&
-                (source[position + 1] == '\n' || source[position + 1] == '\r')) {
+            if (!is_at_end() && peek() == '\\' && position + 1 < source.size() && (source[position + 1] == '\n' || source[position + 1] == '\r')) {
                 advance();
                 const char first_line_terminator = advance();
                 if (first_line_terminator == '\r' && !is_at_end() && peek() == '\n') {
@@ -502,8 +497,8 @@ namespace frontend {
         }
 
         const char escaped = advance();
-        if (escaped == '\'' || escaped == '"' || escaped == '?' || escaped == '\\' || escaped == 'a' || escaped == 'b' ||
-            escaped == 'f' || escaped == 'n' || escaped == 'r' || escaped == 't' || escaped == 'v') {
+        if (escaped == '\'' || escaped == '"' || escaped == '?' || escaped == '\\' || escaped == 'a' || escaped == 'b' || escaped == 'f' ||
+            escaped == 'n' || escaped == 'r' || escaped == 't' || escaped == 'v') {
             return true;
         }
 
@@ -515,14 +510,13 @@ namespace frontend {
         }
 
         if (escaped == 'x') {
-            if (is_at_end() || (!is_ascii_digit(static_cast<uchar>(peek())) && !(peek() >= 'a' && peek() <= 'f') &&
-                                !(peek() >= 'A' && peek() <= 'F'))) {
+            if (is_at_end() ||
+                (!is_ascii_digit(static_cast<uchar>(peek())) && !(peek() >= 'a' && peek() <= 'f') && !(peek() >= 'A' && peek() <= 'F'))) {
                 return false;
             }
             while (!is_at_end()) {
                 const uchar character = static_cast<uchar>(peek());
-                if (!is_ascii_digit(character) && !(character >= 'a' && character <= 'f') &&
-                    !(character >= 'A' && character <= 'F')) {
+                if (!is_ascii_digit(character) && !(character >= 'a' && character <= 'f') && !(character >= 'A' && character <= 'F')) {
                     break;
                 }
                 advance();
@@ -569,15 +563,14 @@ namespace frontend {
 
     bool Lexer::starts_string_literal() const {
         const std::string_view rest = source.substr(position);
-        return rest.starts_with("\"") || rest.starts_with("u8\"") || rest.starts_with("u\"") || rest.starts_with("U\"") ||
-               rest.starts_with("L\"") || rest.starts_with("R\"") || rest.starts_with("u8R\"") || rest.starts_with("uR\"") ||
-               rest.starts_with("UR\"") || rest.starts_with("LR\"");
+        return rest.starts_with("\"") || rest.starts_with("u8\"") || rest.starts_with("u\"") || rest.starts_with("U\"") || rest.starts_with("L\"") ||
+               rest.starts_with("R\"") || rest.starts_with("u8R\"") || rest.starts_with("uR\"") || rest.starts_with("UR\"") ||
+               rest.starts_with("LR\"");
     }
 
     bool Lexer::starts_character_literal() const {
         const std::string_view rest = source.substr(position);
-        return rest.starts_with("'") || rest.starts_with("u8'") || rest.starts_with("u'") || rest.starts_with("U'") ||
-               rest.starts_with("L'");
+        return rest.starts_with("'") || rest.starts_with("u8'") || rest.starts_with("u'") || rest.starts_with("U'") || rest.starts_with("L'");
     }
 
     Token Lexer::next_token() {
@@ -620,8 +613,8 @@ namespace frontend {
             token = lex_string_literal();
         } else if (starts_character_literal()) {
             token = lex_character_literal();
-        } else if (can_start_number(current) || (current == '.' && position + 1 < source.size() &&
-                                                 is_ascii_digit(static_cast<uchar>(source[position + 1])))) {
+        } else if (can_start_number(current) ||
+                   (current == '.' && position + 1 < source.size() && is_ascii_digit(static_cast<uchar>(source[position + 1])))) {
             token = lex_number_literal();
         } else if (can_start_identifier(current)) {
             token = lex_identifier_or_keyword();

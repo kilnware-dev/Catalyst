@@ -1,8 +1,8 @@
 #pragma once
 
 #include "cinnabar_ast.hpp"
-#include "frontend/source_file.hpp"
 #include "declaration_visibility.hpp"
+#include "frontend/source_file.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -20,7 +20,7 @@
 namespace intermediate {
 
     struct RegisteredLibrary {
-        core::SourceFileId importer;
+        frontend::SourceFile::ID importer;
         frontend::Token::Symbol name;
         core::SourceSpan span;
         std::optional<frontend::Token::Symbol> module;
@@ -30,32 +30,28 @@ namespace intermediate {
 
     class SourceGraph {
       public:
-        SourceGraph(const SourceGraph&) = delete;
-        SourceGraph& operator=(const SourceGraph&) = delete;
-        SourceGraph(SourceGraph&&) = default;
-        SourceGraph& operator=(SourceGraph&&) = default;
+        SourceGraph(const SourceGraph& other) = delete;
+        SourceGraph& operator=(const SourceGraph& other) = delete;
+        SourceGraph(SourceGraph&& other) = default;
+        SourceGraph& operator=(SourceGraph&& other) = default;
 
-        const std::vector<core::SourceFileId>& registered_sources() const noexcept { return registered_sources_; }
-        const std::vector<ResolvedFileImport>& file_imports() const noexcept {
-            return declaration_visibility_.file_imports();
-        }
+        const std::vector<frontend::SourceFile::ID>& registered_sources() const noexcept { return registered_sources_; }
+        const std::vector<ResolvedFileImport>& file_imports() const noexcept { return declaration_visibility_.file_imports(); }
         const std::vector<RegisteredLibrary>& libraries() const noexcept { return libraries_; }
-        const std::vector<UnresolvedModuleImport>& module_imports() const noexcept {
-            return declaration_visibility_.module_imports();
-        }
+        const std::vector<UnresolvedModuleImport>& module_imports() const noexcept { return declaration_visibility_.module_imports(); }
         const DeclarationVisibilityIndex& declaration_visibility() const noexcept { return declaration_visibility_; }
 
       private:
         friend class SourceGraphBuilder;
 
-        SourceGraph(std::vector<core::SourceFileId> registered_sources, std::vector<RegisteredLibrary> libraries,
+        SourceGraph(std::vector<frontend::SourceFile::ID> registered_sources, std::vector<RegisteredLibrary> libraries,
                     DeclarationVisibilityIndex declaration_visibility)
             : registered_sources_(std::move(registered_sources)), libraries_(std::move(libraries)),
               declaration_visibility_(std::move(declaration_visibility)) {}
 
         // IDs and symbols in this value are scoped to the compilation whose AST,
         // source table, and token interner remain alive in the compile pipeline.
-        std::vector<core::SourceFileId> registered_sources_;
+        std::vector<frontend::SourceFile::ID> registered_sources_;
         std::vector<RegisteredLibrary> libraries_;
         DeclarationVisibilityIndex declaration_visibility_;
     };
@@ -71,19 +67,25 @@ namespace intermediate {
                 discover_registered_sources(*id);
             }
 
-            std::vector<core::SourceFileId> parse_order;
+            std::vector<frontend::SourceFile::ID> parse_order;
             std::unordered_set<u32> visited;
-            std::function<void(core::SourceFileId)> visit = [&](core::SourceFileId id) {
-                if (!visited.insert(static_cast<u32>(id.index())).second) return;
+            std::function<void(frontend::SourceFile::ID)> visit = [&](frontend::SourceFile::ID id) {
+                if (!visited.insert(static_cast<u32>(id.index())).second) {
+                    return;
+                }
                 const auto dependencies = included_sources.find(id.index());
                 if (dependencies != included_sources.end()) {
-                    for (const core::SourceFileId dependency : dependencies->second) visit(dependency);
+                    for (const frontend::SourceFile::ID dependency : dependencies->second) {
+                        visit(dependency);
+                    }
                 }
                 parse_order.push_back(id);
             };
-            for (const core::SourceFileId id : pending) visit(id);
+            for (const frontend::SourceFile::ID id : pending) {
+                visit(id);
+            }
 
-            for (const core::SourceFileId id : parse_order) {
+            for (const frontend::SourceFile::ID id : parse_order) {
                 parse_file(id);
                 register_file_directives(id);
             }
@@ -94,8 +96,7 @@ namespace intermediate {
             resolve_deferred_statements();
             validate_class_visibility();
 
-            return SourceGraph(std::move(pending), std::move(registered_libraries),
-                               std::move(declaration_visibility_view));
+            return SourceGraph(std::move(pending), std::move(registered_libraries), std::move(declaration_visibility_view));
         }
 
       private:
@@ -103,11 +104,11 @@ namespace intermediate {
         CinnabarAST& ast;
         core::Diagnostics& diagnostics;
         std::vector<std::filesystem::path> source_paths;
-        std::vector<core::SourceFileId> pending;
+        std::vector<frontend::SourceFile::ID> pending;
         std::unordered_set<u32> queued_files;
         std::unordered_set<u32> parsed_files;
         std::unordered_set<u32> discovered_files;
-        std::unordered_map<usize, std::vector<core::SourceFileId>> included_sources;
+        std::unordered_map<usize, std::vector<frontend::SourceFile::ID>> included_sources;
         std::vector<ResolvedFileImport> imports;
         std::vector<RegisteredLibrary> registered_libraries;
         std::vector<UnresolvedModuleImport> unresolved_module_imports;
@@ -131,13 +132,10 @@ namespace intermediate {
                 const std::string_view delimiter = spelling.substr(quote + 1, open - quote - 1);
                 const std::string closing = std::string(")") + std::string(delimiter) + "\"";
                 const usize close = spelling.rfind(closing);
-                return close == std::string_view::npos || close < open
-                           ? std::string{}
-                           : std::string(spelling.substr(open + 1, close - open - 1));
+                return close == std::string_view::npos || close < open ? std::string{} : std::string(spelling.substr(open + 1, close - open - 1));
             }
             if (spelling.substr(quote, 3) == "\"\"\"") {
-                return spelling.size() < quote + 6 ? std::string{}
-                                                   : std::string(spelling.substr(quote + 3, spelling.size() - quote - 6));
+                return spelling.size() < quote + 6 ? std::string{} : std::string(spelling.substr(quote + 3, spelling.size() - quote - 6));
             }
 
             const usize end = spelling.size() > quote + 1 && spelling.back() == '"' ? spelling.size() - 1 : spelling.size();
@@ -246,9 +244,7 @@ namespace intermediate {
                 default:
                     if (character >= '0' && character <= '7') {
                         unsigned value = static_cast<unsigned>(character - '0');
-                        for (usize count = 1;
-                             count < 3 && index + 1 < end && spelling[index + 1] >= '0' && spelling[index + 1] <= '7';
-                             ++count) {
+                        for (usize count = 1; count < 3 && index + 1 < end && spelling[index + 1] >= '0' && spelling[index + 1] <= '7'; ++count) {
                             value = value * 8 + static_cast<unsigned>(spelling[++index] - '0');
                         }
                         result.push_back(static_cast<char>(value & 0xff));
@@ -261,8 +257,8 @@ namespace intermediate {
             return result;
         }
 
-        std::optional<std::filesystem::path> resolve_quoted_path(core::SourceFileId containing_file,
-                                                                 frontend::Token::Symbol symbol, core::SourceSpan span) {
+        std::optional<std::filesystem::path> resolve_quoted_path(frontend::SourceFile::ID containing_file, frontend::Token::Symbol symbol,
+                                                                 core::SourceSpan span) {
             const std::string spelling(files.string_interner().find(symbol));
             const std::string decoded = decode_path_literal(spelling);
             if (decoded.empty()) {
@@ -294,7 +290,7 @@ namespace intermediate {
             return std::nullopt;
         }
 
-        std::optional<core::SourceFileId> load_file(const std::filesystem::path& path, core::SourceSpan span) {
+        std::optional<frontend::SourceFile::ID> load_file(const std::filesystem::path& path, core::SourceSpan span) {
             std::error_code error;
             const std::filesystem::path canonical = std::filesystem::canonical(path, error);
             if (error) {
@@ -312,7 +308,7 @@ namespace intermediate {
             }
             std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
             try {
-                const core::SourceFileId id = files.add(canonical, std::move(contents));
+                const frontend::SourceFile::ID id = files.add(canonical, std::move(contents));
                 return id;
             } catch (const std::exception& exception) {
                 add_error(span, std::format("Could not load source file '{}': {}", canonical.string(), exception.what()));
@@ -320,7 +316,7 @@ namespace intermediate {
             }
         }
 
-        void parse_file(core::SourceFileId id) {
+        void parse_file(frontend::SourceFile::ID id) {
             if (!parsed_files.insert(id.index()).second) {
                 return;
             }
@@ -328,27 +324,26 @@ namespace intermediate {
             parse_cinnabar_into(file.tokens, ast, diagnostics, id);
         }
 
-        void enqueue(core::SourceFileId id) {
+        void enqueue(frontend::SourceFile::ID id) {
             if (queued_files.insert(static_cast<u32>(id.index())).second) {
                 pending.push_back(id);
             }
         }
 
-        void discover_registered_sources(core::SourceFileId id) {
+        void discover_registered_sources(frontend::SourceFile::ID id) {
             const u32 key = static_cast<u32>(id.index());
-            if (!discovered_files.insert(key).second) return;
+            if (!discovered_files.insert(key).second) {
+                return;
+            }
             enqueue(id);
             // Loading a dependency can reallocate SourceFileTable::files, so keep
             // a token-buffer copy while recursively discovering more sources.
             const frontend::TokenBuffer tokens = files.get(id).tokens;
             for (usize index = 0; index + 1 < tokens.size(); ++index) {
-                if (tokens[index].kind != frontend::Token::Kind::kw_include ||
-                    tokens[index + 1].kind != frontend::Token::Kind::string_literal) {
+                if (tokens[index].kind != frontend::Token::Kind::kw_include || tokens[index + 1].kind != frontend::Token::Kind::string_literal) {
                     continue;
                 }
-                const core::SourceSpan span{tokens[index].offset, tokens[index + 1].offset + tokens[index + 1].length -
-                                                                        tokens[index].offset,
-                                            id};
+                const core::SourceSpan span{tokens[index].offset, tokens[index + 1].offset + tokens[index + 1].length - tokens[index].offset, id};
                 if (const auto path = resolve_quoted_path(id, tokens[index + 1].text, span)) {
                     if (const auto dependency = load_file(*path, span)) {
                         included_sources[id.index()].push_back(*dependency);
@@ -358,7 +353,7 @@ namespace intermediate {
             }
         }
 
-        void register_file_directives(core::SourceFileId id) {
+        void register_file_directives(frontend::SourceFile::ID id) {
             for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
                 if (module.span.file != id) {
                     continue;
@@ -384,16 +379,15 @@ namespace intermediate {
                     // directives before parsing so included declarations are known
                     // while parsing their users.
                 } else if (directive.kind == SourceDirective::Kind::include_library) {
-                    registered_libraries.push_back(
-                        RegisteredLibrary{id, directive.operand, directive.span,
-                                          module_directives.contains(static_cast<u32>(index + 1))
-                                              ? module_for_directive(id, static_cast<u32>(index + 1))
-                                              : std::nullopt});
+                    registered_libraries.push_back(RegisteredLibrary{id, directive.operand, directive.span,
+                                                                     module_directives.contains(static_cast<u32>(index + 1))
+                                                                         ? module_for_directive(id, static_cast<u32>(index + 1))
+                                                                         : std::nullopt});
                 }
             }
         }
 
-        std::optional<frontend::Token::Symbol> module_for_directive(core::SourceFileId file, u32 directive_index) const {
+        std::optional<frontend::Token::Symbol> module_for_directive(frontend::SourceFile::ID file, u32 directive_index) const {
             for (const ModuleDecl& module : ast.pool<ModuleDecl>()) {
                 if (module.span.file != file) {
                     continue;
@@ -417,20 +411,19 @@ namespace intermediate {
                     }
                     const auto target = files.find(*path);
                     if (!target) {
-                        add_error(directive.span,
-                                  "Imported source file is not part of this target's completed registration closure");
+                        add_error(directive.span, "Imported source file is not part of this target's completed registration closure");
                         continue;
                     }
                     const bool in_module = module_directives.contains(static_cast<u32>(index + 1));
-                    imports.push_back(ResolvedFileImport{
-                        directive.span.file, *target, directive.span,
-                        reexported_directives.contains(static_cast<u32>(index + 1)),
-                        in_module ? module_for_directive(directive.span.file, static_cast<u32>(index + 1)) : std::nullopt});
+                    imports.push_back(
+                        ResolvedFileImport{directive.span.file, *target, directive.span,
+                                           reexported_directives.contains(static_cast<u32>(index + 1)) ? ImportMode::reexport : ImportMode::direct,
+                                           in_module ? module_for_directive(directive.span.file, static_cast<u32>(index + 1)) : std::nullopt});
                 } else if (directive.kind == SourceDirective::Kind::import_module) {
                     const bool in_module = module_directives.contains(static_cast<u32>(index + 1));
                     unresolved_module_imports.push_back(UnresolvedModuleImport{
                         directive.span.file, directive.operand, directive.span,
-                        reexported_directives.contains(static_cast<u32>(index + 1)),
+                        reexported_directives.contains(static_cast<u32>(index + 1)) ? ImportMode::reexport : ImportMode::direct,
                         in_module ? module_for_directive(directive.span.file, static_cast<u32>(index + 1)) : std::nullopt});
                 }
             }
@@ -439,8 +432,7 @@ namespace intermediate {
                 declared_modules.insert(std::string(files.string_interner().find(module.name)));
             }
             for (const UnresolvedModuleImport& imported : unresolved_module_imports) {
-                if (!imported.module &&
-                    !declared_modules.contains(std::string(files.string_interner().find(imported.name)))) {
+                if (!imported.enclosing_module && !declared_modules.contains(std::string(files.string_interner().find(imported.name)))) {
                     add_error(imported.span, "Imported module is not declared by a registered source in this target");
                 }
             }
@@ -449,7 +441,7 @@ namespace intermediate {
         void compute_exported_declarations() {
             exported_by_file.clear();
             exported_by_module.clear();
-            for (const DeclarationOccurrence& declaration : declarations.occurrences()) {
+            for (const SourceDecl& declaration : declarations.occurrences()) {
                 if (declaration.directly_exported) {
                     exported_by_file[declaration.name_span.file.index()].insert(declaration.id);
                 }
@@ -459,7 +451,7 @@ namespace intermediate {
             while (changed) {
                 changed = false;
                 for (const ResolvedFileImport& import : imports) {
-                    if (!import.reexported || import.module) {
+                    if (import.mode != ImportMode::reexport || import.enclosing_module) {
                         continue;
                     }
                     const auto from = exported_by_file.find(import.imported.index());
@@ -469,7 +461,7 @@ namespace intermediate {
                     // Copy before inserting the importer key: operator[] may rehash this map.
                     const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
                     auto& to = exported_by_file[import.importer.index()];
-                    for (const SourceDeclId declaration : source_exports) {
+                    for (const SourceDecl::ID declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
@@ -484,38 +476,44 @@ namespace intermediate {
             while (changed) {
                 changed = false;
                 for (const ResolvedFileImport& import : imports) {
-                    if (!import.module) continue;
+                    if (!import.enclosing_module) {
+                        continue;
+                    }
                     const auto from = exported_by_file.find(import.imported.index());
-                    if (from == exported_by_file.end()) continue;
+                    if (from == exported_by_file.end()) {
+                        continue;
+                    }
                     const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
-                    auto& to = exported_by_module[*import.module];
-                    for (const SourceDeclId declaration : source_exports) {
+                    auto& to = exported_by_module[*import.enclosing_module];
+                    for (const SourceDecl::ID declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
                 for (const UnresolvedModuleImport& import : unresolved_module_imports) {
-                    if (!import.module) continue;
+                    if (!import.enclosing_module) {
+                        continue;
+                    }
                     const auto from = exported_by_module.find(import.name);
-                    if (from == exported_by_module.end()) continue;
+                    if (from == exported_by_module.end()) {
+                        continue;
+                    }
                     const DeclarationVisibilityIndex::ExportSet source_exports = from->second;
-                    auto& to = exported_by_module[*import.module];
-                    for (const SourceDeclId declaration : source_exports) {
+                    auto& to = exported_by_module[*import.enclosing_module];
+                    for (const SourceDecl::ID declaration : source_exports) {
                         changed = to.insert(declaration).second || changed;
                     }
                 }
             }
 
-            declaration_visibility_view = DeclarationVisibilityIndex(ast, declarations, imports, unresolved_module_imports,
-                                                                      exported_by_file, exported_by_module);
+            declaration_visibility_view =
+                DeclarationVisibilityIndex(ast, declarations, imports, unresolved_module_imports, exported_by_file, exported_by_module);
         }
 
         bool is_visible_type_name(const DeferredStatement& deferred) {
             const auto& interner = files.string_interner();
             if (!deferred.explicitly_qualified_type &&
                 std::any_of(deferred.context.template_parameters.begin(), deferred.context.template_parameters.end(),
-                            [&](const auto& parameter) {
-                                return interner.find(parameter.first) == deferred.candidate_type_name;
-                            })) {
+                            [&](const auto& parameter) { return interner.find(parameter.first) == deferred.candidate_type_name; })) {
                 return true;
             }
 
@@ -524,21 +522,23 @@ namespace intermediate {
                 qualified_name = deferred.candidate_type_name;
             } else {
                 for (const frontend::Token::Symbol component : deferred.context.namespace_path) {
-                    if (!qualified_name.empty()) qualified_name += "::";
+                    if (!qualified_name.empty()) {
+                        qualified_name += "::";
+                    }
                     qualified_name += interner.find(component);
                 }
-                if (!qualified_name.empty()) qualified_name += "::";
+                if (!qualified_name.empty()) {
+                    qualified_name += "::";
+                }
                 qualified_name += deferred.candidate_type_name;
             }
 
             const frontend::Token::Symbol type_name = files.string_interner().intern(qualified_name);
             const DeclarationKey key = DeclarationKey::named(type_name);
             const LookupPoint point{deferred.span.file, deferred.span.offset};
-            const ClassLookup class_result = declaration_visibility_view.class_lookup(type_name, point);
+            const ClassLookup class_result = declaration_visibility_view.class_lookup(ast, type_name, point);
             return class_result.has_visible_declaration() || class_result.has_opaque_identity() ||
-                   !declaration_visibility_view
-                        .visible_candidates(key, DeclarationKind::type_alias, point)
-                        .empty();
+                   !declaration_visibility_view.visible_candidates(key, DeclarationKind::type_alias, point).empty();
         }
 
         void resolve_deferred_statements() {
@@ -554,15 +554,17 @@ namespace intermediate {
 
                 frontend::TokenBuffer tokens = source.tokens.slice(deferred.first_token, deferred.end_token);
                 detail::Parser parser(tokens, diagnostics, deferred.span.file, deferred.context);
-                core::Result<Expr::ID> selected = std::unexpected(
-                    core::Error(core::ErrorCode::UnexpectedToken, deferred.span, "Could not resolve statement syntax"));
+                core::Result<Expr::ID> selected =
+                    std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, deferred.span, "Could not resolve statement syntax"));
                 if (is_visible_type_name(deferred)) {
                     selected = detail::parse_variable_decl(parser, ast);
                 } else {
                     selected = detail::parse_expression(parser, ast);
                     if (selected) {
                         auto terminator = parser.expect(frontend::Token::Kind::punc_semicolon);
-                        if (!terminator) selected = std::unexpected(terminator.error());
+                        if (!terminator) {
+                            selected = std::unexpected(terminator.error());
+                        }
                     }
                 }
                 if (!selected) {
@@ -575,53 +577,45 @@ namespace intermediate {
                     continue;
                 }
 
-                const Expr::ID deferred_id{CinnabarAST::kind<DeferredStatement>(),
-                                           Expr::Index{static_cast<u32>(index + 1)}, deferred.span};
+                const Expr::ID deferred_id{CinnabarAST::kind<DeferredStatement>(), Expr::Index{static_cast<u32>(index + 1)}, deferred.span};
                 ast.resolve(deferred_id, *selected);
             }
         }
 
         void validate_class_visibility() {
-            const auto validate_type = [&](auto&& self, const TypeSyntax& type, core::SourceSpan use,
-                                           bool requires_definition,
-                                           std::optional<SourceDeclId> exposing_declaration) -> void {
+            const auto validate_type = [&](auto&& self, const TypeSyntax& type, core::SourceSpan use, bool requires_definition,
+                                           std::optional<SourceDecl::ID> exposing_declaration) -> void {
                 if (type.builtin == core::BuiltinType::none && !type.template_parameter) {
                     const DeclarationKey key = DeclarationKey::named(type.symbol);
-                    const std::span<const SourceDeclId> named = declarations.named(key);
-                    const bool declares_class_or_alias = std::any_of(named.begin(), named.end(), [&](SourceDeclId id) {
-                        const DeclarationOccurrence* occurrence = declarations.find(id);
+                    const std::span<const SourceDecl::ID> named = declarations.named(key);
+                    const bool declares_class_or_alias = std::any_of(named.begin(), named.end(), [&](SourceDecl::ID id) {
+                        const SourceDecl* occurrence = declarations.find(id);
                         return occurrence != nullptr &&
-                               (occurrence->kind == DeclarationKind::class_type ||
-                                occurrence->kind == DeclarationKind::type_alias);
+                               (occurrence->kind == DeclarationKind::class_type || occurrence->kind == DeclarationKind::type_alias);
                     });
-                    const ClassLookup class_result = declaration_visibility_view.class_lookup(
-                        type.symbol, LookupPoint{use.file, use.offset}, exposing_declaration);
-                    const auto visible_aliases = declaration_visibility_view.visible_candidates(
-                        key, DeclarationKind::type_alias, LookupPoint{use.file, use.offset});
+                    const ClassLookup class_result =
+                        declaration_visibility_view.class_lookup(ast, type.symbol, LookupPoint{use.file, use.offset}, exposing_declaration);
+                    const auto visible_aliases =
+                        declaration_visibility_view.visible_candidates(key, DeclarationKind::type_alias, LookupPoint{use.file, use.offset});
                     const bool opaque_type_visible = class_result.exposes_opaque_type(type);
-                    const bool class_template = std::any_of(named.begin(), named.end(), [&](SourceDeclId id) {
-                        const DeclarationOccurrence* occurrence = declarations.find(id);
+                    const bool class_template = std::any_of(named.begin(), named.end(), [&](SourceDecl::ID id) {
+                        const SourceDecl* occurrence = declarations.find(id);
                         if (occurrence == nullptr || occurrence->kind != DeclarationKind::class_type) {
                             return false;
                         }
                         const ClassDecl& declaration = ast.get<ClassDecl>(occurrence->syntax);
-                        return !declaration.template_parameters.empty() ||
-                               static_cast<bool>(declaration.specialization_origin);
+                        return !declaration.template_parameters.empty() || static_cast<bool>(declaration.specialization_origin);
                     });
                     if (!declares_class_or_alias) {
                         add_error(use, "Unknown type: " + type.name);
-                    } else if (!class_result.has_visible_declaration() && !opaque_type_visible &&
-                               visible_aliases.empty()) {
+                    } else if (!class_result.has_visible_declaration() && !opaque_type_visible && visible_aliases.empty()) {
                         if (class_template) {
-                            add_error(use,
-                                      "Opaque class-template types are not supported without a visible template definition");
+                            add_error(use, "Opaque class-template types are not supported without a visible template definition");
                         } else {
-                            add_error(use,
-                                      "Type declaration is not visible here; export it and import its source or module");
+                            add_error(use, "Type declaration is not visible here; export it and import its source or module");
                         }
                     } else if (requires_definition && visible_aliases.empty() &&
-                               (class_result.has_visible_declaration() || class_result.has_opaque_identity()) &&
-                               class_result.definition == nullptr) {
+                               (class_result.has_visible_declaration() || class_result.has_opaque_identity()) && class_result.definition == nullptr) {
                         add_error(use, "A complete class definition is not visible here");
                     }
                 }
@@ -630,10 +624,9 @@ namespace intermediate {
                 }
             };
 
-            for (const DeclarationOccurrence& occurrence : declarations.occurrences()) {
+            for (const SourceDecl& occurrence : declarations.occurrences()) {
                 for (const DeclaredTypeUse& type_use : occurrence.type_uses) {
-                    validate_type(validate_type, type_use.type, type_use.span, type_use.requires_definition,
-                                  occurrence.id);
+                    validate_type(validate_type, type_use.type, type_use.span, type_use.requires_definition, occurrence.id);
                 }
             }
             for (const CastExpr& expression : ast.pool<CastExpr>()) {

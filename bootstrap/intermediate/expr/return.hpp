@@ -11,7 +11,7 @@ namespace intermediate {
         std::optional<Expr::ID> value;
 
         static constexpr bool is_statement = true;
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_return>();
+        static constexpr auto grammar = grammar::statement(grammar::token<frontend::Token::Kind::kw_return>());
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {

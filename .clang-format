@@ -6,6 +6,6 @@ Language: Cpp
 DerivePointerAlignment: false
 PointerAlignment: Left
 NamespaceIndentation: All
-ColumnLimit: 125
+ColumnLimit: 150
 InsertBraces: true
 BreakTemplateDeclarations: Yes

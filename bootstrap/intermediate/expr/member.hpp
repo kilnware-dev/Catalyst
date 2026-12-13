@@ -1,5 +1,6 @@
 #pragma once
 
+#include "intermediate/expr/argument.hpp"
 #include "intermediate/expr/call.hpp"
 #include "intermediate/parser.hpp"
 
@@ -30,10 +31,10 @@ namespace intermediate {
         Expr::ID object{};
         frontend::Token::Symbol member{};
         bool through_pointer = false;
-        bool requests_mutable_access = false;
+        AccessRequest receiver_access = AccessRequest::ordinary;
+        std::optional<core::SourceSpan> receiver_access_marker;
         core::SourceSpan span{};
-        std::vector<Expr::ID> arguments;
-        std::vector<bool> mutable_arguments;
+        ArgumentList arguments;
         std::optional<FunctionDeclId> selected_function;
         std::vector<usize> receiver_base_path;
         std::optional<MemberAccess> access;
@@ -43,8 +44,8 @@ namespace intermediate {
 
     namespace detail {
         template <typename AST>
-        core::Result<Expr::ID> parse_member_access(Parser& parser, AST& ast, Expr::ID object,
-                                                   bool requests_mutable_access = false) {
+        core::Result<Expr::ID> parse_member_access(Parser& parser, AST& ast, Expr::ID object, AccessRequest receiver_access = AccessRequest::ordinary,
+                                                   std::optional<core::SourceSpan> receiver_access_marker = std::nullopt) {
             while (true) {
                 bool through_pointer = false;
                 if (parser.match(frontend::Token::Kind::punc_dot)) {
@@ -76,20 +77,22 @@ namespace intermediate {
                         return std::unexpected(operation.error());
                     }
                     if (!is_operator_spelling(operation->kind)) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.span(*operation),
-                                                           "Expected an operator spelling after 'operator'"));
+                        return std::unexpected(
+                            core::Error(core::ErrorCode::UnexpectedToken, parser.span(*operation), "Expected an operator spelling after 'operator'"));
                     }
                     OperatorCallExpr call;
                     call.operation = operation->kind;
                     call.receiver = object;
                     call.receiver_through_pointer = through_pointer;
-                    call.receiver_requires_mutable_access = requests_mutable_access;
+                    call.receiver_access = receiver_access;
+                    call.receiver_access_marker = receiver_access_marker;
                     auto arguments = parse_operator_arguments(parser, ast, call);
                     if (!arguments) {
                         return std::unexpected(arguments.error());
                     }
                     object = ast.template emplace<OperatorCallExpr>(std::move(call));
-                    requests_mutable_access = false;
+                    receiver_access = AccessRequest::ordinary;
+                    receiver_access_marker.reset();
                     continue;
                 }
                 if (parser.match(frontend::Token::Kind::punc_lparen)) {
@@ -97,16 +100,25 @@ namespace intermediate {
                     call.object = object;
                     call.member = member->text;
                     call.through_pointer = through_pointer;
-                    call.requests_mutable_access = requests_mutable_access;
+                    call.receiver_access = receiver_access;
+                    call.receiver_access_marker = receiver_access_marker;
                     call.span = member_span;
                     while (!parser.eof() && !parser.check(frontend::Token::Kind::punc_rparen)) {
-                        const bool mutable_argument = parser.match(frontend::Token::Kind::punc_at);
+                        AccessRequest access = AccessRequest::ordinary;
+                        std::optional<core::SourceSpan> access_marker;
+                        if (parser.check(frontend::Token::Kind::punc_at)) {
+                            auto marker = parser.consume();
+                            if (!marker) {
+                                return std::unexpected(marker.error());
+                            }
+                            access = AccessRequest::mutable_access;
+                            access_marker = parser.span(*marker);
+                        }
                         auto argument = parse_assignment_expression(parser, ast);
                         if (!argument) {
                             return std::unexpected(argument.error());
                         }
-                        call.arguments.push_back(*argument);
-                        call.mutable_arguments.push_back(mutable_argument);
+                        call.arguments.push_back(Argument{*argument, access, access_marker});
                         if (!parser.match(frontend::Token::Kind::punc_comma)) {
                             break;
                         }
@@ -116,15 +128,15 @@ namespace intermediate {
                         return std::unexpected(close.error());
                     }
                     object = ast.template emplace<MemberCallExpr>(std::move(call));
-                    requests_mutable_access = false;
+                    receiver_access = AccessRequest::ordinary;
+                    receiver_access_marker.reset();
                 } else {
-                    object =
-                        ast.template emplace<MemberExpr>(MemberExpr{object, member->text, through_pointer, member_span});
+                    object = ast.template emplace<MemberExpr>(MemberExpr{object, member->text, through_pointer, member_span});
                 }
             }
-            if (requests_mutable_access) {
-                return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
-                                                   "'@' before a receiver requires a member call"));
+            if (receiver_access == AccessRequest::mutable_access) {
+                return std::unexpected(
+                    core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(), "'@' before a receiver requires a member call"));
             }
             return object;
         }

@@ -3,6 +3,7 @@
 #include "frontend/token.hpp"
 
 #include <array>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
@@ -80,22 +81,88 @@ namespace intermediate::grammar {
     struct Token {
         static constexpr auto kind = Kind;
     };
-    struct ExpressionTag {};
-    struct TypeNameTag {};
-    struct CompoundBlockTag {};
-    template <typename Tag>
-    struct Nonterminal {};
+    struct ExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30001;
+    };
+    struct AssignmentExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30002;
+    };
+    struct TypeTag {
+        static constexpr std::uint32_t rule_id = 0x30003;
+    };
+    struct TypeNameTag {
+        static constexpr std::uint32_t rule_id = 0x30004;
+    };
+    struct CompoundBlockTag {
+        static constexpr std::uint32_t rule_id = 0x30005;
+    };
+    struct QualifiedNameTag {
+        static constexpr std::uint32_t rule_id = 0x30006;
+    };
+    struct TemplateHeadTag {
+        static constexpr std::uint32_t rule_id = 0x30007;
+    };
+    struct ConstraintExpressionTag {
+        static constexpr std::uint32_t rule_id = 0x30008;
+    };
+    struct ConstraintPrimaryTag {
+        static constexpr std::uint32_t rule_id = 0x30009;
+    };
+    struct OperationRequirementTag {
+        static constexpr std::uint32_t rule_id = 0x3000A;
+    };
+    struct SourceDirectiveTag {
+        static constexpr std::uint32_t rule_id = 0x3000B;
+    };
+    struct TemplateAngleContextTag {};
+    template <typename RuleTag>
+    struct Nonterminal {
+        using Tag = RuleTag;
+    };
+    template <typename RuleTag>
+    struct RuleRef {
+        using RuleTagType = RuleTag;
+    };
+    template <typename Tag, typename Rule>
+    struct WithContext {
+        Rule rule;
+    };
     using Expression = Nonterminal<ExpressionTag>;
+    using AssignmentExpression = Nonterminal<AssignmentExpressionTag>;
+    using Type = Nonterminal<TypeTag>;
     using TypeName = Nonterminal<TypeNameTag>;
     using CompoundBlock = Nonterminal<CompoundBlockTag>;
-    template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator>
+    using QualifiedName = Nonterminal<QualifiedNameTag>;
+    using TemplateHead = Nonterminal<TemplateHeadTag>;
+    using ConstraintExpression = RuleRef<ConstraintExpressionTag>;
+    using ConstraintPrimary = RuleRef<ConstraintPrimaryTag>;
+    using OperationRequirement = RuleRef<OperationRequirementTag>;
+    using SourceDirective = RuleRef<SourceDirectiveTag>;
+    template <typename Rule, frontend::Token::Kind Separator, frontend::Token::Kind Terminator, bool AllowEmpty = true>
     struct DelimitedList {
         Rule rule;
     };
-    template <auto Member, typename Rule>
+    template <std::size_t Size>
+    struct FixedString {
+        char value[Size]{};
+
+        consteval FixedString(const char (&text)[Size]) {
+            for (std::size_t index = 0; index < Size; ++index) {
+                value[index] = text[index];
+            }
+        }
+
+        constexpr std::string_view view() const noexcept { return {value, Size - 1}; }
+        constexpr bool operator==(const FixedString&) const = default;
+    };
+
+    template <std::size_t Size>
+    FixedString(const char (&)[Size]) -> FixedString<Size>;
+
+    template <FixedString Name, typename Rule>
     struct Capture {
         using RuleType = Rule;
-        static constexpr auto member = Member;
+        static constexpr std::string_view name = Name.view();
         Rule rule;
     };
     template <typename... Rules>
@@ -103,34 +170,178 @@ namespace intermediate::grammar {
         std::tuple<Rules...> rules;
     };
 
+    template <auto Family>
+    struct Commit {
+        static constexpr auto family = Family;
+    };
+
     template <frontend::Token::Kind Kind>
     constexpr auto token() {
         return Token<Kind>{};
     }
     constexpr auto expression() { return Expression{}; }
+    constexpr auto assignment_expression() { return AssignmentExpression{}; }
+    constexpr auto type() { return Type{}; }
     constexpr auto type_name() { return TypeName{}; }
     constexpr auto compound_block() { return CompoundBlock{}; }
+    constexpr auto qualified_name() { return QualifiedName{}; }
+    constexpr auto template_head() { return TemplateHead{}; }
+    constexpr auto template_head_reference() { return RuleRef<TemplateHeadTag>{}; }
+    constexpr auto constraint_expression() { return ConstraintExpression{}; }
+    constexpr auto constraint_primary() { return ConstraintPrimary{}; }
+    constexpr auto operation_requirement() { return OperationRequirement{}; }
+    constexpr auto source_directive() { return SourceDirective{}; }
     template <frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename Rule>
     constexpr auto delimited_list(Rule rule) {
-        return DelimitedList<Rule, Separator, Terminator>{rule};
+        return DelimitedList<Rule, Separator, Terminator, true>{rule};
     }
-    template <auto Member, typename Rule>
+    template <frontend::Token::Kind Separator, frontend::Token::Kind Terminator, typename Rule>
+    constexpr auto nonempty_delimited_list(Rule rule) {
+        return DelimitedList<Rule, Separator, Terminator, false>{rule};
+    }
+    template <FixedString Name, typename Rule>
     constexpr auto capture(Rule rule) {
-        return Capture<Member, Rule>{rule};
+        return Capture<Name, Rule>{rule};
     }
     template <typename... Rules>
     constexpr auto sequence(Rules... rules) {
         return Sequence<Rules...>{std::tuple<Rules...>{rules...}};
     }
+    template <typename Tag, typename Rule>
+    constexpr auto with_context(Rule rule) {
+        return WithContext<Tag, Rule>{rule};
+    }
+    template <auto Family>
+    constexpr auto commit() {
+        return Commit<Family>{};
+    }
 
-    inline constexpr auto type_name_kinds =
-        std::array{frontend::Token::Kind::kw_const, frontend::Token::Kind::kw_mut,     frontend::Token::Kind::identifier,
-                   frontend::Token::Kind::kw_bool,  frontend::Token::Kind::kw_char,    frontend::Token::Kind::kw_f32,
-                   frontend::Token::Kind::kw_f64,   frontend::Token::Kind::kw_float,   frontend::Token::Kind::kw_i08,
-                   frontend::Token::Kind::kw_i16,   frontend::Token::Kind::kw_i32,     frontend::Token::Kind::kw_i64,
-                   frontend::Token::Kind::kw_i128,  frontend::Token::Kind::kw_ptrdiff, frontend::Token::Kind::kw_u08,
-                   frontend::Token::Kind::kw_u16,   frontend::Token::Kind::kw_u32,     frontend::Token::Kind::kw_u64,
-                   frontend::Token::Kind::kw_u128,  frontend::Token::Kind::kw_usize,   frontend::Token::Kind::kw_void,
-                   frontend::Token::Kind::kw_wchar, frontend::Token::Kind::kw_wwchar};
+    // Named rules remain opaque in the grammar graph. The plan matcher expands
+    // them recursively so they retain the same token view, branch state and
+    // failure provenance as inline productions.
+    inline constexpr auto constraint_conjunction =
+        sequence(constraint_primary(), repeat(sequence(token<frontend::Token::Kind::punc_ampersandampersand>(), constraint_primary())));
+    inline constexpr auto constraint_disjunction =
+        sequence(constraint_conjunction, repeat(sequence(token<frontend::Token::Kind::punc_pipepipe>(), constraint_conjunction)));
+    inline constexpr auto requires_clause = sequence(token<frontend::Token::Kind::kw_requires>(), constraint_disjunction);
+
+    inline constexpr auto named_concept_predicate =
+        sequence(qualified_name(), optional(with_context<TemplateAngleContextTag>(sequence(
+                                       token<frontend::Token::Kind::punc_lchevron>(),
+                                       delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rchevron>(type_name())))));
+    inline constexpr auto inline_concept_requirements =
+        sequence(token<frontend::Token::Kind::kw_concept>(), token<frontend::Token::Kind::punc_lbrace>(), repeat(operation_requirement()),
+                 token<frontend::Token::Kind::punc_rbrace>());
+    inline constexpr auto constrained_template_prefix = sequence(optional(template_head()), optional(requires_clause));
+
+    inline constexpr auto type_template_parameter = capture<"template-type-parameter">(
+        sequence(token<frontend::Token::Kind::kw_typename>(), optional(capture<"template-type-pack">(token<frontend::Token::Kind::punc_ellipsis>())),
+                 capture<"template-type-parameter-name">(token<frontend::Token::Kind::identifier>()),
+                 optional(sequence(token<frontend::Token::Kind::punc_equal>(), capture<"template-type-default">(type())))));
+    inline constexpr auto value_template_parameter = capture<"template-value-parameter">(
+        sequence(capture<"template-value-type">(type()), optional(capture<"template-value-pack">(token<frontend::Token::Kind::punc_ellipsis>())),
+                 capture<"template-value-parameter-name">(token<frontend::Token::Kind::identifier>()),
+                 optional(sequence(token<frontend::Token::Kind::punc_equal>(), capture<"template-value-default">(assignment_expression())))));
+    inline constexpr auto template_parameter_rule = alternative(type_template_parameter, value_template_parameter);
+    inline constexpr auto template_head_rule =
+        sequence(token<frontend::Token::Kind::kw_template>(), token<frontend::Token::Kind::punc_lchevron>(),
+                 capture<"template-parameter-list">(
+                     nonempty_delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rchevron>(template_parameter_rule)),
+                 token<frontend::Token::Kind::punc_rchevron>());
+
+    // These are inactive production definitions. Their catalog entries remain
+    // incomplete while any referenced type, expression, constraint, or
+    // operation-requirement production is unresolved.
+    inline constexpr auto type_alias_declaration_rule = declaration(
+        sequence(optional(capture<"alias-template-head">(template_head_reference())), optional(capture<"alias-constraint">(requires_clause)),
+                 token<frontend::Token::Kind::kw_using>(), capture<"alias-name">(token<frontend::Token::Kind::identifier>()),
+                 token<frontend::Token::Kind::punc_equal>(), capture<"alias-target">(type()), token<frontend::Token::Kind::punc_semicolon>()));
+    inline constexpr auto concept_declaration_rule =
+        declaration(sequence(capture<"concept-template-head">(template_head_reference()), token<frontend::Token::Kind::kw_concept>(),
+                             capture<"concept-name">(token<frontend::Token::Kind::identifier>()), token<frontend::Token::Kind::punc_lbrace>(),
+                             repeat(capture<"concept-operation-requirement">(operation_requirement())), token<frontend::Token::Kind::punc_rbrace>()));
+
+    inline constexpr auto constraint_primary_alternatives =
+        alternative(capture<"parenthesized">(
+                        sequence(token<frontend::Token::Kind::punc_lparen>(), constraint_expression(), token<frontend::Token::Kind::punc_rparen>())),
+                    capture<"named-predicate">(named_concept_predicate), capture<"inline-concept">(inline_concept_requirements));
+
+    // The following requirement spellings mirror the current compiler's
+    // implementation subset. The specification leaves this grammar open, so
+    // catalog completeness must remain false until its normative rule settles.
+    inline constexpr auto function_operation_requirement =
+        sequence(token<frontend::Token::Kind::kw_fn>(), qualified_name(), token<frontend::Token::Kind::punc_lparen>(),
+                 delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(type_name()),
+                 token<frontend::Token::Kind::punc_arrow>(), type_name(), token<frontend::Token::Kind::punc_semicolon>());
+    inline constexpr auto operator_operation_requirement = sequence(
+        token<frontend::Token::Kind::kw_op>(),
+        alternative(token<frontend::Token::Kind::punc_plus>(), token<frontend::Token::Kind::punc_minus>(), token<frontend::Token::Kind::punc_star>(),
+                    token<frontend::Token::Kind::punc_slash>(), token<frontend::Token::Kind::punc_percent>(),
+                    token<frontend::Token::Kind::punc_ampersand>(), token<frontend::Token::Kind::punc_pipe>(),
+                    token<frontend::Token::Kind::punc_caret>(), token<frontend::Token::Kind::punc_exclamation>(),
+                    token<frontend::Token::Kind::punc_tilde>(), token<frontend::Token::Kind::punc_plusplus>(),
+                    token<frontend::Token::Kind::punc_minusminus>(), token<frontend::Token::Kind::punc_lchevron_lchevron>(),
+                    token<frontend::Token::Kind::punc_rchevron_rchevron>(), token<frontend::Token::Kind::punc_ampersandampersand>(),
+                    token<frontend::Token::Kind::punc_pipepipe>(), token<frontend::Token::Kind::punc_spaceship>(),
+                    token<frontend::Token::Kind::punc_equalequal>(), token<frontend::Token::Kind::punc_exclamationequal>(),
+                    token<frontend::Token::Kind::punc_lchevron>(), token<frontend::Token::Kind::punc_rchevron>(),
+                    token<frontend::Token::Kind::punc_lchevron_equal>(), token<frontend::Token::Kind::punc_rchevron_equal>()),
+        token<frontend::Token::Kind::punc_lparen>(),
+        delimited_list<frontend::Token::Kind::punc_comma, frontend::Token::Kind::punc_rparen>(type_name()),
+        token<frontend::Token::Kind::punc_arrow>(), type_name(), token<frontend::Token::Kind::punc_semicolon>());
+    inline constexpr auto operation_requirement_alternatives =
+        alternative(capture<"function-requirement">(function_operation_requirement), capture<"operator-requirement">(operator_operation_requirement));
+
+    inline constexpr auto source_file_include = capture<"include-file">(
+        sequence(token<frontend::Token::Kind::kw_include>(), capture<"include-file-path">(token<frontend::Token::Kind::string_literal>()),
+                 token<frontend::Token::Kind::punc_semicolon>()));
+    inline constexpr auto source_library_include =
+        capture<"include-library">(sequence(token<frontend::Token::Kind::kw_include>(), token<frontend::Token::Kind::punc_lchevron>(),
+                                            capture<"include-library-name">(token<frontend::Token::Kind::identifier>()),
+                                            token<frontend::Token::Kind::punc_rchevron>(), token<frontend::Token::Kind::punc_semicolon>()));
+    inline constexpr auto source_file_import = capture<"import-file">(
+        sequence(token<frontend::Token::Kind::kw_import>(), capture<"import-file-path">(token<frontend::Token::Kind::string_literal>()),
+                 token<frontend::Token::Kind::punc_semicolon>()));
+    inline constexpr auto source_module_import =
+        capture<"import-module">(sequence(token<frontend::Token::Kind::kw_import>(), token<frontend::Token::Kind::punc_lchevron>(),
+                                          capture<"import-module-name">(token<frontend::Token::Kind::identifier>()),
+                                          token<frontend::Token::Kind::punc_rchevron>(), token<frontend::Token::Kind::punc_semicolon>()));
+    inline constexpr auto source_directive_rule = alternative(source_file_include, source_library_include, source_file_import, source_module_import);
+
+    template <typename Tag>
+    struct GrammarDefinition;
+
+    template <>
+    struct GrammarDefinition<ConstraintExpressionTag> {
+        static constexpr auto rule() { return constraint_disjunction; }
+    };
+
+    template <>
+    struct GrammarDefinition<ConstraintPrimaryTag> {
+        static constexpr auto rule() { return constraint_primary_alternatives; }
+    };
+
+    template <>
+    struct GrammarDefinition<OperationRequirementTag> {
+        static constexpr auto rule() { return operation_requirement_alternatives; }
+    };
+
+    template <>
+    struct GrammarDefinition<SourceDirectiveTag> {
+        static constexpr auto rule() { return source_directive_rule; }
+    };
+
+    template <>
+    struct GrammarDefinition<TemplateHeadTag> {
+        static constexpr auto rule() { return template_head_rule; }
+    };
+
+    inline constexpr auto type_name_kinds = std::array{
+        frontend::Token::Kind::kw_const, frontend::Token::Kind::kw_mut,     frontend::Token::Kind::identifier, frontend::Token::Kind::kw_bool,
+        frontend::Token::Kind::kw_char,  frontend::Token::Kind::kw_f32,     frontend::Token::Kind::kw_f64,     frontend::Token::Kind::kw_float,
+        frontend::Token::Kind::kw_i08,   frontend::Token::Kind::kw_i16,     frontend::Token::Kind::kw_i32,     frontend::Token::Kind::kw_i64,
+        frontend::Token::Kind::kw_i128,  frontend::Token::Kind::kw_ptrdiff, frontend::Token::Kind::kw_u08,     frontend::Token::Kind::kw_u16,
+        frontend::Token::Kind::kw_u32,   frontend::Token::Kind::kw_u64,     frontend::Token::Kind::kw_u128,    frontend::Token::Kind::kw_usize,
+        frontend::Token::Kind::kw_void,  frontend::Token::Kind::kw_wchar,   frontend::Token::Kind::kw_wwchar};
 
 } // namespace intermediate::grammar

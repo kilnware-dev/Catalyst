@@ -8,7 +8,7 @@ namespace intermediate {
         frontend::Token::Symbol name{};
         core::SourceSpan span{};
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::identifier>();
+        static constexpr auto grammar = grammar::expression(grammar::token<frontend::Token::Kind::identifier>());
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {

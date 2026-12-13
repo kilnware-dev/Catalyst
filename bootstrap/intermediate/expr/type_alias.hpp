@@ -12,48 +12,8 @@ namespace intermediate {
         std::vector<TemplateParameterDecl> template_parameters;
         TypeSyntax target;
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_using>();
-
-        static bool matches_special_prefix(detail::Parser& parser) {
-            using Kind = frontend::Token::Kind;
-            auto token_decomposition = parser.template_angle_token_scope();
-            const auto requires_alias = [&](usize offset) {
-                // @GPT : dont do this weird ; stuff please
-                for (; parser.peek_kind(offset); ++offset) {
-                    const auto kind = parser.peek_kind(offset);
-                    if (*kind == Kind::kw_fn || *kind == Kind::kw_class || *kind == Kind::punc_semicolon ||
-                        *kind == Kind::punc_lbrace) {
-                        return false;
-                    }
-                    if (*kind == Kind::kw_using) {
-                        return parser.peek_kind(offset + 1) == Kind::identifier &&
-                               parser.peek_kind(offset + 2) == Kind::punc_equal;
-                    }
-                }
-                return false;
-            };
-            if (parser.peek_kind() == Kind::kw_requires) {
-                return requires_alias(1);
-            }
-            if (parser.peek_kind() != Kind::kw_template || parser.peek_kind(1) != Kind::punc_lchevron) {
-                return false;
-            }
-            usize offset = 2;
-            usize nested_angle_depth = 0;
-            while (const auto kind = parser.peek_kind(offset)) {
-                if (*kind == Kind::punc_lchevron) {
-                    ++nested_angle_depth;
-                } else if (*kind == Kind::punc_rchevron) {
-                    if (nested_angle_depth == 0) {
-                        const auto next_kind = parser.peek_kind(offset + 1);
-                        return next_kind == Kind::kw_using || (next_kind == Kind::kw_requires && requires_alias(offset + 2));
-                    }
-                    --nested_angle_depth;
-                }
-                ++offset;
-            }
-            return false;
-        }
+        static constexpr auto grammar =
+            grammar::declaration(grammar::sequence(grammar::optional(grammar::template_head()), grammar::token<frontend::Token::Kind::kw_using>()));
 
         template <typename AST>
         static core::Result<Expr::ID> parse(detail::Parser& parser, AST& ast) {
@@ -65,8 +25,7 @@ namespace intermediate {
                 if (!open_template_parameters) {
                     return std::unexpected(open_template_parameters.error());
                 }
-                // @GPT : do while ? DO WHILE TRUE ?? WHAT bro...
-                do {
+                while (true) {
                     auto parameter = detail::parse_type_template_parameter(parser, template_scope.start_index(), true);
                     if (!parameter) {
                         return std::unexpected(parameter.error());
@@ -80,18 +39,18 @@ namespace intermediate {
                         return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
                                                            "A type parameter pack must be the final template parameter"));
                     }
-                } while (true);
+                }
                 auto close_template_parameters = parser.expect(Kind::punc_rchevron);
                 if (!close_template_parameters) {
                     return std::unexpected(close_template_parameters.error());
                 }
                 if (parser.check(Kind::kw_requires)) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
-                                                       "Constrained type aliases are not supported yet"));
+                    return std::unexpected(
+                        core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(), "Constrained type aliases are not supported yet"));
                 }
             } else if (parser.check(Kind::kw_requires)) {
-                return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(),
-                                                   "Constrained type aliases are not supported yet"));
+                return std::unexpected(
+                    core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(), "Constrained type aliases are not supported yet"));
             }
             auto keyword = parser.expect(Kind::kw_using);
             if (!keyword) {

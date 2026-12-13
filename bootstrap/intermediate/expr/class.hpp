@@ -50,7 +50,9 @@ namespace intermediate {
         bool is_definition = false;
         bool is_exported = false;
 
-        static constexpr auto grammar = grammar::token<frontend::Token::Kind::kw_class>();
+        static constexpr auto grammar = grammar::declaration(grammar::sequence(grammar::optional(grammar::template_head()),
+                                                                               grammar::optional(grammar::token<frontend::Token::Kind::kw_export>()),
+                                                                               grammar::token<frontend::Token::Kind::kw_class>()));
 
         static bool matches_special_prefix(detail::Parser& parser) {
             using Kind = frontend::Token::Kind;
@@ -66,9 +68,10 @@ namespace intermediate {
                     ++nested_angle_depth;
                 } else if (*kind == Kind::punc_rchevron) {
                     if (nested_angle_depth == 0) {
-                        if (parser.peek_kind(offset + 1) == Kind::kw_class) return true;
-                        return parser.peek_kind(offset + 1) == Kind::kw_export &&
-                               parser.peek_kind(offset + 2) == Kind::kw_class;
+                        if (parser.peek_kind(offset + 1) == Kind::kw_class) {
+                            return true;
+                        }
+                        return parser.peek_kind(offset + 1) == Kind::kw_export && parser.peek_kind(offset + 2) == Kind::kw_class;
                     }
                     --nested_angle_depth;
                 }
@@ -132,19 +135,17 @@ namespace intermediate {
                         base_access = MemberAccess::private_access;
                     }
                     if (parser.check(Kind::kw_virtual)) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature,
-                                                           parser.current_span(),
-                                                           "Virtual base classes are not supported"));
+                        return std::unexpected(
+                            core::Error(core::ErrorCode::UnsupportedFeature, parser.current_span(), "Virtual base classes are not supported"));
                     }
                     const core::SourceSpan base_span = parser.current_span();
                     auto base_type = detail::parse_type_name(parser);
                     if (!base_type) {
                         return std::unexpected(base_type.error());
                     }
-                    if (base_type->pointer_depth != 0 || !base_type->array_extents.empty() ||
-                        base_type->qualifiers.is_slice() || base_type->builtin != core::BuiltinType::none) {
-                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, base_span,
-                                                           "A base specifier must name a class type"));
+                    if (base_type->pointer_depth != 0 || !base_type->array_extents.empty() || base_type->qualifiers.is_slice() ||
+                        base_type->builtin != core::BuiltinType::none) {
+                        return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, base_span, "A base specifier must name a class type"));
                     }
                     declaration.base_classes.push_back(BaseClassDecl{std::move(*base_type), base_access, base_span});
                 } while (parser.match(Kind::punc_comma));
@@ -188,20 +189,28 @@ namespace intermediate {
                     continue;
                 }
 
-                if (parser.check(frontend::Token::Kind::kw_using) &&
-                    parser.peek_kind(2) == frontend::Token::Kind::punc_coloncolon) {
+                if (parser.check(frontend::Token::Kind::kw_using) && parser.peek_kind(2) == frontend::Token::Kind::punc_coloncolon) {
                     auto using_keyword = parser.consume();
-                    if (!using_keyword) return std::unexpected(using_keyword.error());
+                    if (!using_keyword) {
+                        return std::unexpected(using_keyword.error());
+                    }
                     auto base = parser.expect(frontend::Token::Kind::identifier);
-                    if (!base) return std::unexpected(base.error());
+                    if (!base) {
+                        return std::unexpected(base.error());
+                    }
                     auto separator = parser.expect(frontend::Token::Kind::punc_coloncolon);
-                    if (!separator) return std::unexpected(separator.error());
+                    if (!separator) {
+                        return std::unexpected(separator.error());
+                    }
                     auto member = parser.expect(frontend::Token::Kind::identifier);
-                    if (!member) return std::unexpected(member.error());
+                    if (!member) {
+                        return std::unexpected(member.error());
+                    }
                     auto semicolon = parser.expect(frontend::Token::Kind::punc_semicolon);
-                    if (!semicolon) return std::unexpected(semicolon.error());
-                    declaration.base_usings.push_back(BaseUsingDecl{
-                        parser.qualify_symbol(base->text), member->text, access, parser.span(*member)});
+                    if (!semicolon) {
+                        return std::unexpected(semicolon.error());
+                    }
+                    declaration.base_usings.push_back(BaseUsingDecl{parser.qualify_symbol(base->text), member->text, access, parser.span(*member)});
                     continue;
                 }
 
@@ -209,8 +218,7 @@ namespace intermediate {
                 const auto next_kind = parser.peek_kind();
                 if (next_kind == frontend::Token::Kind::kw_fn && parser.peek_kind(1) == frontend::Token::Kind::punc_tilde) {
                     if (is_implicit) {
-                        return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.current_span(),
-                                                           "A destructor cannot be implicit"));
+                        return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.current_span(), "A destructor cannot be implicit"));
                     }
                     auto function = FunctionDecl::parse_destructor(parser, ast, declaration.symbol);
                     if (!function) {
@@ -218,8 +226,8 @@ namespace intermediate {
                     }
                     for (const MemberFunctionDecl& existing : declaration.member_functions) {
                         if (ast.template get<FunctionDecl>(existing.function).is_destructor()) {
-                            return std::unexpected(core::Error(core::ErrorCode::SemanticError, parser.current_span(),
-                                                               "A class may declare only one destructor"));
+                            return std::unexpected(
+                                core::Error(core::ErrorCode::SemanticError, parser.current_span(), "A class may declare only one destructor"));
                         }
                     }
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
@@ -227,13 +235,14 @@ namespace intermediate {
                 }
                 if (FunctionDecl::matches_operator_prefix(parser)) {
                     auto function = FunctionDecl::parse_operator(parser, ast, declaration.symbol);
-                    if (!function) return std::unexpected(function.error());
+                    if (!function) {
+                        return std::unexpected(function.error());
+                    }
                     declaration.member_functions.push_back(MemberFunctionDecl{*function, access});
                     continue;
                 }
-                if (next_kind &&
-                    (*next_kind == frontend::Token::Kind::kw_fn || *next_kind == frontend::Token::Kind::kw_template ||
-                     *next_kind == frontend::Token::Kind::kw_requires)) {
+                if (next_kind && (*next_kind == frontend::Token::Kind::kw_fn || *next_kind == frontend::Token::Kind::kw_template ||
+                                  *next_kind == frontend::Token::Kind::kw_requires)) {
                     auto function = FunctionDecl::parse(parser, ast, declaration.symbol, is_implicit);
                     if (!function) {
                         return std::unexpected(function.error());
@@ -242,8 +251,8 @@ namespace intermediate {
                     continue;
                 }
                 if (is_implicit) {
-                    return std::unexpected(core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(),
-                                                       "Expected a constructor declaration after 'implicit'"));
+                    return std::unexpected(
+                        core::Error(core::ErrorCode::UnexpectedToken, parser.current_span(), "Expected a constructor declaration after 'implicit'"));
                 }
                 DataMemberDecl member = DataMemberDecl();
                 member.access = access;
@@ -297,8 +306,7 @@ namespace intermediate {
                 return true;
             }
             for (const ClassDecl& declaration : ast.template pool<ClassDecl>()) {
-                if (tokens.string_interner().find(declaration.name) == name ||
-                    tokens.string_interner().find(declaration.symbol) == name) {
+                if (tokens.string_interner().find(declaration.name) == name || tokens.string_interner().find(declaration.symbol) == name) {
                     return true;
                 }
             }
