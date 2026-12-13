@@ -269,6 +269,9 @@ namespace intermediate {
             return _sources[id.value - 1].source_file;
         }
 
+        bool retains(const SyntaxPlanNode::TokenProvenance& provenance) const noexcept { return valid_token_provenance(provenance); }
+        bool accepts(const TokenCursor& cursor) const noexcept { return valid_cursor(cursor); }
+
         AppendResult append(SyntaxPlanNode node) {
             if (_nodes.size() >= std::numeric_limits<std::uint32_t>::max()) {
                 return {};
@@ -371,6 +374,8 @@ namespace intermediate {
             }
             return nullptr;
         }
+
+        std::span<const ProductionSchema> productions() const noexcept { return _productions; }
 
         bool valid() const noexcept {
             for (usize index = 0; index < _productions.size(); ++index) {

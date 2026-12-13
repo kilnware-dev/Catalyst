@@ -22,7 +22,7 @@ namespace intermediate::grammar {
         using Type = std::remove_cvref_t<Rule>;
         if constexpr (requires { Type::kind; }) {
             return CaptureValueKind::token;
-        } else if constexpr (requires { typename Type::Tag; }) {
+        } else if constexpr (requires { typename Type::Tag; } || requires { typename Type::RuleTagType; }) {
             return CaptureValueKind::production;
         } else {
             return CaptureValueKind::plan_node;
