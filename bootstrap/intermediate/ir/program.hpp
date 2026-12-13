@@ -85,11 +85,15 @@ namespace intermediate::ir {
     };
 
     struct ConstructionPlan {
-        enum class Kind : unsigned char { implicit_default, selected_constructor };
+        enum class Kind : unsigned char { implicit_default, selected_constructor, direct_scalar_initialization };
 
-        Expr::ID syntax_declaration;
+        // The syntax site is a variable declaration or an expression whose
+        // type resolves to a construction target.
+        Expr::ID syntax_site;
         FunctionInstance::ID instance;
         Type::ID object_type;
+        std::optional<Expr::ID> storage_expression;
+        std::optional<Type::ID> storage_pointer_type;
         Kind kind = Kind::implicit_default;
         std::optional<CanonicalFunctionInstanceKey> constructor_key;
         std::vector<Expr::ID> arguments;
@@ -99,6 +103,23 @@ namespace intermediate::ir {
         bool requires_destruction = false;
         bool trivial_memberwise_default_init = false;
         std::vector<DefaultInitializationAction> default_initialization_actions;
+    };
+
+    // Object-valued returns retain their source identity until lowering has
+    // selected the result destination. The source expression is a temporary
+    // reference, while designated_object is the local identity whose
+    // destruction responsibility is transferred by move construction.
+    struct ReturnFact {
+        enum class Initialization : unsigned char { move_from_temporary_reference };
+
+        Expr::ID syntax_statement;
+        FunctionInstance::ID instance;
+        Expr::ID source_expression;
+        Expr::ID designated_object;
+        Type::ID object_type;
+        Type::ID destination_type;
+        std::optional<usize> result_alternative;
+        Initialization initialization = Initialization::move_from_temporary_reference;
     };
 
     // The program owns canonical declarations, instance-context semantic
@@ -114,6 +135,7 @@ namespace intermediate::ir {
         std::vector<SelectedFunctionFact> selected_function_facts;
         std::vector<ResultDispatchFact> result_dispatch_facts;
         std::vector<ConstructionPlan> construction_plans;
+        std::vector<ReturnFact> return_facts;
         std::unordered_map<FunctionDecl::ID, ConstraintFormula, FunctionDecl::ID::Hash> resolved_function_constraints;
 
         Type::ID intern_type(Type type) {
@@ -234,7 +256,7 @@ namespace intermediate::ir {
         }
 
         void set_construction_plan(ConstructionPlan plan) {
-            const ExpressionKey key{plan.syntax_declaration.kind, plan.syntax_declaration.index, plan.instance};
+            const ExpressionKey key{plan.syntax_site.kind, plan.syntax_site.index, plan.instance};
             if (const auto found = _construction_plan_indices.find(key); found != _construction_plan_indices.end()) {
                 construction_plans[found->second] = std::move(plan);
                 return;
@@ -246,6 +268,21 @@ namespace intermediate::ir {
         const ConstructionPlan* find_construction_plan(Expr::ID expression, FunctionInstance::ID instance) const {
             const auto found = _construction_plan_indices.find(ExpressionKey{expression.kind, expression.index, instance});
             return found == _construction_plan_indices.end() ? nullptr : &construction_plans[found->second];
+        }
+
+        void set_return_fact(ReturnFact fact) {
+            const ExpressionKey key{fact.syntax_statement.kind, fact.syntax_statement.index, fact.instance};
+            if (const auto found = _return_fact_indices.find(key); found != _return_fact_indices.end()) {
+                return_facts[found->second] = std::move(fact);
+                return;
+            }
+            _return_fact_indices.emplace(key, return_facts.size());
+            return_facts.push_back(std::move(fact));
+        }
+
+        const ReturnFact* find_return_fact(Expr::ID statement, FunctionInstance::ID instance) const {
+            const auto found = _return_fact_indices.find(ExpressionKey{statement.kind, statement.index, instance});
+            return found == _return_fact_indices.end() ? nullptr : &return_facts[found->second];
         }
 
         const Type* find_type(Type::ID id) const {
@@ -545,6 +582,7 @@ namespace intermediate::ir {
         std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _selected_functions;
         std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _result_dispatch_indices;
         std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _construction_plan_indices;
+        std::unordered_map<ExpressionKey, usize, ExpressionKeyHash> _return_fact_indices;
         std::unordered_map<CanonicalFunctionInstanceKey, FunctionInstance::ID, CanonicalFunctionInstanceKey::Hash> _function_instance_ids;
     };
 

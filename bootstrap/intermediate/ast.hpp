@@ -58,6 +58,7 @@ namespace intermediate {
 
         std::string name;
         core::BuiltinType builtin = core::BuiltinType::none;
+        bool is_null_pointer = false;
         frontend::Token::Symbol symbol;
         usize pointer_depth = 0;
         ReferenceKind reference_kind = ReferenceKind::none;
@@ -76,7 +77,7 @@ namespace intermediate {
         core::SourceSpan name_span{};
 
         bool same_base_type(const TypeSyntax& other) const {
-            return builtin == other.builtin && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&
+            return builtin == other.builtin && is_null_pointer == other.is_null_pointer && symbol == other.symbol && intrinsic_type == other.intrinsic_type &&
                    template_parameter == other.template_parameter;
         }
 

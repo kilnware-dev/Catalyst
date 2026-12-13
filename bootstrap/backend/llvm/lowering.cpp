@@ -546,6 +546,17 @@ namespace backend {
                         bits |= llvm::APInt(integer_type->getBitWidth(), constant->representation[byte]) << (byte * 8);
                     }
                     values[constant->result.index()] = llvm::ConstantInt::get(integer_type, bits);
+                } else if (const auto* zero = std::get_if<intermediate::ir::BasicBlock::Instruction::ZeroValue>(&instruction.operation)) {
+                    if (!zero->result || zero->result.index() >= values.size()) {
+                        return std::unexpected(unsupported("IR scalar zero value has an invalid result"));
+                    }
+                    const intermediate::ir::Type* semantic_type = program.find_type(body->values.at(zero->result.index()).type);
+                    llvm::Type* lowered_type = semantic_type == nullptr ? nullptr : lower_type(*semantic_type, program, context, class_layouts);
+                    if (lowered_type == nullptr || lowered_type->isVoidTy() ||
+                        (!lowered_type->isIntegerTy() && !lowered_type->isFloatingPointTy() && !lowered_type->isPointerTy())) {
+                        return std::unexpected(unsupported("Verified scalar zero value has an unsupported LLVM type"));
+                    }
+                    values[zero->result.index()] = llvm::Constant::getNullValue(lowered_type);
                 } else if (const auto* null_pointer =
                                std::get_if<intermediate::ir::BasicBlock::Instruction::NullPointerConstant>(&instruction.operation)) {
                     if (!null_pointer->result || null_pointer->result.index() >= values.size()) {
@@ -554,8 +565,8 @@ namespace backend {
                     const intermediate::ir::Value& value = body->values.at(null_pointer->result.index());
                     const intermediate::ir::Type* semantic_type = program.find_type(value.type);
                     llvm::Type* lowered_type = semantic_type == nullptr ? nullptr : lower_type(*semantic_type, program, context, class_layouts);
-                    if (semantic_type == nullptr || semantic_type->kind != intermediate::ir::TypeKind::builtin ||
-                        semantic_type->builtin != BuiltinType::void_type || semantic_type->pointer_depth != 1 ||
+                    if (semantic_type == nullptr || semantic_type->kind != intermediate::ir::TypeKind::null_pointer ||
+                        semantic_type->pointer_depth != 0 ||
                         semantic_type->reference_kind != intermediate::ReferenceKind::none || lowered_type == nullptr ||
                         !lowered_type->isPointerTy()) {
                         return std::unexpected(unsupported("IR null-pointer constant has an unsupported semantic type"));
@@ -617,10 +628,20 @@ namespace backend {
                     }
                     llvm::Value* left = values[binary->left.index()];
                     llvm::Value* right = values[binary->right.index()];
-                    if (!left->getType()->isIntegerTy() || left->getType() != right->getType()) {
-                        return std::unexpected(unsupported("IR binary operands must have the same integer LLVM type"));
-                    }
                     const intermediate::ir::Type* semantic_type = program.find_type(body->values.at(binary->left.index()).type);
+                    const intermediate::ir::Type* right_semantic_type = program.find_type(body->values.at(binary->right.index()).type);
+                    const bool equality = binary->operation == frontend::Token::Kind::punc_equalequal ||
+                                          binary->operation == frontend::Token::Kind::punc_exclamationequal;
+                    const auto is_pointer_or_null = [](const intermediate::ir::Type* type) {
+                        return type != nullptr &&
+                               (type->kind == intermediate::ir::TypeKind::null_pointer || type->pointer_depth != 0);
+                    };
+                    const bool pointer_equality = equality && left->getType()->isPointerTy() && right->getType()->isPointerTy() &&
+                                                  left->getType() == right->getType() && is_pointer_or_null(semantic_type) &&
+                                                  is_pointer_or_null(right_semantic_type);
+                    if (left->getType() != right->getType() || (!left->getType()->isIntegerTy() && !pointer_equality)) {
+                        return std::unexpected(unsupported("IR binary operands must have the same integer type, or matching pointers for equality"));
+                    }
                     const auto integer = semantic_type == nullptr ? std::nullopt : core::find_integer_type(semantic_type->builtin);
                     const bool is_signed = integer ? integer->is_signed : false;
                     llvm::Value* result = nullptr;
@@ -650,6 +671,38 @@ namespace backend {
                         return std::unexpected(unsupported("IR binary result type does not match the operation result"));
                     }
                     values[binary->result.index()] = result;
+                } else if (const auto* pointer_offset = std::get_if<intermediate::ir::BasicBlock::Instruction::PointerOffset>(&instruction.operation)) {
+                    if (!pointer_offset->result || pointer_offset->result.index() >= values.size() || !pointer_offset->pointer ||
+                        pointer_offset->pointer.index() >= values.size() || !pointer_offset->offset ||
+                        pointer_offset->offset.index() >= values.size() || values[pointer_offset->pointer.index()] == nullptr ||
+                        values[pointer_offset->offset.index()] == nullptr || !values[pointer_offset->pointer.index()]->getType()->isPointerTy() ||
+                        !values[pointer_offset->offset.index()]->getType()->isIntegerTy()) {
+                        return std::unexpected(unsupported("IR pointer offset references an invalid pointer or integer offset"));
+                    }
+                    const intermediate::ir::Type* pointer_type = program.find_type(body->values.at(pointer_offset->pointer.index()).type);
+                    const intermediate::ir::Type* offset_type = program.find_type(body->values.at(pointer_offset->offset.index()).type);
+                    const intermediate::ir::Type* result_type = program.find_type(body->values.at(pointer_offset->result.index()).type);
+                    if (pointer_type == nullptr || offset_type == nullptr || result_type == nullptr ||
+                        pointer_type->pointer_depth == 0 || result_type->id != pointer_type->id) {
+                        return std::unexpected(unsupported("IR pointer offset semantic types are inconsistent"));
+                    }
+                    intermediate::ir::Type pointee_type = *pointer_type;
+                    --pointee_type.pointer_depth;
+                    llvm::Type* llvm_pointee = lower_type(pointee_type, program, context, class_layouts);
+                    llvm::Value* index = values[pointer_offset->offset.index()];
+                    const auto integer = core::find_integer_type(offset_type->builtin);
+                    const unsigned pointer_width = pointer_index_type(module, context)->getBitWidth();
+                    if (llvm_pointee == nullptr || llvm_pointee->isVoidTy() || llvm_pointee->isFunctionTy() || !integer || pointer_width == 0 ||
+                        !module.getDataLayout().getTypeAllocSize(llvm_pointee).isScalable() &&
+                            module.getDataLayout().getTypeAllocSize(llvm_pointee).getFixedValue() == 0) {
+                        return std::unexpected(unsupported("IR pointer offset has no supported sized pointee or integer index"));
+                    }
+                    index = builder.CreateIntCast(index, pointer_index_type(module, context), integer->is_signed, "ptr.index");
+                    llvm::Value* result = builder.CreateGEP(llvm_pointee, values[pointer_offset->pointer.index()], index, "ptr.offset");
+                    if (result->getType() != values[pointer_offset->pointer.index()]->getType()) {
+                        return std::unexpected(unsupported("IR pointer offset result changed its pointer representation"));
+                    }
+                    values[pointer_offset->result.index()] = result;
                 } else if (const auto* unary = std::get_if<intermediate::ir::BasicBlock::Instruction::Unary>(&instruction.operation)) {
                     if (!unary->result || unary->result.index() >= values.size() || !unary->operand || unary->operand.index() >= values.size() ||
                         values[unary->operand.index()] == nullptr || !values[unary->operand.index()]->getType()->isIntegerTy()) {
@@ -727,6 +780,18 @@ namespace backend {
                         return std::unexpected(unsupported("IR address-of operation references an unsupported place or result"));
                     }
                     values[address->result.index()] = source;
+                } else if (const auto* reference = std::get_if<intermediate::ir::BasicBlock::Instruction::ReferenceFromPointer>(&instruction.operation)) {
+                    if (!reference->result || reference->result.index() >= values.size() || !reference->pointer ||
+                        reference->pointer.index() >= values.size() || values[reference->pointer.index()] == nullptr ||
+                        !values[reference->pointer.index()]->getType()->isPointerTy()) {
+                        return std::unexpected(unsupported("IR reference binding has an invalid pointer or result"));
+                    }
+                    const intermediate::ir::Type* semantic_type = program.find_type(body->values.at(reference->result.index()).type);
+                    llvm::Type* expected_type = semantic_type == nullptr ? nullptr : lower_type(*semantic_type, program, context, class_layouts);
+                    if (expected_type == nullptr || !expected_type->isPointerTy()) {
+                        return std::unexpected(unsupported("Verified reference binding has an unsupported reference type"));
+                    }
+                    values[reference->result.index()] = values[reference->pointer.index()];
                 } else if (const auto* indirect_load = std::get_if<intermediate::ir::BasicBlock::Instruction::LoadIndirect>(&instruction.operation)) {
                     if (!indirect_load->pointer || indirect_load->pointer.index() >= values.size() ||
                         values[indirect_load->pointer.index()] == nullptr || !values[indirect_load->pointer.index()]->getType()->isPointerTy() ||

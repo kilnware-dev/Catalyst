@@ -664,9 +664,9 @@ namespace intermediate::ir {
                     return std::nullopt;
                 }
                 const Type* type = program.find_type(typed->type);
-                if (type == nullptr || type->kind != TypeKind::builtin || type->builtin != core::BuiltinType::void_type ||
-                    type->pointer_depth != 1 || type->reference_kind != ReferenceKind::none || !type->array_extents.empty() ||
-                    type->qualifiers.is_slice()) {
+                if (type == nullptr || type->kind != TypeKind::null_pointer || type->pointer_depth != 0 ||
+                    type->reference_kind != ReferenceKind::none || !type->array_extents.empty() ||
+                    type->qualifiers != TypeQualifiers{}) {
                     return std::nullopt;
                 }
                 const Value::ID result = append_value(typed->type, expression_id.span);
@@ -753,11 +753,77 @@ namespace intermediate::ir {
                 return id;
             }
             if (ast.is<CallExpr>(expression_id)) {
+                if (const ConstructionPlan* construction = program.find_construction_plan(expression_id, instance.id)) {
+                    const Type* type = program.find_type(construction->object_type);
+                    const bool scalar_value = type != nullptr && type->kind == TypeKind::builtin &&
+                                              core::is_zero_constructible_scalar(type->builtin) &&
+                                              type->pointer_depth == 0;
+                    const bool null_pointer_value = type != nullptr && type->kind == TypeKind::null_pointer && type->pointer_depth == 0;
+                    const bool scalar_pointer = type != nullptr && type->pointer_depth != 0 &&
+                                                type->reference_kind == ReferenceKind::none && type->array_extents.empty();
+                    if (construction->kind != ConstructionPlan::Kind::implicit_default || type == nullptr ||
+                        (!scalar_value && !scalar_pointer && !null_pointer_value) || !ast.get<CallExpr>(expression_id).arguments.empty()) {
+                        return std::nullopt;
+                    }
+                    const Value::ID value = append_value(construction->object_type, expression_id.span);
+                    BasicBlock::Instruction zero;
+                    zero.source_span = expression_id.span;
+                    zero.operation = BasicBlock::Instruction::ZeroValue{value};
+                    current_block->instructions.push_back(std::move(zero));
+                    return value;
+                }
                 std::optional<Value::ID> result;
                 if (!lower_call(expression_id, result)) {
                     return std::nullopt;
                 }
                 return result;
+            }
+            if (ast.is<NewExpr>(expression_id)) {
+                const ConstructionPlan* construction = program.find_construction_plan(expression_id, instance.id);
+                const NewExpr& creation = ast.get<NewExpr>(expression_id);
+                if (construction == nullptr || !construction->storage_expression || !construction->storage_pointer_type) {
+                    return std::nullopt;
+                }
+                const auto storage = lower_expression(*construction->storage_expression, *construction->storage_pointer_type);
+                if (!storage) {
+                    return std::nullopt;
+                }
+                const Type* object_type = program.find_type(construction->object_type);
+                if (object_type == nullptr) {
+                    return std::nullopt;
+                }
+                Value::ID initialized_value;
+                if (construction->kind == ConstructionPlan::Kind::implicit_default) {
+                    initialized_value = append_value(construction->object_type, expression_id.span);
+                    BasicBlock::Instruction zero;
+                    zero.source_span = expression_id.span;
+                    zero.operation = BasicBlock::Instruction::ZeroValue{initialized_value};
+                    current_block->instructions.push_back(std::move(zero));
+                } else if (construction->kind == ConstructionPlan::Kind::direct_scalar_initialization && construction->arguments.size() == 1) {
+                    const auto initializer = lower_expression(construction->arguments.front(), construction->object_type);
+                    const auto converted = initializer ? coerce_value(*initializer, construction->object_type,
+                                                                      construction->arguments.front().span) : std::nullopt;
+                    if (!converted) {
+                        return std::nullopt;
+                    }
+                    initialized_value = *converted;
+                } else {
+                    return std::nullopt;
+                }
+                BasicBlock::Instruction store;
+                store.source_span = expression_id.span;
+                store.operation = BasicBlock::Instruction::StoreIndirect{*storage, initialized_value};
+                current_block->instructions.push_back(std::move(store));
+                const TypedExpression* typed = program.find_typed_expression(expression_id, semantic_context);
+                if (typed == nullptr) {
+                    return std::nullopt;
+                }
+                const Value::ID reference = append_value(typed->type, expression_id.span);
+                BasicBlock::Instruction bind;
+                bind.source_span = expression_id.span;
+                bind.operation = BasicBlock::Instruction::ReferenceFromPointer{reference, *storage};
+                current_block->instructions.push_back(std::move(bind));
+                return reference;
             }
             if (ast.is<ResultDispatchExpr>(expression_id)) {
                 const ResultDispatchExpr& dispatch = ast.get<ResultDispatchExpr>(expression_id);
@@ -1109,6 +1175,32 @@ namespace intermediate::ir {
                 if (!result_type) {
                     return std::nullopt;
                 }
+                if (binary.operation == frontend::Token::Kind::punc_plus) {
+                    const auto left_semantic_id = infer_simple_type(binary.left);
+                    const auto right_semantic_id = infer_simple_type(binary.right);
+                    const Type* left_semantic = left_semantic_id ? program.find_type(*left_semantic_id) : nullptr;
+                    const Type* right_semantic = right_semantic_id ? program.find_type(*right_semantic_id) : nullptr;
+                    const bool pointer_left = left_semantic != nullptr && left_semantic->pointer_depth != 0 &&
+                        left_semantic->reference_kind == ReferenceKind::none && left_semantic->array_extents.empty() &&
+                        !left_semantic->qualifiers.is_slice();
+                    const bool integer_right = right_semantic != nullptr && right_semantic->kind == TypeKind::builtin &&
+                        core::find_integer_type(right_semantic->builtin).has_value() && right_semantic->pointer_depth == 0 &&
+                        right_semantic->reference_kind == ReferenceKind::none && right_semantic->array_extents.empty() &&
+                        !right_semantic->qualifiers.is_slice();
+                    if (pointer_left && integer_right) {
+                        const auto pointer_value = lower_expression(binary.left, *left_semantic_id);
+                        const auto offset_value = lower_expression(binary.right, *right_semantic_id);
+                        if (!pointer_value || !offset_value || *result_type != *left_semantic_id) {
+                            return std::nullopt;
+                        }
+                        const Value::ID result = append_value(*result_type, expression_id.span);
+                        BasicBlock::Instruction instruction;
+                        instruction.source_span = expression_id.span;
+                        instruction.operation = BasicBlock::Instruction::PointerOffset{result, *pointer_value, *offset_value};
+                        current_block->instructions.push_back(std::move(instruction));
+                        return result;
+                    }
+                }
                 if (binary.operation == frontend::Token::Kind::punc_ampersandampersand ||
                     binary.operation == frontend::Token::Kind::punc_pipepipe) {
                     const Type* boolean_type = program.find_type(*result_type);
@@ -1162,7 +1254,37 @@ namespace intermediate::ir {
                                         binary.operation == frontend::Token::Kind::punc_rchevron ||
                                         binary.operation == frontend::Token::Kind::punc_lchevron_equal ||
                                         binary.operation == frontend::Token::Kind::punc_rchevron_equal;
-                const std::optional<Type::ID> operand_type = comparison ? infer_simple_type(binary.left) : result_type;
+                std::optional<Type::ID> operand_type = result_type;
+                if (comparison) {
+                    const std::optional<Type::ID> left_type = infer_simple_type(binary.left);
+                    const std::optional<Type::ID> right_type = infer_simple_type(binary.right);
+                    if (!left_type) {
+                        return std::nullopt;
+                    }
+                    operand_type = left_type;
+                    const bool equality = binary.operation == frontend::Token::Kind::punc_equalequal ||
+                                          binary.operation == frontend::Token::Kind::punc_exclamationequal;
+                    const Type* left_semantic_type = program.find_type(*left_type);
+                    const Type* right_semantic_type = right_type ? program.find_type(*right_type) : nullptr;
+                    const auto is_pointer = [](const Type* type) {
+                        return type != nullptr && type->pointer_depth != 0 && type->reference_kind == ReferenceKind::none &&
+                               type->array_extents.empty() && !type->qualifiers.is_slice();
+                    };
+                    if (equality && left_semantic_type != nullptr && right_semantic_type != nullptr && right_type &&
+                        left_semantic_type->kind == TypeKind::null_pointer && is_pointer(right_semantic_type)) {
+                        operand_type = *right_type;
+                    }
+                    if (equality && left_semantic_type != nullptr && right_semantic_type != nullptr && right_type && is_pointer(left_semantic_type) &&
+                        is_pointer(right_semantic_type) && left_semantic_type->kind == right_semantic_type->kind &&
+                        left_semantic_type->builtin == right_semantic_type->builtin && left_semantic_type->class_type == right_semantic_type->class_type &&
+                        left_semantic_type->intrinsic_type == right_semantic_type->intrinsic_type &&
+                        left_semantic_type->pointer_depth == right_semantic_type->pointer_depth &&
+                        left_semantic_type->array_extents == right_semantic_type->array_extents &&
+                        left_semantic_type->qualifiers.is_slice() == right_semantic_type->qualifiers.is_slice() &&
+                        left_semantic_type->qualifiers.object_is_const() != right_semantic_type->qualifiers.object_is_const()) {
+                        operand_type = left_semantic_type->qualifiers.object_is_const() ? *left_type : *right_type;
+                    }
+                }
                 if (!operand_type) {
                     return std::nullopt;
                 }

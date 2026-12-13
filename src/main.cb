@@ -6,40 +6,29 @@ import "lexer.cb";
 import <std>;
 
 
-
-
-
 fn main(i32 argc, char** argv) -> i32 {
 	clib::puts("Hello, World!");
 	std::string test_string;
 
-	private test_string.data;
 
 	@test_string.append("Hello, World!") ?? { 
 	case void: yield;
 		case std::allocation_failure failure: {
-			std::string error_message = failure.text() ?? std::string;
-			clib::puts(error_message.data);
 			return 1;
 		}
 		case std::overflow failure: {
-			std::string error_message = failure.text() ?? std::string;
-			clib::puts(error_message.data);
 			return 1;
 		}
 	};
 	@test_string.append(" This is a test.") ?? { 
 	case void: yield;
 		case std::allocation_failure failure: {
-			std::string error_message = failure.text() ?? std::string;
-			clib::puts(error_message.data);
 			return 1;
 		}
 		case std::overflow failure: {
-			std::string error_message = failure.text() ?? std::string;
-			clib::puts(error_message.data);
 			return 1;
 		}
 	};
+	clib::puts(test_string.cstr());
 	return 0;
 }

@@ -59,4 +59,10 @@ namespace core {
         return std::nullopt;
     }
 
+    inline bool is_zero_constructible_scalar(BuiltinType id) noexcept {
+        return id == BuiltinType::bool_type || id == BuiltinType::char_type || id == BuiltinType::wchar_type ||
+               id == BuiltinType::wwchar_type || id == BuiltinType::f32 || id == BuiltinType::f64 ||
+               find_integer_type(id).has_value();
+    }
+
 } // namespace core

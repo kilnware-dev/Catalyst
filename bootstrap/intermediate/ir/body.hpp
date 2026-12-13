@@ -48,6 +48,10 @@ namespace intermediate::ir {
         const auto is_pointer = [](const Type& type) {
             return type.pointer_depth != 0 || type.reference_kind != ReferenceKind::none;
         };
+        if (operand.kind == TypeKind::null_pointer || result.kind == TypeKind::null_pointer) {
+            return operand.kind == TypeKind::null_pointer && result.pointer_depth != 0 &&
+                   result.reference_kind == ReferenceKind::none && result.array_extents.empty() && !result.qualifiers.is_slice();
+        }
         const auto is_integer_or_boolean = [](const Type& type) {
             return type.kind == TypeKind::builtin &&
                    (core::find_integer_type(type.builtin).has_value() || type.builtin == core::BuiltinType::bool_type);
@@ -269,6 +273,11 @@ namespace intermediate::ir {
                 Place::ID source;
             };
 
+            struct ReferenceFromPointer {
+                Value::ID result;
+                Value::ID pointer;
+            };
+
             struct LoadIndirect {
                 Value::ID result;
                 Value::ID pointer;
@@ -286,6 +295,12 @@ namespace intermediate::ir {
                 Value::ID right;
             };
 
+            struct PointerOffset {
+                Value::ID result;
+                Value::ID pointer;
+                Value::ID offset;
+            };
+
             struct StorageLive {
                 Storage::ID storage;
             };
@@ -299,6 +314,11 @@ namespace intermediate::ir {
             struct DefaultInitialize {
                 Place::ID object;
                 std::vector<DefaultInitializationAction> actions;
+            };
+
+            // Produces the type's specified scalar zero value in SSA form.
+            struct ZeroValue {
+                Value::ID result;
             };
 
             struct Load {
@@ -369,8 +389,8 @@ namespace intermediate::ir {
             };
 
                 using Operation =
-                    std::variant<Constant, NullPointerConstant, StringConstant, Unary, Cast, AddressOf, LoadIndirect, StoreIndirect, Binary, StorageLive, StorageDead, DefaultInitialize, Load, Store, Call,
-                             MakeResultAlternative, BorrowTemporaryReference,
+                    std::variant<Constant, NullPointerConstant, StringConstant, Unary, Cast, AddressOf, ReferenceFromPointer, LoadIndirect, StoreIndirect, Binary, PointerOffset, StorageLive, StorageDead, DefaultInitialize, Load, Store, Call,
+                             ZeroValue, MakeResultAlternative, BorrowTemporaryReference,
                              RelocateTemporaryReference, TransferResponsibility, MoveConstruct, Destroy, Abandon, RegisterCleanup, CancelCleanup>;
 
             core::SourceSpan source_span{};

@@ -137,6 +137,8 @@ namespace intermediate::ir {
         switch (type->kind) {
         case TypeKind::unresolved:
             return UnknownExternalTypeIdentity{ExternalTypeUnknownReason::unresolved_type};
+        case TypeKind::null_pointer:
+            return UnknownExternalTypeIdentity{ExternalTypeUnknownReason::unsupported_type_form};
         case TypeKind::template_parameter:
             return UnknownExternalTypeIdentity{ExternalTypeUnknownReason::dependent_type};
         case TypeKind::class_type:

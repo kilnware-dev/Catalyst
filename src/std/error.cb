@@ -3,19 +3,10 @@ import "string.cb";
 
 namespace std {
     export class error {
-        std::string message;
-
-        fn punc() -> char* { return ": "; }
+        string message;
     }
 
     export class overflow {
-        fn text(this) -> std::string | std::allocation_failure | std::overflow {
-            string result;
-
-            @result.append("overflow") ?? void;
-
-            return $result;
-        }
     }
 
     export class allocation_failure {
@@ -24,17 +15,6 @@ namespace std {
 
         fn allocation_failure(mut this, usize amount, usize alignment)
             : this.amount = amount, this.alignment = alignment {}
-
-        fn text(this) -> std::string | std::allocation_failure | std::overflow {
-            string result;
-
-            @result.append("failed to allocate ") ?? void;
-            @result.append(std::to_string(this.amount)) ?? void;
-            @result.append(" bytes with alignment ") ?? void;
-            @result.append(std::to_string(this.alignment)) ?? void;
-
-            return $result;
-        }
     }
 
     export class out_of_range {
@@ -43,16 +23,5 @@ namespace std {
 
         fn out_of_range(mut this, usize index, usize size)
             : this.index = index, this.size = size {}
-
-        fn text(this) -> std::string | std::allocation_failure | std::overflow {
-            string result;
-
-            @result.append("index ") ?? void;
-            @result.append(std::to_string(this.index)) ?? void;
-            @result.append(" is out of range for size ") ?? void;
-            @result.append(std::to_string(this.size)) ?? void;
-
-            return $result;
-        }
     }
 }

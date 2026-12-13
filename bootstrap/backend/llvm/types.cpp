@@ -98,6 +98,12 @@ namespace backend {
                            std::span<llvm::StructType* const> class_layouts) {
         using intermediate::ir::TypeKind;
         switch (type.kind) {
+        case TypeKind::null_pointer:
+            if (type.pointer_depth != 0 || type.reference_kind != intermediate::ReferenceKind::none || !type.array_extents.empty() ||
+                type.qualifiers != intermediate::TypeQualifiers{}) {
+                return nullptr;
+            }
+            return llvm::PointerType::get(context, 0);
         case TypeKind::builtin:
             return lower_declarator(lower_builtin_type(type.builtin, context), core::builtin_type_name(type.builtin), type, context);
         case TypeKind::class_type: {

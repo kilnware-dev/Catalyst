@@ -19,7 +19,7 @@ namespace intermediate::ir {
     struct Class;
     struct Concept;
 
-    enum class TypeKind { builtin, class_type, intrinsic, template_parameter, tagged_result, unresolved };
+    enum class TypeKind { builtin, class_type, intrinsic, template_parameter, tagged_result, unresolved, null_pointer };
 
     struct Type {
         using ID = identifier<Type>;

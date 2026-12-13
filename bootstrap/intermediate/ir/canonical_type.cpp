@@ -96,6 +96,7 @@ namespace intermediate::ir {
 
             switch (type->kind) {
             case TypeKind::builtin:
+            case TypeKind::null_pointer:
                 break;
             case TypeKind::class_type: {
                 if (!type->class_type) {

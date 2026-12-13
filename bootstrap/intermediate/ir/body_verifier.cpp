@@ -449,13 +449,26 @@ namespace intermediate::ir {
                                        operation.representation.size() * 8 != integer->bit_width) {
                                 issue(span, "Integer constant representation does not match its result type width");
                             }
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::ZeroValue>) {
+                            const Value* result = value(operation.result, span, "A scalar zero value");
+                            const Type* type = result == nullptr ? nullptr : program.find_type(result->type);
+                            const bool pointer = type != nullptr && type->pointer_depth != 0 &&
+                                                 type->reference_kind == ReferenceKind::none && type->array_extents.empty();
+                            const bool scalar = type != nullptr && type->kind == TypeKind::builtin && type->pointer_depth == 0 &&
+                                                core::is_zero_constructible_scalar(type->builtin);
+                            const bool null_pointer = type != nullptr && type->kind == TypeKind::null_pointer && type->pointer_depth == 0 &&
+                                                      type->qualifiers == TypeQualifiers{};
+                            if (type == nullptr || type->reference_kind != ReferenceKind::none || !type->array_extents.empty() ||
+                                type->qualifiers.is_slice() || (!pointer && !scalar && !null_pointer)) {
+                                issue(span, "A scalar zero value requires a pointer or a zero-constructible scalar type");
+                            }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::NullPointerConstant>) {
                             const Value* result = value(operation.result, span, "A null-pointer constant");
                             const Type* type = result == nullptr ? nullptr : program.find_type(result->type);
-                            if (type == nullptr || type->kind != TypeKind::builtin || type->builtin != core::BuiltinType::void_type ||
-                                type->pointer_depth != 1 || type->reference_kind != ReferenceKind::none ||
-                                !type->array_extents.empty() || type->qualifiers.is_slice()) {
-                                issue(span, "Null-pointer constant must have the semantic void* type");
+                            if (type == nullptr || type->kind != TypeKind::null_pointer || type->pointer_depth != 0 ||
+                                type->reference_kind != ReferenceKind::none || !type->array_extents.empty() ||
+                                type->qualifiers != TypeQualifiers{}) {
+                                issue(span, "Null-pointer constant must have the distinct null-pointer type");
                             }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::StringConstant>) {
                             const Value* result = value(operation.result, span, "A string literal constant");
@@ -520,6 +533,23 @@ namespace intermediate::ir {
                                     issue(span, "Address-of result type does not point to its source place type");
                                 }
                             }
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::ReferenceFromPointer>) {
+                            const Value* result = value(operation.result, span, "A reference binding");
+                            const Value* pointer = value(operation.pointer, span, "A reference binding");
+                            if (result != nullptr && pointer != nullptr) {
+                                const Type* result_type = program.find_type(result->type);
+                                const Type* pointer_type = program.find_type(pointer->type);
+                                Type referred_type = result_type == nullptr ? Type{} : *result_type;
+                                const bool ordinary_reference = result_type != nullptr && result_type->pointer_depth == 0 &&
+                                                                result_type->reference_kind == ReferenceKind::ordinary &&
+                                                                result_type->array_extents.empty() && !result_type->qualifiers.is_slice();
+                                referred_type.reference_kind = ReferenceKind::none;
+                                if (!ordinary_reference || pointer_type == nullptr || pointer_type->pointer_depth != 1 ||
+                                    pointer_type->reference_kind != ReferenceKind::none || !pointer_type->array_extents.empty() ||
+                                    pointer_type->qualifiers.is_slice() || !points_to(*pointer_type, referred_type)) {
+                                    issue(span, "Reference binding requires a pointer to the exact referenced object type");
+                                }
+                            }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::LoadIndirect>) {
                             const Value* result = value(operation.result, span, "An indirect load");
                             const Value* pointer = value(operation.pointer, span, "An indirect load");
@@ -554,6 +584,34 @@ namespace intermediate::ir {
                                                     operation.operation == frontend::Token::Kind::punc_rchevron ||
                                                     operation.operation == frontend::Token::Kind::punc_lchevron_equal ||
                                                     operation.operation == frontend::Token::Kind::punc_rchevron_equal;
+                            const bool equality = operation.operation == frontend::Token::Kind::punc_equalequal ||
+                                                  operation.operation == frontend::Token::Kind::punc_exclamationequal;
+                            const Type* left_type = left == nullptr ? nullptr : program.find_type(left->type);
+                            const Type* right_type = right == nullptr ? nullptr : program.find_type(right->type);
+                            const auto is_pointer = [](const Type* type) {
+                                return type != nullptr && type->pointer_depth != 0 && type->reference_kind == ReferenceKind::none &&
+                                       type->array_extents.empty() && !type->qualifiers.is_slice();
+                            };
+                            const auto is_null_pointer = [](const Type* type) {
+                                return type != nullptr && type->kind == TypeKind::null_pointer && type->pointer_depth == 0 &&
+                                       type->reference_kind == ReferenceKind::none && type->array_extents.empty() &&
+                                       type->qualifiers == TypeQualifiers{};
+                            };
+                            const bool pointer_equality = equality && left != nullptr && right != nullptr && left->type == right->type &&
+                                                          (is_pointer(left_type) || is_null_pointer(left_type));
+                            const bool same_pointer_base = is_pointer(left_type) && is_pointer(right_type) &&
+                                left_type->kind == right_type->kind && left_type->builtin == right_type->builtin &&
+                                left_type->class_type == right_type->class_type && left_type->intrinsic_type == right_type->intrinsic_type &&
+                                left_type->pointer_depth == right_type->pointer_depth && left_type->array_extents == right_type->array_extents &&
+                                left_type->qualifiers.is_slice() == right_type->qualifiers.is_slice() &&
+                                left_type->qualifiers.object_is_const() != right_type->qualifiers.object_is_const();
+                            const bool qualified_pointer_equality = equality && same_pointer_base && left != nullptr && right != nullptr &&
+                                left_type->qualifiers.object_is_const() && left_type->kind == right_type->kind &&
+                                left_type->builtin == right_type->builtin && left_type->class_type == right_type->class_type &&
+                                left_type->pointer_depth == right_type->pointer_depth && left_type->array_extents == right_type->array_extents;
+                            if (left != nullptr && right != nullptr && left->type != right->type && !pointer_equality && !qualified_pointer_equality) {
+                                issue(span, "Binary operand types do not match");
+                            }
                             switch (operation.operation) {
                             case frontend::Token::Kind::punc_plus:
                             case frontend::Token::Kind::punc_minus:
@@ -588,14 +646,51 @@ namespace intermediate::ir {
                                 }
                             }
                             if (left != nullptr) {
-                                const Type* type = program.find_type(left->type);
+                                const Type* type = left_type;
                                 const bool integer_operand = type != nullptr && type->kind == TypeKind::builtin &&
                                                              core::find_integer_type(type->builtin).has_value();
                                 const bool boolean_operand = type != nullptr && type->kind == TypeKind::builtin &&
                                                              type->builtin == core::BuiltinType::bool_type;
-                                if (!integer_operand && !(comparison && boolean_operand)) {
+                                if (!integer_operand && !(comparison && boolean_operand) && !pointer_equality && !qualified_pointer_equality) {
                                     issue(span, "Binary operation requires an integer operand type");
                                 }
+                            }
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::PointerOffset>) {
+                            const Value* result = value(operation.result, span, "A pointer offset");
+                            const Value* pointer = value(operation.pointer, span, "A pointer offset");
+                            const Value* offset = value(operation.offset, span, "A pointer offset");
+                            const Type* result_type = result == nullptr ? nullptr : program.find_type(result->type);
+                            const Type* pointer_type = pointer == nullptr ? nullptr : program.find_type(pointer->type);
+                            const Type* offset_type = offset == nullptr ? nullptr : program.find_type(offset->type);
+                            const Type* pointee = nullptr;
+                            if (pointer_type != nullptr && pointer_type->pointer_depth != 0) {
+                                Type pointee_identity = *pointer_type;
+                                pointee_identity.pointer_depth--;
+                                pointee_identity.id = {};
+                                for (const Type& candidate : program.types) {
+                                    Type candidate_identity = candidate;
+                                    candidate_identity.id = {};
+                                    if (TypeEqual{}(candidate_identity, pointee_identity)) {
+                                        pointee = &candidate;
+                                        break;
+                                    }
+                                }
+                            }
+                            const Class* pointee_class = pointee != nullptr && pointee->class_type ? program.find_class(*pointee->class_type) : nullptr;
+                            const bool supported_pointee = pointee != nullptr &&
+                                ((pointee->kind == TypeKind::builtin && pointee->builtin != core::BuiltinType::void_type &&
+                                  pointee->builtin != core::BuiltinType::none && pointee->pointer_depth == 0) ||
+                                 (pointee->kind == TypeKind::class_type && pointee_class != nullptr && pointee_class->is_complete) ||
+                                 pointee->pointer_depth != 0);
+                            const bool integer_offset = offset_type != nullptr && offset_type->kind == TypeKind::builtin &&
+                                                        core::find_integer_type(offset_type->builtin).has_value() &&
+                                                        offset_type->pointer_depth == 0 && offset_type->reference_kind == ReferenceKind::none &&
+                                                        offset_type->array_extents.empty() && !offset_type->qualifiers.is_slice();
+                            if (result_type == nullptr || pointer_type == nullptr || offset_type == nullptr ||
+                                result->type != pointer->type || pointer_type->pointer_depth == 0 ||
+                                pointer_type->reference_kind != ReferenceKind::none || !pointer_type->array_extents.empty() ||
+                                pointer_type->qualifiers.is_slice() || !integer_offset || !supported_pointee) {
+                                issue(span, "Pointer offset requires a pointer to a complete object type and an integer offset");
                             }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::StorageLive> ||
                                              std::is_same_v<Op, BasicBlock::Instruction::StorageDead>) {
@@ -1829,9 +1924,14 @@ namespace intermediate::ir {
                         const core::SourceSpan span = instruction.source_span;
                         if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Unary>) {
                             check_use(operation.operand, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::ReferenceFromPointer>) {
+                            check_use(operation.pointer, block_index, position, span);
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Binary>) {
                             check_use(operation.left, block_index, position, span);
                             check_use(operation.right, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::PointerOffset>) {
+                            check_use(operation.pointer, block_index, position, span);
+                            check_use(operation.offset, block_index, position, span);
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Load>) {
                             check_place_indices(operation.source, block_index, position, span);
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Store>) {
