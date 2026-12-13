@@ -68,6 +68,14 @@ add_executable(external_type_identity_check EXCLUDE_FROM_ALL
 target_compile_features(external_type_identity_check PRIVATE cxx_std_23)
 target_include_directories(external_type_identity_check PRIVATE "bootstrap")
 
+add_executable(ir_phase_invariants_check EXCLUDE_FROM_ALL
+    "tests/ir_phase_invariants.cpp"
+    "bootstrap/intermediate/ir/body_verifier.cpp"
+    "bootstrap/intermediate/ir/program.cpp"
+)
+target_compile_features(ir_phase_invariants_check PRIVATE cxx_std_23)
+target_include_directories(ir_phase_invariants_check PRIVATE "bootstrap")
+
 add_executable(syntax_graph_inspection_check EXCLUDE_FROM_ALL
     "tests/syntax_graph_inspection.cpp"
     "bootstrap/core/arena_allocator.cpp"

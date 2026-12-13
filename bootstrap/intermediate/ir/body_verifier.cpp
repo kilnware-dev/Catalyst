@@ -67,6 +67,10 @@ namespace intermediate::ir {
                                      "path-sensitive cleanup registration and cancellation balance",
                                      "backend readiness"};
 
+        if (body.stage == FunctionBody::Stage::cleanup_elaborated && !body.cleanup_obligations.empty()) {
+            issue({}, "Cleanup-elaborated function body still contains pending cleanup obligations");
+        }
+
         verify_table(program.types, "type table", issue);
         verify_table(program.classes, "class table", issue);
         verify_table(program.concepts, "concept table", issue);
@@ -219,6 +223,9 @@ namespace intermediate::ir {
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::RegisterCleanup> ||
                                              std::is_same_v<Op, BasicBlock::Instruction::CancelCleanup>) {
                             obligation(operation.obligation, span, "A cleanup operation");
+                            if (body.stage == FunctionBody::Stage::cleanup_elaborated) {
+                                issue(span, "Cleanup-elaborated function body still contains a cleanup registration operation");
+                            }
                         }
                     },
                     instruction.operation);
