@@ -44,6 +44,103 @@ namespace intermediate::template_detail {
         std::vector<Expr::ID> associated_roots;
     };
 
+    enum class SyntaxGraphEdgeKind : unsigned char { owned, referenced };
+    enum class SyntaxGraphReferenceKind : unsigned char { symbol, source_declaration, specialization_origin, semantic_entity, other };
+
+    inline bool same_syntax_id(Expr::ID left, Expr::ID right) noexcept { return left.kind == right.kind && left.index == right.index; }
+
+    inline bool same_source_span(core::SourceSpan left, core::SourceSpan right) noexcept {
+        return left.offset == right.offset && left.length == right.length && left.file == right.file;
+    }
+
+    struct SyntaxGraphNode {
+        Expr::ID id;
+        core::SourceSpan span;
+        bool operator==(const SyntaxGraphNode& other) const noexcept { return same_syntax_id(id, other.id) && same_source_span(span, other.span); }
+    };
+
+    struct SyntaxGraphEdge {
+        Expr::ID owner;
+        Expr::ID target;
+        SyntaxGraphEdgeKind kind = SyntaxGraphEdgeKind::owned;
+        usize source_order = 0;
+        bool operator==(const SyntaxGraphEdge& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && same_syntax_id(target, other.target) && kind == other.kind &&
+                   source_order == other.source_order;
+        }
+    };
+
+    struct SyntaxGraphBinder {
+        Expr::ID owner;
+        TemplateParameterId id;
+        frontend::Token::Symbol name;
+        core::SourceSpan span;
+        bool is_pack = false;
+        bool operator==(const SyntaxGraphBinder& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && id == other.id && name == other.name && same_source_span(span, other.span) &&
+                   is_pack == other.is_pack;
+        }
+    };
+
+    struct SyntaxGraphTypeUse {
+        Expr::ID owner;
+        TemplateParameterId binder;
+        core::SourceSpan span;
+        bool pack_expansion = false;
+        bool operator==(const SyntaxGraphTypeUse& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && binder == other.binder && same_source_span(span, other.span) &&
+                   pack_expansion == other.pack_expansion;
+        }
+    };
+
+    struct SyntaxGraphReference {
+        Expr::ID owner;
+        SyntaxGraphReferenceKind kind = SyntaxGraphReferenceKind::other;
+        usize source_order = 0;
+        bool operator==(const SyntaxGraphReference& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && kind == other.kind && source_order == other.source_order;
+        }
+    };
+
+    struct SyntaxGraphProvenance {
+        Expr::ID owner;
+        core::SourceSpan span;
+        usize source_order = 0;
+        bool operator==(const SyntaxGraphProvenance& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && same_source_span(span, other.span) && source_order == other.source_order;
+        }
+    };
+
+    struct SyntaxGraphConstraint {
+        Expr::ID owner;
+        core::SourceSpan span;
+        std::vector<TemplateParameterId> definition_binders;
+        bool operator==(const SyntaxGraphConstraint& other) const noexcept {
+            return same_syntax_id(owner, other.owner) && same_source_span(span, other.span) && definition_binders == other.definition_binders;
+        }
+    };
+
+    struct SyntaxGraphSnapshot {
+        Expr::ID root;
+        std::vector<SyntaxGraphNode> nodes;
+        std::vector<SyntaxGraphEdge> edges;
+        std::vector<SyntaxGraphBinder> binders;
+        std::vector<SyntaxGraphTypeUse> type_uses;
+        std::vector<SyntaxGraphReference> references;
+        std::vector<SyntaxGraphProvenance> provenance;
+        std::vector<SyntaxGraphConstraint> constraints;
+        bool operator==(const SyntaxGraphSnapshot& other) const noexcept {
+            return same_syntax_id(root, other.root) && nodes == other.nodes && edges == other.edges && binders == other.binders &&
+                   type_uses == other.type_uses && references == other.references && provenance == other.provenance &&
+                   constraints == other.constraints;
+        }
+    };
+
+    // Read-only structural inspection over the same field schema used by graph
+    // instantiation. It records ownership and binder structure without applying
+    // substitutions, validating dependent constructs, or creating AST nodes.
+    std::optional<SyntaxGraphSnapshot> inspect_syntax_graph(const CinnabarAST& ast, Expr::ID root);
+
     inline bool substitute_type(TypeSyntax& type, const TypeSubstitution& substitution, const TypePackSubstitution& pack_substitution = {},
                                 bool preserve_unbound_parameters = false) {
         if (type.template_parameter) {

@@ -1,5 +1,7 @@
 #include "intermediate/template_instantiation.hpp"
 
+#include <concepts>
+
 namespace intermediate::template_detail {
 
     namespace {
@@ -15,21 +17,24 @@ namespace intermediate::template_detail {
             return clone;
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(InitializerListExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, InitializerListExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.elements);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(NewExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, NewExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.owned(node.arguments);
             visitor.owned(node.storage);
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(CallExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, CallExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.callee);
             visitor.syntax(node.callee_span);
             visitor.syntax(node.explicitly_qualified);
@@ -39,8 +44,9 @@ namespace intermediate::template_detail {
             visitor.derived(node.resolved_return_type);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(OperatorCallExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, OperatorCallExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.operation);
             visitor.owned(node.receiver);
             visitor.syntax(node.receiver_through_pointer);
@@ -50,22 +56,25 @@ namespace intermediate::template_detail {
             visitor.derived(node.selected_function);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(BinaryExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BinaryExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.left);
             visitor.syntax(node.operation);
             visitor.owned(node.right);
             visitor.derived(node.selected_function);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(CastExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, CastExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.target_type);
             visitor.owned(node.operand);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(UnaryExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, UnaryExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.operation);
             visitor.owned(node.operand);
             visitor.syntax(node.is_postfix);
@@ -73,21 +82,24 @@ namespace intermediate::template_detail {
             visitor.derived(node.member_relocation);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(AssignmentExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, AssignmentExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.target);
             visitor.syntax(node.operation);
             visitor.owned(node.value);
             visitor.derived(node.selected_function);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(DirectInitExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, DirectInitExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.arguments);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(VariableDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, VariableDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.syntax(node.name);
             visitor.syntax(node.name_span);
@@ -98,18 +110,21 @@ namespace intermediate::template_detail {
             visitor.derived(node.array_element_initialization_plan);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(VariableDeclGroup& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, VariableDeclGroup>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.declarations);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ReturnStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ReturnStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(DataMemberDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, DataMemberDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.syntax(node.name);
             visitor.syntax(node.span);
@@ -118,29 +133,33 @@ namespace intermediate::template_detail {
             visitor.owned(node.initializer);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(MemberFunctionDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, MemberFunctionDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.function);
             visitor.syntax(node.access);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(BaseClassDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BaseClassDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.syntax(node.access);
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(BaseUsingDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BaseUsingDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.reference(node.base);
             visitor.reference(node.member);
             visitor.syntax(node.access);
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ClassDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ClassDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.reference(node.symbol);
             visitor.syntax(node.name_span);
@@ -155,14 +174,16 @@ namespace intermediate::template_detail {
             visitor.syntax(node.is_exported);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(SubscriptExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, SubscriptExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.object);
             visitor.owned(node.index);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(MemberExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, MemberExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.object);
             visitor.syntax(node.member);
             visitor.syntax(node.through_pointer);
@@ -170,8 +191,9 @@ namespace intermediate::template_detail {
             visitor.derived(node.access);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(MemberCallExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, MemberCallExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.object);
             visitor.syntax(node.member);
             visitor.syntax(node.through_pointer);
@@ -184,85 +206,99 @@ namespace intermediate::template_detail {
             visitor.derived(node.access);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ConditionalExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ConditionalExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.condition);
             visitor.owned(node.when_true);
             visitor.owned(node.when_false);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(BlockStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BlockStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.statements);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(IfStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, IfStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.condition);
             visitor.owned(node.then_branch);
             visitor.owned(node.else_branch);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(WhileStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, WhileStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.condition);
             visitor.owned(node.body);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(DoWhileStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, DoWhileStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.body);
             visitor.owned(node.condition);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ForStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ForStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.initializer);
             visitor.owned(node.condition);
             visitor.owned(node.iteration);
             visitor.owned(node.body);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(JumpStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, JumpStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.is_continue);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(SwitchStmt::Clause& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, SwitchStmt::Clause>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
             visitor.owned(node.statements);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(SwitchStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, SwitchStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.condition);
             visitor.fields(node.clauses);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(DiscardStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, DiscardStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
             visitor.derived(node.relocated_local);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(AbandonStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, AbandonStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(RaiseStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, RaiseStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(YieldStmt& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, YieldStmt>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.value);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(DeferredStatement& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, DeferredStatement>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.span);
             visitor.syntax(node.first_token);
             visitor.syntax(node.end_token);
@@ -272,34 +308,39 @@ namespace intermediate::template_detail {
             visitor.syntax(node.context);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ResultDispatchExpr::Branch& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ResultDispatchExpr::Branch>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.alternative);
             visitor.syntax(node.binding);
             visitor.owned(node.statement);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ResultDispatchExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ResultDispatchExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.operand);
             visitor.type(node.abbreviated_type);
             visitor.type(node.explicit_result_type);
             visitor.fields(node.branches);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(IntegerMetaValueExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, IntegerMetaValueExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.type);
             visitor.syntax(node.is_max);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(TypeTraitExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, TypeTraitExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(OperationRequirement& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, OperationRequirement>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.kind);
             visitor.type(node.member_owner);
             visitor.syntax(node.name);
@@ -309,8 +350,9 @@ namespace intermediate::template_detail {
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ConceptDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ConceptDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.syntax(node.name_span);
             visitor.binders(node.template_parameters);
@@ -318,8 +360,9 @@ namespace intermediate::template_detail {
             visitor.syntax(node.is_inline);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(TypeAliasDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, TypeAliasDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.reference(node.symbol);
             visitor.syntax(node.name_span);
@@ -327,22 +370,25 @@ namespace intermediate::template_detail {
             visitor.type(node.target);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ExportDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ExportDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.owned(node.declaration);
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(ModuleDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ModuleDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.syntax(node.span);
             visitor.owned(node.directives);
             visitor.owned(node.nested_modules);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(NamespaceDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, NamespaceDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.syntax(node.span);
             visitor.syntax(node.name_span);
@@ -350,31 +396,35 @@ namespace intermediate::template_detail {
             visitor.owned(node.declarations);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(FunctionParameter& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, FunctionParameter>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.syntax(node.name);
             visitor.syntax(node.span);
             visitor.owned(node.default_value);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(MemberInitializer& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, MemberInitializer>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.member);
             visitor.owned(node.value);
             visitor.syntax(node.span);
             visitor.syntax(node.access);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(BaseInitializer& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BaseInitializer>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.type(node.type);
             visitor.owned(node.arguments);
             visitor.syntax(node.span);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(FunctionDecl& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, FunctionDecl>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.syntax(node.c_linkage_name);
             visitor.reference(node.owner_class);
@@ -410,37 +460,46 @@ namespace intermediate::template_detail {
             visitor.syntax(node.constraint_link_suffix);
         }
 
-        template <typename Visitor>
-        void visit_instantiation_fields(NullptrExpr&, Visitor&) {}
-        template <typename Visitor>
-        void visit_instantiation_fields(BooleanExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, NullptrExpr>
+        void visit_instantiation_fields(Node&, Visitor&) {}
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, BooleanExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.value);
         }
-        template <typename Visitor>
-        void visit_instantiation_fields(FalseExpr&, Visitor&) {}
-        template <typename Visitor>
-        void visit_instantiation_fields(IntegerExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, FalseExpr>
+        void visit_instantiation_fields(Node&, Visitor&) {}
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, IntegerExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.value);
         }
-        template <typename Visitor>
-        void visit_instantiation_fields(StringExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, StringExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.value);
         }
-        template <typename Visitor>
-        void visit_instantiation_fields(NameExpr& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, NameExpr>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.name);
             visitor.syntax(node.span);
         }
-        template <typename Visitor>
-        void visit_instantiation_fields(SourceDirective& node, Visitor& visitor) {
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, SourceDirective>
+        void visit_instantiation_fields(Node& node, Visitor& visitor) {
             visitor.syntax(node.kind);
             visitor.syntax(node.operand);
             visitor.syntax(node.span);
         }
-        template <typename Visitor>
-        void visit_instantiation_fields(OperatorDecl&, Visitor&) {}
-        template <typename Visitor>
-        void visit_instantiation_fields(ExternalFunctionDecl&, Visitor&) {}
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, OperatorDecl>
+        void visit_instantiation_fields(Node&, Visitor&) {}
+        template <typename Node, typename Visitor>
+            requires std::same_as<std::remove_cvref_t<Node>, ExternalFunctionDecl>
+        void visit_instantiation_fields(Node&, Visitor&) {}
 
         struct SchemaProbe {
             template <typename T>
@@ -470,6 +529,226 @@ namespace intermediate::template_detail {
         consteval bool has_instantiation_schema(std::tuple<Nodes...>*) {
             return (HasInstantiationSchema<Nodes> && ...);
         }
+
+        class SyntaxGraphWalker {
+          public:
+            SyntaxGraphWalker(const CinnabarAST& ast, Expr::ID root) : _ast(ast) { _snapshot.root = root; }
+
+            std::optional<SyntaxGraphSnapshot> run() {
+                static_assert(has_instantiation_schema(static_cast<CinnabarAST::Types*>(nullptr)),
+                              "Every AST node must describe its owned, reference, syntax, and derived fields for instantiation");
+                if (!visit(_snapshot.root) || _invalid) {
+                    return std::nullopt;
+                }
+                return std::move(_snapshot);
+            }
+
+          private:
+            struct IdKey {
+                usize kind;
+                usize index;
+                bool operator==(const IdKey&) const = default;
+            };
+
+            struct IdHash {
+                usize operator()(const IdKey& value) const noexcept { return (value.kind << 1) ^ value.index; }
+            };
+
+            static IdKey key(Expr::ID id) { return {id.kind.index(), id.index.index()}; }
+
+            struct Fields {
+                SyntaxGraphWalker& _walker;
+
+                template <typename T>
+                void syntax(const T& value) {
+                    if constexpr (std::same_as<std::remove_cvref_t<T>, core::SourceSpan>) {
+                        const usize order = _walker._snapshot.provenance.size();
+                        _walker._snapshot.provenance.push_back(SyntaxGraphProvenance{_walker._current, value, order});
+                    }
+                }
+
+                template <typename T>
+                void reference(const T& value) {
+                    using Value = std::remove_cvref_t<T>;
+                    if constexpr (std::same_as<Value, Expr::ID>) {
+                        _walker.add_edge(value, SyntaxGraphEdgeKind::referenced);
+                    } else if constexpr (std::same_as<Value, frontend::Token::Symbol>) {
+                        _walker.add_reference(SyntaxGraphReferenceKind::symbol);
+                    } else if constexpr (std::same_as<Value, FunctionDeclId>) {
+                        _walker.add_reference(SyntaxGraphReferenceKind::source_declaration);
+                    } else if constexpr (std::same_as<Value, ClassMethodSpecializationOrigin>) {
+                        _walker.add_reference(SyntaxGraphReferenceKind::specialization_origin);
+                    } else if constexpr (std::same_as<Value, FunctionEntity::ID>) {
+                        _walker.add_reference(SyntaxGraphReferenceKind::semantic_entity);
+                    } else {
+                        _walker.add_reference(SyntaxGraphReferenceKind::other);
+                    }
+                }
+
+                template <typename T>
+                void reference(const std::optional<T>& value) {
+                    if (value) {
+                        reference(*value);
+                    }
+                }
+
+                template <typename T>
+                void derived(const T&) {}
+
+                void owned(const Expr::ID& value) { _walker.add_edge(value, SyntaxGraphEdgeKind::owned); }
+                void owned(const std::optional<Expr::ID>& value) {
+                    if (value) {
+                        owned(*value);
+                    }
+                }
+                void owned(const std::vector<Expr::ID>& values) {
+                    for (const Expr::ID value : values) {
+                        owned(value);
+                    }
+                }
+                void owned(const ArgumentList& values) {
+                    for (const Argument& value : values) {
+                        owned(value.expression);
+                    }
+                }
+
+                void type(const TypeSyntax& value) { _walker.visit_type(value); }
+                void type(const std::optional<TypeSyntax>& value) {
+                    if (value) {
+                        type(*value);
+                    }
+                }
+                void types(const std::vector<TypeSyntax>& values) {
+                    for (const TypeSyntax& value : values) {
+                        type(value);
+                    }
+                }
+                void binders(const std::vector<TemplateParameterDecl>& values) {
+                    for (const TemplateParameterDecl& value : values) {
+                        _walker._snapshot.binders.push_back(SyntaxGraphBinder{_walker._current, value.id, value.name, value.span, value.is_pack});
+                        if (value.default_type) {
+                            type(*value.default_type);
+                        }
+                    }
+                }
+                void constraint(const std::optional<ConstraintExpression>& value) {
+                    if (value) {
+                        _walker.visit_constraint(*value);
+                    }
+                }
+                template <typename T>
+                void fields(const std::vector<T>& values) {
+                    for (const T& value : values) {
+                        visit_instantiation_fields(value, *this);
+                    }
+                }
+            };
+
+            bool visit(Expr::ID id) {
+                if (!id) {
+                    return true;
+                }
+                const IdKey node_key = key(id);
+                if (!_visited.insert(node_key).second) {
+                    return true;
+                }
+                return visit_dispatch<0>(id);
+            }
+
+            template <usize Index>
+            bool visit_dispatch(Expr::ID id) {
+                if constexpr (Index == std::tuple_size_v<CinnabarAST::Types>) {
+                    _invalid = true;
+                    return false;
+                } else {
+                    using Node = std::tuple_element_t<Index, CinnabarAST::Types>;
+                    if (!_ast.is<Node>(id)) {
+                        return visit_dispatch<Index + 1>(id);
+                    }
+                    const Expr::ID previous = _current;
+                    _current = id;
+                    _snapshot.nodes.push_back(SyntaxGraphNode{id, id.span});
+                    const Node& node = _ast.get<Node>(id);
+                    Fields fields{*this};
+                    visit_instantiation_fields(node, fields);
+                    _current = previous;
+                    return !_invalid;
+                }
+            }
+
+            void add_edge(Expr::ID target, SyntaxGraphEdgeKind kind) {
+                if (!target) {
+                    return;
+                }
+                const usize order = _snapshot.edges.size();
+                _snapshot.edges.push_back(SyntaxGraphEdge{_current, target, kind, order});
+                if (kind == SyntaxGraphEdgeKind::owned && !visit(target)) {
+                    _invalid = true;
+                }
+            }
+
+            void add_reference(SyntaxGraphReferenceKind kind) {
+                const usize order = _snapshot.references.size();
+                _snapshot.references.push_back(SyntaxGraphReference{_current, kind, order});
+            }
+
+            void visit_type(const TypeSyntax& type) {
+                if (type.template_parameter) {
+                    _snapshot.type_uses.push_back(
+                        SyntaxGraphTypeUse{_current, *type.template_parameter, _current.span, type.template_pack_expansion});
+                }
+                for (const TypeSyntax& argument : type.type_arguments) {
+                    visit_type(argument);
+                }
+                for (const TypeSyntax& argument : type.alias_arguments) {
+                    visit_type(argument);
+                }
+            }
+
+            void visit_constraint(const ConstraintExpression& constraint) {
+                if (!_visited_constraints.insert(&constraint).second) {
+                    return;
+                }
+                SyntaxGraphConstraint captured;
+                captured.owner = _current;
+                captured.span = constraint.span;
+                for (const auto& [name, binder] : constraint.definition_context.template_parameters) {
+                    (void)name;
+                    captured.definition_binders.push_back(binder);
+                }
+                _snapshot.constraints.push_back(std::move(captured));
+                if (constraint.predicate) {
+                    std::visit(
+                        [&](const auto& predicate) {
+                            using Predicate = std::remove_cvref_t<decltype(predicate)>;
+                            if constexpr (std::same_as<Predicate, NamedConceptReference>) {
+                                for (const TypeSyntax& argument : predicate.type_arguments) {
+                                    visit_type(argument);
+                                }
+                            } else {
+                                add_edge(predicate.definition, SyntaxGraphEdgeKind::referenced);
+                                for (const TypeSyntax& argument : predicate.captured_arguments) {
+                                    visit_type(argument);
+                                }
+                            }
+                        },
+                        *constraint.predicate);
+                }
+                if (constraint.left) {
+                    visit_constraint(*constraint.left);
+                }
+                if (constraint.right) {
+                    visit_constraint(*constraint.right);
+                }
+            }
+
+            const CinnabarAST& _ast;
+            SyntaxGraphSnapshot _snapshot;
+            Expr::ID _current;
+            std::unordered_set<IdKey, IdHash> _visited;
+            std::unordered_set<const ConstraintExpression*> _visited_constraints;
+            bool _invalid = false;
+        };
 
         template <typename AST>
         class InstantiationGraph {
@@ -739,6 +1018,8 @@ namespace intermediate::template_detail {
     std::optional<InstantiationResult> instantiate(AST& ast, const InstantiationUnit& unit, const InstantiationEnvironment& environment) {
         return InstantiationGraph<AST>{ast, environment, unit}.run();
     }
+
+    std::optional<SyntaxGraphSnapshot> inspect_syntax_graph(const CinnabarAST& ast, Expr::ID root) { return SyntaxGraphWalker(ast, root).run(); }
 
     template std::optional<InstantiationResult> instantiate<CinnabarAST>(CinnabarAST& ast, const InstantiationUnit& unit,
                                                                          const InstantiationEnvironment& environment);
