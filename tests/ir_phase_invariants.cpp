@@ -14,12 +14,32 @@ namespace {
         return false;
     }
 
+    intermediate::ir::Program make_program() {
+        using namespace intermediate::ir;
+        Program program;
+        Type type;
+        type.kind = TypeKind::builtin;
+        type.builtin = core::BuiltinType::i32;
+        program.intern_type(std::move(type));
+        FunctionInstance instance;
+        instance.id = FunctionInstance::ID{1};
+        program.function_instances.push_back(std::move(instance));
+        return program;
+    }
+
+    intermediate::ir::Value::ID add_value(intermediate::ir::FunctionBody& body, intermediate::ir::Type::ID type) {
+        using namespace intermediate::ir;
+        const Value::ID id{static_cast<u32>(body.values.size() + 1)};
+        body.values.push_back(Value{.id = id, .type = type});
+        return id;
+    }
+
 } // namespace
 
 int main() {
     using namespace intermediate::ir;
 
-    Program program;
+    Program program = make_program();
     FunctionBody body;
     body.stage = FunctionBody::Stage::cleanup_elaborated;
     body.cleanup_obligations.push_back(CleanupObligation{
@@ -32,6 +52,92 @@ int main() {
     if (!has_issue(report, "still contains pending cleanup obligations")) {
         std::cerr << "cleanup-elaborated IR must not retain pending cleanup obligations\n";
         return 1;
+    }
+
+    {
+        Program invalid_program = make_program();
+        FunctionBody invalid;
+        invalid.function = FunctionInstance::ID{1};
+        invalid.entry = BasicBlock::ID{1};
+        const Type::ID type = invalid_program.types.front().id;
+        const Value::ID used_before_definition = add_value(invalid, type);
+        const Value::ID result = add_value(invalid, type);
+        BasicBlock block;
+        block.id = BasicBlock::ID{1};
+        block.instructions.push_back({{}, BasicBlock::Instruction::Unary{result, frontend::Token::Kind::punc_minus, used_before_definition}});
+        block.instructions.push_back({{}, BasicBlock::Instruction::Constant{used_before_definition, {}}});
+        block.terminator.control = BasicBlock::Terminator::Return{result};
+        invalid.blocks.push_back(std::move(block));
+
+        const auto invalid_report = verify_function_body_structure(invalid_program, invalid);
+        if (!has_issue(invalid_report, "does not precede its use in the same basic block")) {
+            std::cerr << "SSA definitions must precede same-block uses\n";
+            return 1;
+        }
+    }
+
+    {
+        Program invalid_program = make_program();
+        FunctionBody invalid;
+        invalid.function = FunctionInstance::ID{1};
+        invalid.entry = BasicBlock::ID{1};
+        const Type::ID type = invalid_program.types.front().id;
+        const Value::ID condition = add_value(invalid, type);
+        const Value::ID branch_value = add_value(invalid, type);
+        const Value::ID merged_value = add_value(invalid, type);
+
+        BasicBlock entry;
+        entry.id = BasicBlock::ID{1};
+        entry.instructions.push_back({{}, BasicBlock::Instruction::Constant{condition, {}}});
+        entry.terminator.control = BasicBlock::Terminator::ConditionalBranch{condition, BasicBlock::ID{2}, {}, BasicBlock::ID{3}, {}};
+
+        BasicBlock left;
+        left.id = BasicBlock::ID{2};
+        left.instructions.push_back({{}, BasicBlock::Instruction::Constant{branch_value, {}}});
+        left.terminator.control = BasicBlock::Terminator::Branch{BasicBlock::ID{4}, {}};
+
+        BasicBlock right;
+        right.id = BasicBlock::ID{3};
+        right.terminator.control = BasicBlock::Terminator::Branch{BasicBlock::ID{4}, {}};
+
+        BasicBlock merge;
+        merge.id = BasicBlock::ID{4};
+        merge.instructions.push_back({{}, BasicBlock::Instruction::Unary{merged_value, frontend::Token::Kind::punc_minus, branch_value}});
+        merge.terminator.control = BasicBlock::Terminator::Return{merged_value};
+
+        invalid.blocks = {std::move(entry), std::move(left), std::move(right), std::move(merge)};
+        const auto invalid_report = verify_function_body_structure(invalid_program, invalid);
+        if (!has_issue(invalid_report, "does not dominate its use")) {
+            std::cerr << "SSA definitions from one branch must not be used after a non-dominated join\n";
+            return 1;
+        }
+    }
+
+    {
+        Program invalid_program = make_program();
+        Type wide_type;
+        wide_type.kind = TypeKind::builtin;
+        wide_type.builtin = core::BuiltinType::i64;
+        const Type::ID wide = invalid_program.intern_type(std::move(wide_type));
+        const Type::ID narrow = invalid_program.types.front().id;
+
+        FunctionBody invalid;
+        invalid.function = FunctionInstance::ID{1};
+        invalid.entry = BasicBlock::ID{1};
+        const Value::ID loaded = add_value(invalid, wide);
+        invalid.storages.push_back(Storage{.id = Storage::ID{1}, .type = narrow});
+        invalid.places.push_back(Place{.id = Place::ID{1}, .storage = Storage::ID{1}, .type = narrow});
+        BasicBlock block;
+        block.id = BasicBlock::ID{1};
+        block.instructions.push_back({{}, BasicBlock::Instruction::Load{loaded, Place::ID{1}}});
+        block.terminator.control = BasicBlock::Terminator::Return{loaded};
+        invalid.blocks.push_back(std::move(block));
+
+        const auto invalid_report = verify_function_body_structure(invalid_program, invalid);
+        if (!has_issue(invalid_report, "Load result type does not match")) {
+            std::cerr << "typed loads must preserve the place type\n";
+            return 1;
+        }
     }
     return 0;
 }

@@ -3,6 +3,7 @@
 #include <functional>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -60,9 +61,7 @@ namespace intermediate::ir {
     FunctionBodyVerificationReport verify_function_body_structure(const Program& program, const FunctionBody& body) {
         FunctionBodyVerificationReport report;
         const auto issue = [&](core::SourceSpan span, std::string message) { report.issues.push_back(VerificationIssue{span, std::move(message)}); };
-        report.unsupported_checks = {"SSA definition uniqueness and dominance",
-                                     "edge-sensitive constructor failure payload definitions",
-                                     "per-operation type and ABI compatibility",
+        report.unsupported_checks = {"per-operation type and ABI compatibility",
                                      "object lifetime and destruction-responsibility dataflow",
                                      "path-sensitive cleanup registration and cancellation balance",
                                      "backend readiness"};
@@ -179,11 +178,17 @@ namespace intermediate::ir {
                                              std::is_same_v<Op, BasicBlock::Instruction::StorageDead>) {
                             storage(operation.storage, span, "A storage-lifetime operation");
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Load>) {
-                            value(operation.result, span, "A load");
-                            place(operation.source, span, "A load");
+                            const Value* result = value(operation.result, span, "A load");
+                            const Place* source = place(operation.source, span, "A load");
+                            if (result != nullptr && source != nullptr && result->type != source->type) {
+                                issue(span, "Load result type does not match its source place type");
+                            }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Store>) {
-                            place(operation.destination, span, "A store");
-                            value(operation.value, span, "A store");
+                            const Place* destination = place(operation.destination, span, "A store");
+                            const Value* stored = value(operation.value, span, "A store");
+                            if (destination != nullptr && stored != nullptr && destination->type != stored->type) {
+                                issue(span, "Stored value type does not match its destination place type");
+                            }
                         } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Call>) {
                             if (operation.result) {
                                 value(*operation.result, span, "A call");
@@ -277,6 +282,272 @@ namespace intermediate::ir {
                         }
                     } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Raise>) {
                         value(control.payload, span, "A raise terminator");
+                    }
+                },
+                *current.terminator.control);
+        }
+
+        struct DefinitionSite {
+            usize block_index = 0;
+            usize position = 0;
+        };
+        std::unordered_map<Value::ID, DefinitionSite, Value::ID::Hash> definitions;
+        const auto define = [&](Value::ID id, usize block_index, usize position, core::SourceSpan span) {
+            if (!definitions.emplace(id, DefinitionSite{block_index, position}).second) {
+                issue(span, "SSA value has more than one definition");
+            }
+        };
+        std::vector<std::vector<usize>> predecessors(body.blocks.size());
+        for (usize block_index = 0; block_index < body.blocks.size(); ++block_index) {
+            const BasicBlock& current = body.blocks[block_index];
+            for (const Value::ID argument : current.arguments) {
+                define(argument, block_index, 0, current.source_span);
+            }
+            for (usize instruction_index = 0; instruction_index < current.instructions.size(); ++instruction_index) {
+                const BasicBlock::Instruction& instruction = current.instructions[instruction_index];
+                const usize position = instruction_index + 1;
+                std::visit(
+                    [&](const auto& operation) {
+                        if constexpr (requires { operation.result; }) {
+                            if constexpr (std::is_same_v<decltype(operation.result), Value::ID>) {
+                                define(operation.result, block_index, position, instruction.source_span);
+                            } else if constexpr (std::is_same_v<decltype(operation.result), std::optional<Value::ID>>) {
+                                if (operation.result) {
+                                    define(*operation.result, block_index, position, instruction.source_span);
+                                }
+                            }
+                        }
+                    },
+                    instruction.operation);
+            }
+            if (!current.terminator.control) {
+                continue;
+            }
+            std::visit(
+                [&](const auto& control) {
+                    using Control = std::decay_t<decltype(control)>;
+                    const auto add_predecessor = [&](BasicBlock::ID target_id) {
+                        if (const BasicBlock* target = find_owned(body.blocks, target_id)) {
+                            predecessors[target->id.index()].push_back(block_index);
+                        }
+                    };
+                    if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Branch>) {
+                        add_predecessor(control.target);
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConditionalBranch>) {
+                        add_predecessor(control.true_target);
+                        add_predecessor(control.false_target);
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConstructorInvoke>) {
+                        add_predecessor(control.completed_target);
+                        add_predecessor(control.failure_target);
+                        if (const BasicBlock* failure = find_owned(body.blocks, control.failure_target)) {
+                            define(control.failure_payload, failure->id.index(), 0, current.terminator.source_span);
+                        }
+                    }
+                },
+                *current.terminator.control);
+        }
+
+        std::vector<bool> reachable(body.blocks.size(), false);
+        if (const BasicBlock* entry = find_owned(body.blocks, body.entry)) {
+            std::vector<usize> pending{entry->id.index()};
+            while (!pending.empty()) {
+                const usize current_index = pending.back();
+                pending.pop_back();
+                if (reachable[current_index]) {
+                    continue;
+                }
+                reachable[current_index] = true;
+                const BasicBlock& current = body.blocks[current_index];
+                if (!current.terminator.control) {
+                    continue;
+                }
+                std::visit(
+                    [&](const auto& control) {
+                        using Control = std::decay_t<decltype(control)>;
+                        const auto add_target = [&](BasicBlock::ID target_id) {
+                            if (const BasicBlock* target = find_owned(body.blocks, target_id)) {
+                                pending.push_back(target->id.index());
+                            }
+                        };
+                        if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Branch>) {
+                            add_target(control.target);
+                        } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConditionalBranch>) {
+                            add_target(control.true_target);
+                            add_target(control.false_target);
+                        } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConstructorInvoke>) {
+                            add_target(control.completed_target);
+                            add_target(control.failure_target);
+                        }
+                    },
+                    *current.terminator.control);
+            }
+        }
+
+        std::vector<std::unordered_set<usize>> dominators(body.blocks.size());
+        std::vector<usize> reachable_blocks;
+        for (usize index = 0; index < body.blocks.size(); ++index) {
+            if (reachable[index]) {
+                reachable_blocks.push_back(index);
+            }
+        }
+        const usize entry_index = body.entry ? body.entry.index() : body.blocks.size();
+        for (const usize index : reachable_blocks) {
+            if (index == entry_index) {
+                dominators[index].insert(index);
+            } else {
+                dominators[index].insert(reachable_blocks.begin(), reachable_blocks.end());
+            }
+        }
+        bool dominators_changed = true;
+        while (dominators_changed) {
+            dominators_changed = false;
+            for (const usize index : reachable_blocks) {
+                if (index == entry_index) {
+                    continue;
+                }
+                std::unordered_set<usize> next;
+                bool has_reachable_predecessor = false;
+                for (const usize predecessor : predecessors[index]) {
+                    if (!reachable[predecessor]) {
+                        continue;
+                    }
+                    if (!has_reachable_predecessor) {
+                        next = dominators[predecessor];
+                        has_reachable_predecessor = true;
+                    } else {
+                        for (auto item = next.begin(); item != next.end();) {
+                            if (!dominators[predecessor].contains(*item)) {
+                                item = next.erase(item);
+                            } else {
+                                ++item;
+                            }
+                        }
+                    }
+                }
+                next.insert(index);
+                if (next != dominators[index]) {
+                    dominators[index] = std::move(next);
+                    dominators_changed = true;
+                }
+            }
+        }
+
+        const auto check_use = [&](Value::ID id, usize block_index, usize position, core::SourceSpan span) {
+            const auto definition = definitions.find(id);
+            if (definition == definitions.end()) {
+                issue(span, "SSA use has no definition in this function body");
+                return;
+            }
+            const DefinitionSite& site = definition->second;
+            if (site.block_index == block_index) {
+                if (site.position >= position) {
+                    issue(span, "SSA definition does not precede its use in the same basic block");
+                }
+            } else if (reachable[block_index] && reachable[site.block_index] && !dominators[block_index].contains(site.block_index)) {
+                issue(span, "SSA definition does not dominate its use");
+            }
+        };
+        const auto check_place_indices = [&](Place::ID place_id, usize block_index, usize position, core::SourceSpan span) {
+            const Place* found = find_owned(body.places, place_id);
+            if (found == nullptr) {
+                return;
+            }
+            for (const Place::Projection& projection : found->projections) {
+                if (const auto* index = std::get_if<Place::IndexProjection>(&projection)) {
+                    check_use(index->index, block_index, position, span);
+                }
+            }
+        };
+        const auto check_argument_use = [&](const CallArgument& argument, usize block_index, usize position, core::SourceSpan span) {
+            if (const auto* item = std::get_if<Value::ID>(&argument)) {
+                check_use(*item, block_index, position, span);
+            } else {
+                check_place_indices(std::get<MutablePlaceArgument>(argument).place, block_index, position, span);
+            }
+        };
+        for (usize block_index = 0; block_index < body.blocks.size(); ++block_index) {
+            const BasicBlock& current = body.blocks[block_index];
+            for (usize instruction_index = 0; instruction_index < current.instructions.size(); ++instruction_index) {
+                const BasicBlock::Instruction& instruction = current.instructions[instruction_index];
+                const usize position = instruction_index + 1;
+                std::visit(
+                    [&](const auto& operation) {
+                        using Op = std::decay_t<decltype(operation)>;
+                        const core::SourceSpan span = instruction.source_span;
+                        if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Unary>) {
+                            check_use(operation.operand, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Binary>) {
+                            check_use(operation.left, block_index, position, span);
+                            check_use(operation.right, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Load>) {
+                            check_place_indices(operation.source, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Store>) {
+                            check_place_indices(operation.destination, block_index, position, span);
+                            check_use(operation.value, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Call>) {
+                            if (operation.receiver) {
+                                check_argument_use(*operation.receiver, block_index, position, span);
+                            }
+                            for (const CallArgument& argument : operation.arguments) {
+                                check_argument_use(argument, block_index, position, span);
+                            }
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::BorrowTemporaryReference>) {
+                            check_place_indices(operation.source, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::RelocateTemporaryReference>) {
+                            std::visit(
+                                [&](const auto& source) {
+                                    using Source = std::decay_t<decltype(source)>;
+                                    if constexpr (std::is_same_v<Source, Place::ID>) {
+                                        check_place_indices(source, block_index, position, span);
+                                    } else {
+                                        check_use(source, block_index, position, span);
+                                    }
+                                },
+                                operation.source);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::TransferResponsibility>) {
+                            check_use(operation.source_reference, block_index, position, span);
+                            check_use(operation.destination_reference, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::MoveConstruct>) {
+                            check_place_indices(operation.destination, block_index, position, span);
+                            check_use(operation.source_reference, block_index, position, span);
+                        } else if constexpr (std::is_same_v<Op, BasicBlock::Instruction::Destroy> ||
+                                             std::is_same_v<Op, BasicBlock::Instruction::Abandon>) {
+                            check_place_indices(operation.object, block_index, position, span);
+                        }
+                    },
+                    instruction.operation);
+            }
+            if (!current.terminator.control) {
+                continue;
+            }
+            const usize position = current.instructions.size() + 1;
+            const core::SourceSpan span = current.terminator.source_span;
+            std::visit(
+                [&](const auto& control) {
+                    using Control = std::decay_t<decltype(control)>;
+                    if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Branch>) {
+                        for (const Value::ID argument : control.arguments) {
+                            check_use(argument, block_index, position, span);
+                        }
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConditionalBranch>) {
+                        check_use(control.condition, block_index, position, span);
+                        for (const Value::ID argument : control.true_arguments) {
+                            check_use(argument, block_index, position, span);
+                        }
+                        for (const Value::ID argument : control.false_arguments) {
+                            check_use(argument, block_index, position, span);
+                        }
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::ConstructorInvoke>) {
+                        check_place_indices(control.destination, block_index, position, span);
+                        for (const CallArgument& argument : control.arguments) {
+                            check_argument_use(argument, block_index, position, span);
+                        }
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Return>) {
+                        if (control.value) {
+                            check_use(*control.value, block_index, position, span);
+                        }
+                    } else if constexpr (std::is_same_v<Control, BasicBlock::Terminator::Raise>) {
+                        check_use(control.payload, block_index, position, span);
                     }
                 },
                 *current.terminator.control);
