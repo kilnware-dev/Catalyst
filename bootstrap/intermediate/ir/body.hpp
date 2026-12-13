@@ -114,8 +114,67 @@ namespace intermediate::ir {
         core::SourceSpan source_span{};
     };
 
+    using CleanupBlockID = identifier<struct BasicBlock>;
+
+    struct CleanupProgramPoint {
+        CleanupBlockID block;
+        // Zero is before the first instruction; N is after instruction N and
+        // before the terminator for a block with N instructions.
+        usize instruction_position = 0;
+        bool operator==(const CleanupProgramPoint&) const = default;
+    };
+
+    struct CleanupBoundary {
+        using ID = identifier<CleanupBoundary>;
+
+        enum class Kind : unsigned char { scope_exit, full_expression_completion, call_completion, constructor_failure };
+
+        ID id;
+        Kind kind = Kind::full_expression_completion;
+        std::optional<CleanupScope::ID> scope;
+        CleanupProgramPoint entry;
+        std::vector<CleanupProgramPoint> exits;
+        core::SourceSpan source_span{};
+    };
+
+    enum class CleanupOrderingGroup : unsigned char {
+        scope_initialization,
+        temporary_reference_creation,
+        temporary_object_responsibility_lifetime,
+        temporary_reference_parameter_binding,
+        constructor_subobject_construction
+    };
+
+    struct CleanupOrderingEvent {
+        CleanupOrderingGroup group = CleanupOrderingGroup::scope_initialization;
+        CleanupProgramPoint successful_event;
+    };
+
     struct CleanupObligation {
         using ID = identifier<CleanupObligation>;
+
+        struct IdentityResponsibilityBearer {
+            Place::ID object;
+        };
+
+        struct TemporaryReferenceResponsibilityBearer {
+            Value::ID reference;
+        };
+
+        using ResponsibilityBearer = std::variant<IdentityResponsibilityBearer, TemporaryReferenceResponsibilityBearer>;
+
+        struct ActiveAtBoundaryExit {};
+
+        struct ResponsibilityStillBorne {
+            ResponsibilityBearer bearer;
+        };
+
+        struct SuccessfulSubobjectStillLive {
+            Place::ID object;
+            CleanupBoundary::ID construction_attempt;
+        };
+
+        using DueCondition = std::variant<ActiveAtBoundaryExit, ResponsibilityStillBorne, SuccessfulSubobjectStillLive>;
 
         struct DestroyObject {
             Place::ID object;
@@ -128,8 +187,10 @@ namespace intermediate::ir {
         using Action = std::variant<DestroyObject, ExpireTemporaryReference>;
 
         ID id;
-        CleanupScope::ID scope;
+        CleanupBoundary::ID boundary;
+        DueCondition due_condition = ActiveAtBoundaryExit{};
         Action action;
+        CleanupOrderingEvent ordering;
         core::SourceSpan source_span{};
     };
 
@@ -292,6 +353,7 @@ namespace intermediate::ir {
         std::vector<Storage> storages;
         std::vector<Place> places;
         std::vector<CleanupScope> cleanup_scopes;
+        std::vector<CleanupBoundary> cleanup_boundaries;
         std::vector<CleanupObligation> cleanup_obligations;
         std::vector<BasicBlock> blocks;
     };

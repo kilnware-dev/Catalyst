@@ -13,6 +13,7 @@ namespace intermediate::ir {
     };
 
     struct FunctionBodyVerificationReport {
+        FunctionBody::Stage verified_stage = FunctionBody::Stage::source_lowered;
         std::vector<VerificationIssue> issues;
         std::vector<std::string> unsupported_checks;
 

@@ -1,5 +1,6 @@
 #include "intermediate/ir/body_verifier.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <string_view>
 #include <type_traits>
@@ -60,6 +61,7 @@ namespace intermediate::ir {
 
     FunctionBodyVerificationReport verify_function_body_structure(const Program& program, const FunctionBody& body) {
         FunctionBodyVerificationReport report;
+        report.verified_stage = body.stage;
         const auto issue = [&](core::SourceSpan span, std::string message) { report.issues.push_back(VerificationIssue{span, std::move(message)}); };
         report.unsupported_checks = {"per-operation type and ABI compatibility",
                                      "object lifetime and destruction-responsibility dataflow",
@@ -79,6 +81,7 @@ namespace intermediate::ir {
         verify_table(body.storages, "storage table", issue);
         verify_table(body.places, "place table", issue);
         verify_table(body.cleanup_scopes, "cleanup-scope table", issue);
+        verify_table(body.cleanup_boundaries, "cleanup-boundary table", issue);
         verify_table(body.cleanup_obligations, "cleanup-obligation table", issue);
         verify_table(body.blocks, "basic-block table", issue);
 
@@ -133,6 +136,13 @@ namespace intermediate::ir {
             if (find_owned(body.cleanup_obligations, id) == nullptr) {
                 issue(span, std::string(owner) + " references a cleanup obligation not owned by this body");
             }
+        };
+        const auto cleanup_boundary = [&](CleanupBoundary::ID id, core::SourceSpan span, std::string_view owner) -> const CleanupBoundary* {
+            const CleanupBoundary* found = find_owned(body.cleanup_boundaries, id);
+            if (found == nullptr) {
+                issue(span, std::string(owner) + " references a cleanup boundary not owned by this body");
+            }
+            return found;
         };
         const auto call_argument = [&](const CallArgument& argument, core::SourceSpan span, std::string_view owner) {
             if (const auto* item = std::get_if<Value::ID>(&argument)) {
@@ -578,20 +588,108 @@ namespace intermediate::ir {
             visit_scope(index);
         }
 
+        const auto verify_cleanup_point = [&](CleanupProgramPoint point, core::SourceSpan span, std::string_view owner, bool require_event) {
+            const BasicBlock* block_record = find_owned(body.blocks, point.block);
+            if (block_record == nullptr) {
+                issue(span, std::string(owner) + " references a basic block not owned by this body");
+                return;
+            }
+            if (point.instruction_position > block_record->instructions.size() ||
+                (require_event && point.instruction_position == 0)) {
+                issue(span, std::string(owner) + " has an invalid instruction position");
+            }
+        };
+        for (const CleanupBoundary& current : body.cleanup_boundaries) {
+            if (current.kind == CleanupBoundary::Kind::scope_exit && !current.scope) {
+                issue(current.source_span, "A scope-exit cleanup boundary has no lexical scope");
+            }
+            if (current.scope && find_owned(body.cleanup_scopes, *current.scope) == nullptr) {
+                issue(current.source_span, "Cleanup boundary references a scope not owned by this body");
+            }
+            verify_cleanup_point(current.entry, current.source_span, "Cleanup boundary entry", false);
+            if (current.exits.empty()) {
+                issue(current.source_span, "Cleanup boundary has no exit points");
+            }
+            for (const CleanupProgramPoint exit : current.exits) {
+                verify_cleanup_point(exit, current.source_span, "Cleanup boundary exit", false);
+            }
+        }
+
         for (const CleanupObligation& current : body.cleanup_obligations) {
-            if (find_owned(body.cleanup_scopes, current.scope) == nullptr) {
-                issue(current.source_span, "Cleanup obligation references a scope not owned by this body");
+            const CleanupBoundary* boundary_record = cleanup_boundary(current.boundary, current.source_span, "Cleanup obligation");
+            verify_cleanup_point(current.ordering.successful_event, current.source_span, "Cleanup ordering event", true);
+            if (boundary_record != nullptr) {
+                const CleanupOrderingGroup group = current.ordering.group;
+                const bool valid_group = [&] {
+                    switch (boundary_record->kind) {
+                    case CleanupBoundary::Kind::scope_exit:
+                        return group == CleanupOrderingGroup::scope_initialization ||
+                               group == CleanupOrderingGroup::temporary_reference_creation ||
+                               group == CleanupOrderingGroup::temporary_object_responsibility_lifetime;
+                    case CleanupBoundary::Kind::full_expression_completion:
+                        return group == CleanupOrderingGroup::temporary_reference_creation ||
+                               group == CleanupOrderingGroup::temporary_object_responsibility_lifetime;
+                    case CleanupBoundary::Kind::call_completion:
+                        return group == CleanupOrderingGroup::temporary_reference_parameter_binding;
+                    case CleanupBoundary::Kind::constructor_failure:
+                        return group == CleanupOrderingGroup::constructor_subobject_construction;
+                    }
+                    return false;
+                }();
+                if (!valid_group) {
+                    issue(current.source_span, "Cleanup ordering group is not defined for its boundary kind");
+                }
+                if (std::holds_alternative<CleanupObligation::SuccessfulSubobjectStillLive>(current.due_condition) &&
+                    boundary_record->kind != CleanupBoundary::Kind::constructor_failure) {
+                    issue(current.source_span, "A successful-subobject cleanup condition requires a constructor-failure boundary");
+                }
+            }
+            if (std::holds_alternative<CleanupObligation::ExpireTemporaryReference>(current.action) &&
+                !std::holds_alternative<CleanupObligation::ActiveAtBoundaryExit>(current.due_condition)) {
+                issue(current.source_span, "Temporary-reference expiration must be activated by its boundary registration");
+            }
+            if (std::holds_alternative<CleanupObligation::DestroyObject>(current.action) &&
+                std::holds_alternative<CleanupObligation::ActiveAtBoundaryExit>(current.due_condition)) {
+                issue(current.source_span, "Object destruction requires a responsibility or successful-construction condition");
+            }
+            if (std::holds_alternative<CleanupObligation::SuccessfulSubobjectStillLive>(current.due_condition) &&
+                !std::holds_alternative<CleanupObligation::DestroyObject>(current.action)) {
+                issue(current.source_span, "Successful-subobject cleanup must destroy the still-live subobject");
             }
             std::visit(
                 [&](const auto& action) {
                     using Action = std::decay_t<decltype(action)>;
                     if constexpr (std::is_same_v<Action, CleanupObligation::DestroyObject>) {
                         place(action.object, current.source_span, "A destruction cleanup obligation");
+                        if (const auto* due = std::get_if<CleanupObligation::SuccessfulSubobjectStillLive>(&current.due_condition)) {
+                            cleanup_boundary(due->construction_attempt, current.source_span, "A constructor cleanup condition");
+                            if (due->object != action.object) {
+                                issue(current.source_span, "Constructor cleanup action does not match its live subobject condition");
+                            }
+                        }
                     } else {
                         value(action.reference, current.source_span, "A temporary-reference cleanup obligation");
                     }
                 },
                 current.action);
+            if (const auto* due = std::get_if<CleanupObligation::ResponsibilityStillBorne>(&current.due_condition)) {
+                std::visit(
+                    [&](const auto& bearer) {
+                        using Bearer = std::decay_t<decltype(bearer)>;
+                        if constexpr (std::is_same_v<Bearer, CleanupObligation::IdentityResponsibilityBearer>) {
+                            place(bearer.object, current.source_span, "A destruction-responsibility bearer");
+                            if (const auto* action = std::get_if<CleanupObligation::DestroyObject>(&current.action);
+                                action != nullptr && action->object != bearer.object) {
+                                issue(current.source_span, "Destruction action does not match its identity responsibility bearer");
+                            }
+                        } else {
+                            value(bearer.reference, current.source_span, "A destruction-responsibility bearer");
+                        }
+                    },
+                    due->bearer);
+            } else if (const auto* due = std::get_if<CleanupObligation::SuccessfulSubobjectStillLive>(&current.due_condition)) {
+                place(due->object, current.source_span, "A successfully constructed subobject condition");
+            }
         }
 
         return report;

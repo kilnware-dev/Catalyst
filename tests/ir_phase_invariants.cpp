@@ -63,16 +63,43 @@ int main() {
     }
 
     FunctionBody body;
+    body.function = FunctionInstance::ID{1};
+    body.entry = BasicBlock::ID{1};
     body.stage = FunctionBody::Stage::cleanup_elaborated;
+    const Type::ID cleanup_type = program.types.front().id;
+    body.values.push_back(Value{.id = Value::ID{1}, .type = cleanup_type});
+    BasicBlock cleanup_entry;
+    cleanup_entry.id = BasicBlock::ID{1};
+    cleanup_entry.instructions.push_back({{}, BasicBlock::Instruction::Constant{Value::ID{1}, {}}});
+    cleanup_entry.terminator.control = BasicBlock::Terminator::Unreachable{};
+    body.blocks.push_back(std::move(cleanup_entry));
+    body.cleanup_boundaries.push_back(CleanupBoundary{
+        .id = CleanupBoundary::ID{1},
+        .kind = CleanupBoundary::Kind::full_expression_completion,
+        .entry = CleanupProgramPoint{BasicBlock::ID{1}, 0},
+        .exits = {CleanupProgramPoint{BasicBlock::ID{1}, 1}},
+    });
     body.cleanup_obligations.push_back(CleanupObligation{
         .id = CleanupObligation::ID{1},
-        .scope = CleanupScope::ID{1},
+        .boundary = CleanupBoundary::ID{1},
+        .due_condition = CleanupObligation::ActiveAtBoundaryExit{},
         .action = CleanupObligation::ExpireTemporaryReference{Value::ID{1}},
+        .ordering = CleanupOrderingEvent{CleanupOrderingGroup::temporary_reference_creation, CleanupProgramPoint{BasicBlock::ID{1}, 1}},
     });
 
     const FunctionBodyVerificationReport report = verify_function_body_structure(program, body);
-    if (!has_issue(report, "still contains pending cleanup obligations")) {
+    if (report.verified_stage != FunctionBody::Stage::cleanup_elaborated ||
+        !has_issue(report, "still contains pending cleanup obligations")) {
         std::cerr << "cleanup-elaborated IR must not retain pending cleanup obligations\n";
+        return 1;
+    }
+
+    FunctionBody mismatched_cleanup = body;
+    mismatched_cleanup.stage = FunctionBody::Stage::source_lowered;
+    mismatched_cleanup.cleanup_obligations.front().ordering.group = CleanupOrderingGroup::temporary_reference_parameter_binding;
+    const FunctionBodyVerificationReport mismatched_cleanup_report = verify_function_body_structure(program, mismatched_cleanup);
+    if (!has_issue(mismatched_cleanup_report, "not defined for its boundary kind")) {
+        std::cerr << "cleanup ordering groups must match their semantic boundary\n";
         return 1;
     }
 
