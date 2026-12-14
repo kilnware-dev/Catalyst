@@ -1,6 +1,6 @@
-# Plan: 25 small Cinnabar tests
+# 25 simple Cinnabar regression tests
 
-Each case should use a separate program and an explicit suite entry. Confirm exact syntax and diagnostic identifiers against the current specification before writing each case. Add tests as the relevant implementation becomes testable. Reference: Cinnabar specification sections 03 (basics), 04 (expressions), and 05 (declarations and statements). The specification currently leaves some operator details open; cases depending on those details require a specification decision first.
+These are implemented as provisional Catalyst regression tests in `suite.toml` and `simple/`. They describe the behavior expected from this compiler, but are not yet normative language conformance tests. The specification's examples use `fn main() -> i32`, but it does not define the executable entry-point contract; integer literal type and value selection are also explicitly open. Several cases use function parameters although parameter scope remains unspecified. Keep these cases provisional until those language rules are settled. The rejection codes are archived Catalyst codes (`CAT1006` for semantic errors and `CAT1002` for unexpected end of input), not a portable diagnostic promise from the new compiler.
 
 1. Return integer literal zero from `main`; run, exit 0. (05, Return Statements)
 2. Return integer literal 42 from `main`; run, exit 42. (05, Return Statements)
@@ -28,4 +28,4 @@ Each case should use a separate program and an explicit suite entry. Confirm exa
 24. Reject use of a block-local name outside its scope; check its diagnostic. (03, name lookup; 05, Statement Grammar)
 25. Reject malformed syntax such as a missing closing parenthesis; check its diagnostic. (04, Expression Grammar)
 
-The existing `hello_world` is a separate compatibility case: C linkage is currently outside the specified core. Negative cases need stable diagnostic identifiers; do not make an arbitrary compiler error pass. For cases involving scope, initialization, entry points, or conversions, verify the current specification before treating the plan as a normative test oracle.
+The existing `hello_world` is an additional compatibility case: C linkage is currently outside the specified core. These tests require the runner's documented JSON diagnostic interface for rejections. A rejection passes only for the specified error code; an arbitrary nonzero exit, crash, or malformed diagnostic does not pass.

@@ -1,0 +1,94 @@
+#pragma once
+
+#include "core/identifier.hpp"
+#include "core/diagnostic.hpp"
+#include "core/identifier_table.hpp"
+#include "core/types.hpp"
+#include "core/diagnostic.hpp"
+#include "frontend/token.hpp"
+
+#include <vector>
+
+namespace frontend::ast {
+
+struct Type {
+    using ID = identifier<Type>;
+};
+
+enum class TypeKind : u08 {
+    Error,
+    Builtin,
+    Function,
+    Dependent
+};
+
+struct TypeRecord {
+    TypeKind kind;
+    usize payload_index;
+};
+
+struct BuiltinType {
+    Token::Kind kind;
+};
+
+struct FunctionType {
+    std::vector<Type::ID> parameters;
+    Type::ID result;
+};
+
+struct TypeSyntax;
+
+struct DependentType {
+    identifier<TypeSyntax> syntax;
+};
+
+struct TypeSyntax {
+    using ID = identifier<TypeSyntax>;
+
+    enum class Kind : u08 {
+        Named,
+        Function,
+        TemplateParameter
+    };
+
+    Kind kind;
+    IdentifierTable::Symbol name;
+    SourceSpan span;
+};
+
+class TypeStorage {
+public:
+    TypeStorage();
+    Type::ID add_error();
+    Type::ID add_builtin(BuiltinType type);
+    Type::ID builtin_id(Token::Kind kind) const;
+    Type::ID add_function(FunctionType type);
+    Type::ID add_dependent(DependentType type);
+
+    const TypeRecord& get(Type::ID id) const;
+    const BuiltinType& builtin(Type::ID id) const;
+    const FunctionType& function(Type::ID id) const;
+    const DependentType& dependent(Type::ID id) const;
+
+private:
+    std::vector<TypeRecord> records;
+    std::vector<BuiltinType> builtins;
+    std::vector<FunctionType> functions;
+    std::vector<DependentType> dependents;
+};
+
+struct TypeSyntaxRecord {
+    TypeSyntax::ID id;
+    TypeSyntax syntax;
+};
+
+class TypeSyntaxStorage {
+public:
+    TypeSyntax::ID add(TypeSyntax syntax);
+    const TypeSyntax& get(TypeSyntax::ID id) const;
+
+private:
+    std::vector<TypeSyntaxRecord> records;
+};
+
+} // namespace frontend::ast

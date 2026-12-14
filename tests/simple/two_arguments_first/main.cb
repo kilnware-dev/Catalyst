@@ -1,0 +1,7 @@
+fn first(i32 left, i32 right) -> i32 {
+    return left;
+}
+
+fn main() -> i32 {
+    return first(47, 49);
+}

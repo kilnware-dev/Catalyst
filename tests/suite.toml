@@ -1,0 +1,103 @@
+[hello_world]
+source = "hello_world/main.cb"
+run = { exit = 0, stdout = "Hello, World!\n" }
+
+[return_zero]
+source = "simple/return_zero/main.cb"
+run = { exit = 0 }
+
+[return_42]
+source = "simple/return_42/main.cb"
+run = { exit = 42 }
+
+[parenthesized_return]
+source = "simple/parenthesized_return/main.cb"
+run = { exit = 42 }
+
+[typed_local]
+source = "simple/typed_local/main.cb"
+run = { exit = 19 }
+
+[inferred_local]
+source = "simple/inferred_local/main.cb"
+run = { exit = 23 }
+
+[two_locals]
+source = "simple/two_locals/main.cb"
+run = { exit = 31 }
+
+[nested_local]
+source = "simple/nested_local/main.cb"
+run = { exit = 37 }
+
+[call_no_arguments]
+source = "simple/call_no_arguments/main.cb"
+run = { exit = 41 }
+
+[one_argument]
+source = "simple/one_argument/main.cb"
+run = { exit = 43 }
+
+[two_arguments_first]
+source = "simple/two_arguments_first/main.cb"
+run = { exit = 47 }
+
+[two_arguments_second]
+source = "simple/two_arguments_second/main.cb"
+run = { exit = 53 }
+
+[nested_calls]
+source = "simple/nested_calls/main.cb"
+run = { exit = 59 }
+
+[repeated_calls]
+source = "simple/repeated_calls/main.cb"
+run = { exit = 61 }
+
+[call_later_definition]
+source = "simple/call_later_definition/main.cb"
+run = { exit = 67 }
+
+[type_alias_local]
+source = "simple/type_alias_local/main.cb"
+run = { exit = 71 }
+
+[type_alias_parameter]
+source = "simple/type_alias_parameter/main.cb"
+run = { exit = 73 }
+
+[outer_local_in_inner_block]
+source = "simple/outer_local_in_inner_block/main.cb"
+run = { exit = 79 }
+
+[unknown_variable]
+source = "simple/unknown_variable/main.cb"
+reject = "CAT1006"
+
+[unknown_function]
+source = "simple/unknown_function/main.cb"
+reject = "CAT1006"
+
+[too_few_arguments]
+source = "simple/too_few_arguments/main.cb"
+reject = "CAT1006"
+
+[too_many_arguments]
+source = "simple/too_many_arguments/main.cb"
+reject = "CAT1006"
+
+[incompatible_argument]
+source = "simple/incompatible_argument/main.cb"
+reject = "CAT1006"
+
+[missing_return_operand]
+source = "simple/missing_return_operand/main.cb"
+reject = "CAT1006"
+
+[local_outside_scope]
+source = "simple/local_outside_scope/main.cb"
+reject = "CAT1006"
+
+[missing_closing_parenthesis]
+source = "simple/missing_closing_parenthesis/main.cb"
+reject = "CAT1002"
