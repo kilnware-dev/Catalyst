@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Run Cinnabar executable tests described by suite.toml files."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+
+
+class TestError(Exception):
+    pass
+
+
+def load_suites(root):
+    cases = []
+    for suite in sorted(root.rglob("suite.toml")):
+        try:
+            data = tomllib.loads(suite.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise TestError(f"{suite}: {exc}") from exc
+        prefix = suite.parent.relative_to(root).as_posix()
+        for name, case in data.items():
+            label = f"{prefix}/{name}" if prefix != "." else name
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject"}:
+                raise TestError(f"{label}: expected a test table with known fields")
+            source = case.get("source")
+            if not isinstance(source, str) or not source or Path(source).is_absolute():
+                raise TestError(f"{label}: source must be a relative path")
+            source_path = (suite.parent / source).resolve()
+            if not source_path.is_relative_to(suite.parent.resolve()) or not source_path.is_file():
+                raise TestError(f"{label}: source must be an existing file inside the suite directory")
+            outcomes = set(case) & {"compile", "run", "reject"}
+            if len(outcomes) != 1:
+                raise TestError(f"{label}: specify exactly one of compile, run, or reject")
+            kind = next(iter(outcomes))
+            expectation = case[kind]
+            if kind == "compile" and expectation is not True:
+                raise TestError(f"{label}: compile must be true")
+            if kind == "reject" and (not isinstance(expectation, str) or not expectation):
+                raise TestError(f"{label}: reject must be a diagnostic code")
+            if kind == "run":
+                if (not isinstance(expectation, dict) or set(expectation) - {"exit", "stdout", "stderr"}
+                    or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
+                    or any(not isinstance(expectation[k], str) for k in ("stdout", "stderr") if k in expectation)):
+                    raise TestError(f"{label}: run needs exit (0..255) and optional stdout/stderr strings")
+            cases.append((label, source_path, kind, expectation))
+    return cases
+
+
+def execute(command, cwd, timeout):
+    try:
+        return subprocess.run(command, cwd=cwd, capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TestError(f"could not complete {command!r}: {exc}") from exc
+
+
+def details(result):
+    return (f"exit: {result.returncode}\nstdout:\n{result.stdout.decode('utf-8', errors='replace')}"
+            f"\nstderr:\n{result.stderr.decode('utf-8', errors='replace')}")
+
+
+def run_case(compiler, case, work, timeout):
+    label, source, kind, expected = case
+    output = work / ("program.exe" if os.name == "nt" else "program")
+    command = [str(compiler), str(source), "-o", str(output)]
+    if kind == "reject":
+        command.append("--diagnostics=json")
+    result = execute(command, work, timeout)
+    context = f"command: {command!r}\n{details(result)}"
+    if kind == "reject":
+        if result.returncode != 1:
+            raise TestError(f"expected diagnostic failure (exit 1)\n{context}")
+        try:
+            document = json.loads(result.stdout)
+            diagnostics = document["diagnostics"]
+            if not isinstance(diagnostics, list) or not all(isinstance(d, dict) and isinstance(d.get("severity"), str) and isinstance(d.get("code"), str) for d in diagnostics):
+                raise ValueError("invalid diagnostics array")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise TestError(f"invalid structured diagnostics: {exc}\n{context}") from exc
+        errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
+        if expected not in errors:
+            raise TestError(f"expected diagnostic {expected!r}; got {errors!r}\n{context}")
+        return
+    if result.returncode != 0 or not output.is_file():
+        raise TestError(f"compilation failed or produced no executable\n{context}")
+    if kind == "run":
+        result = execute([str(output)], work, timeout)
+        context = f"command: {[str(output)]!r}\n{details(result)}"
+        if result.returncode != expected["exit"]:
+            raise TestError(f"expected exit {expected['exit']}\n{context}")
+        for stream in ("stdout", "stderr"):
+            if stream in expected and getattr(result, stream) != expected[stream].encode("utf-8"):
+                raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", required=True, type=Path, help="path to compiler executable")
+    parser.add_argument("--suite", help="suite path relative to tests (use . for the root suite)")
+    parser.add_argument("--test", help="full test ID, relative to tests")
+    parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
+    args = parser.parse_args(argv)
+    if not 0 < args.timeout < float("inf"):
+        parser.error("--timeout must be a positive finite number")
+    compiler = args.compiler.resolve()
+    try:
+        if not compiler.is_file():
+            raise TestError(f"compiler does not exist: {compiler}")
+        cases = load_suites(ROOT)
+        if args.suite is not None:
+            cases = [c for c in cases if (c[0].rsplit('/', 1)[0] if '/' in c[0] else '.') == args.suite]
+        if args.test is not None:
+            cases = [c for c in cases if c[0] == args.test]
+        if not cases:
+            raise TestError("no tests found or selected")
+        failures = 0
+        with tempfile.TemporaryDirectory(prefix="catalyst-tests-") as temp:
+            for index, case in enumerate(cases):
+                work = Path(temp) / str(index)
+                work.mkdir()
+                try:
+                    run_case(compiler, case, work, args.timeout)
+                    print(f"PASS {case[0]}")
+                except TestError as exc:
+                    failures += 1
+                    print(f"FAIL {case[0]}: {exc}", file=sys.stderr)
+        print(f"{len(cases) - failures} passed, {failures} failed")
+        return 1 if failures else 0
+    except TestError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
