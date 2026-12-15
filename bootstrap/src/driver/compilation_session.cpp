@@ -31,7 +31,7 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     output << "  descriptors processed: " << parser_statistics.descriptors_processed << '\n';
     output << "  GSS nodes: " << parser_statistics.gss_nodes << '\n';
     output << "  SPPF nodes: " << parser_statistics.sppf_nodes << '\n';
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
     print_phase(output, "descriptor dispatch", std::chrono::nanoseconds(parser_statistics.descriptor_dispatch_ns));
     print_phase(output, "worklist operations", std::chrono::nanoseconds(parser_statistics.worklist_ns));
     print_phase(output, "GSS operations", std::chrono::nanoseconds(parser_statistics.gss_ns));
@@ -292,7 +292,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.parser_statistics.descriptors_processed += parsed.statistics.descriptors_processed;
         phase_timings.parser_statistics.gss_nodes += parsed.statistics.gss_nodes;
         phase_timings.parser_statistics.sppf_nodes += parsed.statistics.sppf_nodes;
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         phase_timings.parser_statistics.descriptor_dispatch_ns += parsed.statistics.descriptor_dispatch_ns;
         phase_timings.parser_statistics.worklist_ns += parsed.statistics.worklist_ns;
         phase_timings.parser_statistics.gss_ns += parsed.statistics.gss_ns;

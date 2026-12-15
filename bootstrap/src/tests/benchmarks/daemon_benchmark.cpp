@@ -4,8 +4,8 @@
 #include <iterator>
 #include <chrono>
 // Standalone benchmark for the supplied parse_stress/main.cb project.
-// Build with CATALYST_DAEMON_BENCHMARK_MAIN and link compiler/session/daemon sources.
-#ifdef CATALYST_DAEMON_BENCHMARK_MAIN
+// Build with CRUCIBLE_DAEMON_BENCHMARK_MAIN and link compiler/session/daemon sources.
+#ifdef CRUCIBLE_DAEMON_BENCHMARK_MAIN
 int main(int argc,char** argv){
     if(argc!=2){std::cerr<<"usage: daemon-benchmark <parse_stress/main.cb>\n";return 2;}
     using namespace driver::daemon;

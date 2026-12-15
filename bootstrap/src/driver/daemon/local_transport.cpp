@@ -57,7 +57,7 @@ std::wstring token_sid(HANDLE process) {
     LocalFree(sid);
     return result;
 }
-std::wstring pipe_name() { return L"\\\\.\\pipe\\Catalyst." + token_sid(GetCurrentProcess()); }
+std::wstring pipe_name() { return L"\\\\.\\pipe\\Crucible." + token_sid(GetCurrentProcess()); }
 struct Security {
     PSECURITY_DESCRIPTOR descriptor{};
     SECURITY_ATTRIBUTES attributes{};
@@ -72,14 +72,14 @@ struct Security {
 std::filesystem::path runtime_directory() {
     // Use a freshly created owner-only directory, not a publicly writable path.
     auto root=std::filesystem::temp_directory_path() /
-        (L"Catalyst-" + token_sid(GetCurrentProcess()) + L"-" + std::to_wstring(GetCurrentProcessId()) +
+        (L"Crucible-" + token_sid(GetCurrentProcess()) + L"-" + std::to_wstring(GetCurrentProcessId()) +
          L"-" + std::to_wstring(GetTickCount64()));
     Security security;
     if (!CreateDirectoryW(root.c_str(), &security.attributes)) {
-        if (GetLastError()!=ERROR_ALREADY_EXISTS) win_error("create Catalyst runtime directory");
+        if (GetLastError()!=ERROR_ALREADY_EXISTS) win_error("create Crucible runtime directory");
         // Do not trust an existing directory/reparse point. Requiring a fresh
         // directory also avoids attacker-controlled preexisting artifacts.
-        throw std::runtime_error("Catalyst runtime directory already exists; stop the old daemon or remove its empty runtime directory");
+        throw std::runtime_error("Crucible runtime directory already exists; stop the old daemon or remove its empty runtime directory");
     }
     return root;
 }
@@ -116,7 +116,7 @@ struct Handle {
 };
 std::filesystem::path runtime_directory() {
     auto base=std::filesystem::temp_directory_path();
-    auto root=base/("catalyst-"+std::to_string(geteuid()));
+    auto root=base/("crucible-"+std::to_string(geteuid()));
     if (::mkdir(root.c_str(),0700)!=0 && errno!=EEXIST) unix_error("create daemon directory");
     struct stat status{};
     if(lstat(root.c_str(),&status)!=0) unix_error("stat daemon directory");
@@ -205,7 +205,7 @@ public:
     Handle mutex;
     std::filesystem::path root;
     Impl() {
-        mutex.value=CreateMutexW(&security.attributes,FALSE,(L"Local\\Catalyst."+token_sid(GetCurrentProcess())).c_str());
+        mutex.value=CreateMutexW(&security.attributes,FALSE,(L"Local\\Crucible."+token_sid(GetCurrentProcess())).c_str());
         if(!mutex.value)win_error("create daemon mutex");
         if(GetLastError()==ERROR_ALREADY_EXISTS)throw std::runtime_error("daemon already running");
         root=runtime_directory();

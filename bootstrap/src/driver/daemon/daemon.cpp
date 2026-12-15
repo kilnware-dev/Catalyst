@@ -22,6 +22,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <shellapi.h>
+#include <conio.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -102,9 +104,6 @@ bool current_inputs(const std::vector<DocumentSnapshot>& inputs) {
     }
     return true;
 }
-core::DiagnosticOptions json_options() {
-    core::DiagnosticOptions options;options.format=core::DiagnosticFormat::json;return options;
-}
 
 struct Overlay {
     enum class Kind{closed,editor,deleted};
@@ -144,6 +143,7 @@ class Coordinator::Impl {
     std::map<std::string,std::unique_ptr<Project>> projects;
     std::uint64_t sequence{random_id() & 0x3fffffffffffffffULL};
     bool stopped{};
+    core::DiagnosticOptions diagnostic_options;
     std::uint64_t next(){return ++sequence;}
     void dirty(Project& p) {
         p.revision=next();p.pending=true;p.cancelled=false;p.checked.reset();p.last_build.reset();p.deadline=Clock::now()+100ms;
@@ -154,7 +154,7 @@ class Coordinator::Impl {
     bool check(Project& p) {
         p.pending=true;p.cancelled=false;p.checked.reset();p.last_build.reset();
         ++p.validation_count;
-        auto result=p.session.validate(json_options());
+        auto result=p.session.validate(diagnostic_options);
         p.watched=result.inputs;
         if(!current_inputs(p.watched)) {
             dirty(p);return false;
@@ -175,7 +175,7 @@ class Coordinator::Impl {
         auto candidate=candidate_dir/("artifact"+artifact_extension(p.kind));
         if(frontend::library::is_library(p.kind)||p.kind==backend::ArtifactKind::library_interface)candidate=candidate_dir/(p.settings.library_name+artifact_extension(p.kind));
         ++p.artifact_requests;
-        auto result=p.session.request_artifact(p.kind,candidate,json_options());
+        auto result=p.session.request_artifact(p.kind,candidate,diagnostic_options);
         const auto remove_candidate=[&]{std::error_code ec;std::filesystem::remove_all(candidate_dir,ec);};
         // Do not publish a result when any observed disk input changed during
         // validation/emission. Compare the build snapshot to the checked one
@@ -229,7 +229,7 @@ class Coordinator::Impl {
         if(number(value)!=p.revision)throw std::runtime_error("stale project revision; query status and resynchronize");
     }
 public:
-    Impl(ArtifactEmitter emitter,std::filesystem::path root,std::filesystem::path installed):emitter(emitter),root(std::move(root)),installed_provider(std::move(installed)){}
+    Impl(ArtifactEmitter emitter,std::filesystem::path root,std::filesystem::path installed, core::DiagnosticOptions options):emitter(emitter),root(std::move(root)),installed_provider(std::move(installed)),diagnostic_options(options){}
     bool shutdown()const{return stopped;}
     // Only the coordinator writes sessions and published state. During a
     // compile, new IPC requests wait in the OS accept queue.
@@ -379,8 +379,8 @@ public:
     }
 };
 
-Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,std::filesystem::path installed_provider)
-    :impl(std::make_unique<Impl>(emitter,std::move(artifact_directory),std::move(installed_provider))){}
+Coordinator::Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory,std::filesystem::path installed_provider, core::DiagnosticOptions options)
+    :impl(std::make_unique<Impl>(emitter,std::move(artifact_directory),std::move(installed_provider),options)){}
 Coordinator::~Coordinator()=default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 void Coordinator::tick(std::string_view target){impl->tick(target);}
@@ -390,7 +390,7 @@ namespace {
 int serve(ArtifactEmitter emitter,const std::filesystem::path& installed_provider) {
     Listener listener;
     Coordinator coordinator(emitter,listener.artifact_directory(),installed_provider);
-    std::cout<<"Catalyst daemon ready (foreground). Stop with 'Catalyst daemon stop'.\n"<<std::flush;
+    std::cout<<"Crucible daemon ready (foreground). Stop with 'Crucible daemon stop'.\n"<<std::flush;
     while(!coordinator.shutdown()) {
         // Drain one queued request before running a due check; coalesce edits
         // with the 100 ms debounce. No compiler state is shared with clients.
@@ -418,10 +418,9 @@ Message exchange(std::vector<std::string> fields) {
 }
 int print(const Message& reply,bool detailed=false) {
     const auto& f=reply.fields;
-    std::cout<<"revision="<<f[1]<<" state="<<f[2]<<" code="<<f[0]<<" last_good_revision="<<f[6]<<'\n';
+    std::cout<<(f[2]=="ready"?(f[0]=="0"?"Build succeeded":"Build failed"):f[2])<<'\n';
     if(!f[4].empty())std::cout<<f[4]<<'\n';
     if(!f[3].empty())std::cout<<f[3]<<'\n';
-    if(!f[5].empty())std::cout<<"artifact="<<f[5]<<'\n';
     if(detailed&&!f[7].empty())std::cout<<f[7];
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
@@ -446,11 +445,26 @@ int execute(const std::filesystem::path& path) {
 #endif
 }
 
+#ifdef _WIN32
+void launch_console(const std::filesystem::path& path) {
+    std::wstring self(32768,L'\0');
+    const auto length=GetModuleFileNameW(nullptr,self.data(),static_cast<DWORD>(self.size()));
+    if(!length||length>=self.size())throw std::runtime_error("cannot locate Crucible executable");
+    self.resize(length);
+    auto command=L"\""+self+L"\" --console-child \""+path.wstring()+L"\"";
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(self.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NEW_CONSOLE,nullptr,nullptr,&startup,&process))
+        throw std::runtime_error("could not open application console");
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);
+}
+#endif
+
 struct ShellDirectory {
     std::filesystem::path path;
     ShellDirectory() {
         for(int i=0;i<20;++i) {
-            path=std::filesystem::temp_directory_path()/("catalyst-shell-"+std::to_string(random_id()));
+            path=std::filesystem::temp_directory_path()/("crucible-shell-"+std::to_string(random_id()));
             if(std::filesystem::create_directory(path)) {
 #ifndef _WIN32
                 std::filesystem::permissions(path,std::filesystem::perms::owner_all,std::filesystem::perm_options::replace);
@@ -491,8 +505,19 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         return path;
     };
     ShellDirectory scratch;
-    Coordinator coordinator(emitter,scratch.path,installed_provider);
+    core::DiagnosticOptions options;
+#ifdef _WIN32
+    DWORD mode{};
+    auto output=GetStdHandle(STD_OUTPUT_HANDLE);
+    if(GetConsoleMode(output,&mode)&&SetConsoleMode(output,mode|ENABLE_VIRTUAL_TERMINAL_PROCESSING))
+        options.color_depth=core::DiagnosticColorDepth::ansi16;
+#else
+    if(isatty(STDOUT_FILENO))options.color_depth=core::DiagnosticColorDepth::ansi16;
+#endif
+    Coordinator coordinator(emitter,scratch.path,installed_provider,options);
     std::mutex mutex;
+    bool inline_running=false;
+    std::ostringstream deferred;
     std::map<std::string,std::string> active; // last announced ready revision
     const auto request=[&](std::vector<std::string> fields){return coordinator.handle({random_id(),std::move(fields)});};
     const auto open=[&](const std::string& name){
@@ -557,7 +582,6 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
             }catch(...){std::error_code ec;std::filesystem::remove_all(staging,ec);throw;}
             auto executable=generation/destination.filename();
             executable_generations.emplace(source,executable);
-            std::cout<<"published="<<path_text(executable)<<'\n';
             return executable;
         }
         publish_artifact(source,safe_output(destination));
@@ -568,14 +592,13 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
             return (a.extension()==".cbi")<(b.extension()==".cbi");
         });
         for(const auto& companion:companions)publish_artifact(companion,safe_output(destination.parent_path()/companion.filename()));
-        std::cout<<"published="<<path_text(destination)<<'\n';
         return destination;
     };
     const auto help=[]{
-        std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [target]\n"
+        std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline] [target]\n"
                    "open <target> | close <target> | cancel [target] | profile [name] | platform [name] | trust frontends | help | exit\n";
     };
-    std::cout<<"Catalyst — "<<manifest.name<<" "<<manifest.version<<"\n";
+    std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
     if(!manifest.description.empty())std::cout<<manifest.description<<"\n";
     std::cout<<"Manifest: "<<path_text(manifest.file)<<"\n";
     const auto library_target=[&](const std::string& name){auto kind=manifest.targets.at(name).kind;return frontend::library::is_library(kind)||kind==backend::ArtifactKind::library_interface;};
@@ -663,26 +686,32 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
                         if(state.fields[2]=="ready"&&state.fields[1]!=announced) {
                             if(state.fields[0]=="0"&&!state.fields[5].empty())publish(name,state);
                             announced=state.fields[1];
-                            std::cout<<"\n["<<name<<"] revision "<<announced<<" "
-                                     <<(state.fields[0]=="0"?(state.fields[5].empty()?"checked":"compiled"):"failed")<<"\n";
-                            if(!state.fields[4].empty())std::cout<<state.fields[4]<<'\n';
-                            if(!state.fields[3].empty())std::cout<<state.fields[3]<<'\n';
-                            std::cout<<"catalyst> "<<std::flush;
+                            auto& out=inline_running?static_cast<std::ostream&>(deferred):std::cout;
+                            out<<"\n["<<name<<"] "
+                               <<(state.fields[0]=="0"?(state.fields[5].empty()?"Check succeeded":"Build succeeded"):"Build failed")<<"\n";
+                            if(!state.fields[4].empty())out<<state.fields[4]<<'\n';
+                            if(!state.fields[3].empty())out<<state.fields[3]<<'\n';
+                            if(!inline_running)out<<"crucible> "<<std::flush;
                         }
                     }
-                }catch(const std::exception& e){std::cerr<<"\nbackground validation: "<<e.what()<<'\n';}
+                }catch(const std::exception& e){(inline_running?static_cast<std::ostream&>(deferred):std::cerr)<<"\nbackground validation: "<<e.what()<<'\n';}
             }
             std::this_thread::sleep_for(50ms);
         }
     });
     for(;;) {
-        {std::lock_guard lock(mutex);std::cout<<"catalyst> "<<std::flush;}
+        {std::lock_guard lock(mutex);std::cout<<"crucible> "<<std::flush;}
         std::string line;if(!std::getline(std::cin,line))break;
         std::istringstream input(line);
         std::string command,target,extra;input>>command>>target>>extra;
         if(command.empty())continue;
         if(command=="exit"||command=="quit")break;
         std::filesystem::path run_path;
+        bool inline_run=false;
+        if(command=="run"&&target=="--inline"){inline_run=true;target=extra;extra.clear();}
+#ifndef _WIN32
+        inline_run=true;
+#endif
         {
             std::lock_guard lock(mutex);
             try {
@@ -734,17 +763,26 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
                     if(state.fields[2]!="ready"||state.fields[0]!="0")invalidate_foreign(name);
                 }
                 auto result=request({command,target});
-                print(result,command=="stats");
+                if(command!="run"||result.fields[0]!="0")print(result,command=="stats");
                 if(command=="build"||command=="run") {
                     auto published=publish(target,result);
                     if(result.fields[2]=="ready")active.at(target)=result.fields[1];
                     if(command=="run")run_path=std::move(published);
                 }
-            }catch(const std::exception& e){std::cerr<<"Catalyst: "<<e.what()<<'\n';}
+            }catch(const std::exception& e){std::cerr<<"Crucible: "<<e.what()<<'\n';}
         }
         if(!run_path.empty()) {
-            try{auto code=execute(run_path);std::lock_guard lock(mutex);std::cout<<"process exited "<<code<<'\n';}
-            catch(const std::exception& e){std::lock_guard lock(mutex);std::cerr<<e.what()<<'\n';}
+#ifdef _WIN32
+            if(!inline_run){
+                try{launch_console(run_path);}
+                catch(const std::exception& e){std::lock_guard lock(mutex);std::cerr<<e.what()<<'\n';}
+                continue;
+            }
+#endif
+            {std::lock_guard lock(mutex);inline_running=true;std::cout<<"\n--- Running "<<target<<" ---\n"<<std::flush;}
+            try{auto code=execute(run_path);std::lock_guard lock(mutex);std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code<<"\n\n";}
+            catch(const std::exception& e){std::lock_guard lock(mutex);std::cerr<<"\n[crucible] "<<e.what()<<'\n';}
+            {std::lock_guard lock(mutex);inline_running=false;std::cout<<deferred.str();deferred.str("");deferred.clear();}
         }
     }
     background.request_stop();background.join();
@@ -753,8 +791,22 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
 
 }
 int dispatch(int argc,char** argv,ArtifactEmitter emitter) {
+#ifdef _WIN32
+    if(argc==3&&std::string_view(argv[1])=="--console-child") {
+        // Recover the Unicode argument without relying on the narrow CRT argv.
+        int count{};
+        auto args=CommandLineToArgvW(GetCommandLineW(),&count);
+        if(!args||count!=3){if(args)LocalFree(args);return 2;}
+        std::filesystem::path path(args[2]);LocalFree(args);
+        int code=2;
+        try{code=execute(path);}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+        std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code
+                 <<"\nPress any key to close this window . . ."<<std::flush;
+        _getch();return code;
+    }
+#endif
     if(argc>2 || (argc==2 && (argv[1][0]=='-' || (from_utf8(argv[1]).extension()!=".yaml" && from_utf8(argv[1]).extension()!=".yml")))) {
-        std::cerr<<"Usage: catalyst [cinnabar.yaml]\n";
+        std::cerr<<"Usage: crucible [cinnabar.yaml]\n";
         return 2;
     }
     auto installed=std::filesystem::absolute(from_utf8(argv[0])).parent_path()/"libraries";
@@ -768,6 +820,6 @@ int dispatch(int argc,char** argv,ArtifactEmitter emitter) {
     if(!ec)installed=executable.parent_path()/"libraries";
 #endif
     try{return shell(argc==2?from_utf8(argv[1]):std::filesystem::current_path()/"cinnabar.yaml",emitter,installed);}
-    catch(const std::exception& e){std::cerr<<"Catalyst manifest: "<<e.what()<<'\n';return 2;}
+    catch(const std::exception& e){std::cerr<<"Crucible manifest: "<<e.what()<<'\n';return 2;}
 }
 }

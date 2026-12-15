@@ -299,7 +299,7 @@ Manifest read_manifest(const std::filesystem::path& file) {
                 section=key;target.clear();sequence.clear();
                 if(key=="schema"){if(scalar(rest)!="1")throw std::runtime_error("unsupported manifest schema");}
                 else if(key=="version"){if(scalar(rest)!="2026.12"&&scalar(rest)!="12-2026")throw std::runtime_error("unsupported project format");}
-                else if(key=="compiler"){(void)scalar(rest); /* temporary Catalyst host does not launch another compiler */}
+                else if(key=="compiler"){(void)scalar(rest); /* temporary Crucible host does not launch another compiler */}
                 else if(key=="default_target")manifest.default_target=scalar(rest);
                 else if(key=="output-directory")manifest.output_directory=resolved(parent,scalar(rest));
                 else if(key=="providers"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected directory sequence");if(rest=="[]")section.clear();}

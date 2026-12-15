@@ -1,5 +1,5 @@
 """Interactive frontend integration; no daemon socket required.
-Run: python shell.py /path/to/Catalyst [--native]
+Run: python shell.py /path/to/Crucible [--native]
 """
 import os
 import pathlib
@@ -9,7 +9,7 @@ import tempfile
 import time
 
 exe = pathlib.Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="catalyst-shell-test-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-shell-test-") as directory:
     root = pathlib.Path(directory)
     source = pathlib.Path(__file__).parent
     for name in ("cinnabar.yaml", "main.cb"):
@@ -23,11 +23,11 @@ with tempfile.TemporaryDirectory(prefix="catalyst-shell-test-") as directory:
     result = subprocess.run([str(exe), str(root / "cinnabar.yaml")], input=commands,
                             capture_output=True, text=True, env=env, timeout=60)
     assert result.returncode == 0, (result.stdout, result.stderr)
-    assert "Catalyst" in result.stdout and "Example 0.1.0" in result.stdout
+    assert "Crucible" in result.stdout and "Example 0.1.0" in result.stdout
     assert "app-ir  llvm-ir" in result.stdout
     assert "state=ready" in result.stdout
     assert "validation_count=1" in result.stdout
-    assert "Catalyst:" not in result.stderr, result.stderr
+    assert "Crucible:" not in result.stderr, result.stderr
     if "--native" in sys.argv[2:]:
         assert (root / ".build/debug/app-ir/app-ir.ll").is_file()
         assert (root / ".build/debug/app" / ("app.exe" if os.name == "nt" else "app")).is_file()
@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-shell-test-") as directory:
         print("PASS manifest shell: automatic disk diagnostics and recovery")
 
 # Only the manifest may be passed at startup, and omission uses cwd.
-with tempfile.TemporaryDirectory(prefix="catalyst-default-manifest-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-default-manifest-") as directory:
     root = pathlib.Path(directory)
     (root / "cinnabar.yaml").write_text('version: "12-2026"\ntargets:\n  app:\n    entry: main.cb\n')
     (root / "main.cb").write_text('fn main() -> i32 { return 0; }')
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-default-manifest-") as directo
         assert result.returncode != 0 and "Usage:" in result.stderr, result
     print("PASS manifest-only startup and cwd default")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-vcpkg-provider-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-vcpkg-provider-") as directory:
     root = pathlib.Path(directory)
     for name, contents in {
         "vcpkg/installed/vcpkg/info/zlib_1.3_x64-windows.list": "x64-windows/lib/zlib.lib\nx64-windows/bin/zlib1.dll\n",
@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-vcpkg-provider-") as directory
     assert "state=ready" in result.stdout and "error" not in result.stdout.lower(), result
     print("PASS automatic vcpkg interface generation and application semantic check")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-profiles-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-profiles-") as directory:
     root = pathlib.Path(directory)
     (root / "dependencies").mkdir()
     (root / "dependencies/api.cb").write_text('export fn value() -> i32 { return 0; }')
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-profiles-") as directory:
             assert (root / ".build" / profile / "app" / ("app.exe" if os.name == "nt" else "app")).is_file()
     print("PASS source search directory and live profile switch")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-provider-platform-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-provider-platform-") as directory:
     root = pathlib.Path(directory)
     (root / "libraries/math").mkdir(parents=True)
     (root / "libraries/math/main.cb").write_text('module mathematics { include "api.cb"; import "api.cb"; }')
@@ -133,7 +133,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-provider-platform-") as direct
     if "--native" in sys.argv[2:]: assert (root/"output"/"debug"/"app"/("app.exe" if os.name=="nt" else "app")).is_file()
     print("PASS directory provider, source library, platform switching, custom output root")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-extension-dispatch-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-extension-dispatch-") as directory:
     root = pathlib.Path(directory)
     (root / "main.cb").write_text('include "helper.cc"; extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
     (root / "helper.cc").write_text('extern "C" int answer() { return 7; }')
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-extension-dispatch-") as direc
     assert result.returncode==0 and "state=ready code=0" in result.stdout, result
     print("PASS extension mapping for a non-C foreign translation unit")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-native-sources-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-native-sources-") as directory:
     root = pathlib.Path(directory)
     (root / "native").mkdir()
     (root / "main.cb").write_text('extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-native-sources-") as directory
 
 # Marker emitter or native backend required for actual library publication.
 if "--native" in sys.argv[2:] or "--marker" in sys.argv[2:]:
-    with tempfile.TemporaryDirectory(prefix="catalyst-build-graph-") as directory:
+    with tempfile.TemporaryDirectory(prefix="crucible-build-graph-") as directory:
         root=pathlib.Path(directory)
         for name, contents in {
             "zzz.cb": 'module zzz { include "zzz_api.cb"; import "zzz_api.cb"; }',

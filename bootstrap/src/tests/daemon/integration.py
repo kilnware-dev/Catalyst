@@ -1,6 +1,6 @@
 """Exercise the actual foreground daemon and framed local IPC.
 
-Run: python integration.py /path/to/Catalyst [--native]
+Run: python integration.py /path/to/Crucible [--native]
 Use --native only with a real LLVM/LLD-backed compiler.
 """
 import os
@@ -13,7 +13,7 @@ import time
 
 exe = pathlib.Path(sys.argv[1]).resolve()
 native = "--native" in sys.argv[2:]
-with tempfile.TemporaryDirectory(prefix="catalyst-it-") as directory:
+with tempfile.TemporaryDirectory(prefix="crucible-it-") as directory:
     root = pathlib.Path(directory)
     env = os.environ.copy()
     # Linux Unix-domain socket path must be short; private temp root for test.

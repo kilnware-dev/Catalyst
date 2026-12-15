@@ -6,7 +6,8 @@ namespace driver::daemon {
 // Serialized revision coordinator, independent of the platform transport.
 class Coordinator {
 public:
-    Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider={});
+    Coordinator(ArtifactEmitter emitter, std::filesystem::path artifact_directory, std::filesystem::path installed_provider={},
+                core::DiagnosticOptions options={core::DiagnosticFormat::json});
     ~Coordinator();
     bool shutdown() const;
     void tick(std::string_view target = {});

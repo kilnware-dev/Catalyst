@@ -1,11 +1,11 @@
 version: "2026.12"
 
 project:
-  name: Catalyst
+  name: Crucible
 
-compiler: Catalyst
+compiler: crucible
 
-default_target: Catalyst
+default_target: crucible
 
 output-directory: .build
 
@@ -40,6 +40,6 @@ targets:
     type: static
     entry: std/main.cb
 
-  Catalyst:
+  crucible:
     type: executable
     entry: src/main.cb

@@ -13,7 +13,7 @@ struct TempProject {
         std::random_device random;
         for (int attempt = 0; attempt < 20; ++attempt) {
             dir = std::filesystem::temp_directory_path() /
-                ("catalyst-session-" + std::to_string(random()) + "-" + std::to_string(random()));
+                ("crucible-session-" + std::to_string(random()) + "-" + std::to_string(random()));
             if (std::filesystem::create_directory(dir)) return;
         }
         throw std::runtime_error("could not create test project");

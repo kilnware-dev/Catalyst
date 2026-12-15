@@ -20,7 +20,7 @@ struct ParserStatistics {
     std::uint64_t descriptors_processed = 0;
     std::uint64_t gss_nodes = 0;
     std::uint64_t sppf_nodes = 0;
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
     std::uint64_t descriptor_dispatch_ns = 0;
     std::uint64_t worklist_ns = 0;
     std::uint64_t gss_ns = 0;

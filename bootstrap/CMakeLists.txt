@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(Catalyst VERSION 0.2 LANGUAGES CXX)
+project(Crucible VERSION 0.2 LANGUAGES CXX)
 
-option(CATALYST_ENABLE_ASAN "Build Catalyst with AddressSanitizer" OFF)
+option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
 
 find_package(CLI11 CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
@@ -10,9 +10,9 @@ find_package(Catch2 CONFIG REQUIRED)
 find_package(LLVM CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 if(WIN32)
-    find_program(CATALYST_ARCHIVE_TOOL NAMES llvm-lib HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(CRUCIBLE_ARCHIVE_TOOL NAMES llvm-lib HINTS "${LLVM_TOOLS_BINARY_DIR}")
 else()
-    find_program(CATALYST_ARCHIVE_TOOL NAMES llvm-ar HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(CRUCIBLE_ARCHIVE_TOOL NAMES llvm-ar HINTS "${LLVM_TOOLS_BINARY_DIR}")
 endif()
 
 llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
@@ -100,24 +100,24 @@ function(configure_compiler_target target)
         Threads::Threads
     )
 
-    if(CATALYST_ARCHIVE_TOOL)
-        file(TO_CMAKE_PATH "${CATALYST_ARCHIVE_TOOL}" CATALYST_ARCHIVE_PATH)
-        target_compile_definitions(${target} PRIVATE CATALYST_ARCHIVER="${CATALYST_ARCHIVE_PATH}")
+    if(CRUCIBLE_ARCHIVE_TOOL)
+        file(TO_CMAKE_PATH "${CRUCIBLE_ARCHIVE_TOOL}" CRUCIBLE_ARCHIVE_PATH)
+        target_compile_definitions(${target} PRIVATE CRUCIBLE_ARCHIVER="${CRUCIBLE_ARCHIVE_PATH}")
     endif()
 
     if(WIN32)
-        target_link_libraries(${target} PRIVATE Advapi32)
+        target_link_libraries(${target} PRIVATE Advapi32 Shell32)
     endif()
 
     if(MSVC)
         string(REPLACE "\\" "/" MSVC_LIBRARY_PATHS "$ENV{LIB}")
         string(REPLACE ";" "|" MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}")
-        target_compile_definitions(${target} PRIVATE CATALYST_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}")
+        target_compile_definitions(${target} PRIVATE CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}")
     else()
-        target_compile_definitions(${target} PRIVATE CATALYST_LINKER_DRIVER="${CMAKE_CXX_COMPILER}")
+        target_compile_definitions(${target} PRIVATE CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}")
     endif()
 
-    if(CATALYST_ENABLE_ASAN)
+    if(CRUCIBLE_ENABLE_ASAN)
         target_compile_definitions(${target} PRIVATE
             _DISABLE_STRING_ANNOTATION
             _DISABLE_VECTOR_ANNOTATION
@@ -130,18 +130,19 @@ if(MSVC)
     find_package(LLD CONFIG REQUIRED)
 endif()
 
-add_executable(Catalyst
+add_executable(Crucible
     src/main.cpp
     ${COMPILER_SOURCES}
 )
-configure_compiler_target(Catalyst)
+configure_compiler_target(Crucible)
+set_target_properties(Crucible PROPERTIES OUTPUT_NAME crucible)
 if(MSVC)
-    target_link_libraries(Catalyst PRIVATE lldCOFF lldCommon)
+    target_link_libraries(Crucible PRIVATE lldCOFF lldCommon)
 endif()
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(CatalystTests
+    add_executable(CrucibleTests
         ${COMPILER_SOURCES}
         src/tests/gll/headers.cpp
         src/tests/gll/test.cpp
@@ -152,24 +153,24 @@ if(BUILD_TESTING)
         src/tests/cinnabar/libraries.cpp
         src/tests/daemon/coordinator.cpp
     )
-    configure_compiler_target(CatalystTests)
-    target_link_libraries(CatalystTests PRIVATE Catch2::Catch2WithMain)
+    configure_compiler_target(CrucibleTests)
+    target_link_libraries(CrucibleTests PRIVATE Catch2::Catch2WithMain)
     if(MSVC)
-        target_link_libraries(CatalystTests PRIVATE lldCOFF lldCommon)
+        target_link_libraries(CrucibleTests PRIVATE lldCOFF lldCommon)
     endif()
-    add_test(NAME CatalystTests COMMAND CatalystTests)
+    add_test(NAME CrucibleTests COMMAND CrucibleTests)
 endif()
 
-if(CATALYST_ENABLE_ASAN)
-    if(TARGET Catalyst)
-        target_link_options(Catalyst PRIVATE /INCREMENTAL:NO)
-        set_target_properties(Catalyst PROPERTIES
-            COMPILE_PDB_NAME Catalyst_asan
-            PDB_NAME Catalyst_asan
-            OUTPUT_NAME Catalyst_asan
+if(CRUCIBLE_ENABLE_ASAN)
+    if(TARGET Crucible)
+        target_link_options(Crucible PRIVATE /INCREMENTAL:NO)
+        set_target_properties(Crucible PROPERTIES
+            COMPILE_PDB_NAME Crucible_asan
+            PDB_NAME Crucible_asan
+            OUTPUT_NAME crucible_asan
         )
     endif()
-    if(TARGET CatalystTests)
-        target_link_options(CatalystTests PRIVATE /INCREMENTAL:NO)
+    if(TARGET CrucibleTests)
+        target_link_options(CrucibleTests PRIVATE /INCREMENTAL:NO)
     endif()
 endif()

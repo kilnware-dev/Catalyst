@@ -131,7 +131,7 @@ def main(argv=None):
         if not cases:
             raise TestError("no tests found or selected")
         failures = 0
-        with tempfile.TemporaryDirectory(prefix="catalyst-tests-") as temp:
+        with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
             for index, case in enumerate(cases):
                 work = Path(temp) / str(index)
                 work.mkdir()

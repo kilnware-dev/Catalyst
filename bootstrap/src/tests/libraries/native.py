@@ -1,4 +1,4 @@
-"""Run with actual LLVM/LLD-backed Catalyst; static and implicit shared libraries."""
+"""Run with actual LLVM/LLD-backed Crucible; static and implicit shared libraries."""
 import os
 import pathlib
 import subprocess
@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 exe = pathlib.Path(sys.argv[1]).resolve()
-with tempfile.TemporaryDirectory(prefix="catalyst-native-lib-") as name:
+with tempfile.TemporaryDirectory(prefix="crucible-native-lib-") as name:
     root = pathlib.Path(name)
     (root / "math.cb").write_text('module math { include "arithmetic.cb"; import "arithmetic.cb"; }')
     (root / "arithmetic.cb").write_text('export fn add(i32 a, i32 b) -> i32 { return a + b; }')
@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-native-lib-") as name:
         assert (root / ".build/debug/math/math.cbi").is_file()
         print("PASS native "+kind+" library and Cinnabar module import")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-native-rich-") as name:
+with tempfile.TemporaryDirectory(prefix="crucible-native-rich-") as name:
     root = pathlib.Path(name)
     (root / "library.cb").write_text('module data { include "api.cb"; import "api.cb"; }')
     (root / "api.cb").write_text('export class Marker {} export template<typename T> fn identity(T x) -> T { return x; } export fn answer() -> i32 { return 7; }')
@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-native-rich-") as name:
         assert (root / ".build" / profile / "data" / "data.cbi").read_bytes().startswith(b"CINNABAR-CBI-2\n")
     print("PASS native rich CBI and profile isolation")
 
-with tempfile.TemporaryDirectory(prefix="catalyst-native-c-") as name:
+with tempfile.TemporaryDirectory(prefix="crucible-native-c-") as name:
     root=pathlib.Path(name)
     (root/"main.cb").write_text('include "native.c"; extern "C" fn answer() -> i32; fn main() -> i32 { return answer(); }')
     (root/"native.c").write_text('int answer(void) { return 7; }')
@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="catalyst-native-c-") as name:
     print("PASS native registered C source compiled by clang")
 
 # Compile C and C++ into a Cinnabar static library, consume via CBI and call it.
-with tempfile.TemporaryDirectory(prefix="catalyst-native-mixed-") as name:
+with tempfile.TemporaryDirectory(prefix="crucible-native-mixed-") as name:
     root=pathlib.Path(name)
     (root/"native").mkdir()
     (root/"native/value.h").write_text('#define VALUE 5\n')

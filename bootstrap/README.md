@@ -1,8 +1,8 @@
-# Catalyst bootstrap compiler
+# Crucible bootstrap compiler
 
 The existing C++ compiler is the stage-0 compiler. The repository root contains the Cinnabar compiler sources (`src/`), the standard library sources (`std/`), and the project manifest (`cinnabar.yaml`).
 
-From the repository root, configure with `cmake --preset debug`, then build with `cmake --build .build/debug`. The compiler is in `.build/debug/bootstrap`; put that directory on the development shell's PATH. Run tests with `ctest --test-dir .build/debug --output-on-failure`. The existing standalone `bootstrap/` CMake entry point remains supported. On other toolchains, configure directly with `cmake -S . -B .build/local` and supply the dependency/toolchain settings appropriate to your installation. From the repository root, start `catalyst` without arguments, or pass the manifest path. Catalyst builds/watches the local library targets and the default application. `run` uses a current successful artifact; it does not compile one.
+From the repository root, configure with `cmake --preset debug`, then build with `cmake --build .build/debug`. The compiler is in `.build/debug/bootstrap`; put that directory on the development shell's PATH. Run tests with `ctest --test-dir .build/debug --output-on-failure`. The existing standalone `bootstrap/` CMake entry point remains supported. On other toolchains, configure directly with `cmake -S . -B .build/local` and supply the dependency/toolchain settings appropriate to your installation. From the repository root, start `crucible` without arguments, or pass the manifest path. Crucible builds/watches the local library targets and the default application. `run` uses a current successful artifact; it does not compile one.
 
 ## Project model
 

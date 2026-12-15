@@ -14,7 +14,7 @@ struct Fixture {
     Fixture(){
         std::random_device random;
         for(int i=0;i<20;++i){
-            root=std::filesystem::temp_directory_path()/("catalyst-coordinator-"+std::to_string(random()));
+            root=std::filesystem::temp_directory_path()/("crucible-coordinator-"+std::to_string(random()));
             if(std::filesystem::create_directory(root))return;
         }
         throw std::runtime_error("cannot create fixture");

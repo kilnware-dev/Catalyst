@@ -63,7 +63,7 @@ namespace core {
 
     class ErrorCategory final : public std::error_category {
       public:
-        const char* name() const noexcept override { return "catalyst"; }
+        const char* name() const noexcept override { return "crucible"; }
         std::string message(int value) const override {
             const ErrorCodeDescriptor* descriptor = find_error_code_descriptor(value);
             return descriptor == nullptr ? "Unknown compiler error" : std::string(descriptor->message);

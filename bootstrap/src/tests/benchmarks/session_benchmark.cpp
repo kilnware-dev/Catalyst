@@ -3,7 +3,7 @@
 #include <fstream>
 #include <iterator>
 #include <chrono>
-#ifdef CATALYST_SESSION_BENCHMARK_MAIN
+#ifdef CRUCIBLE_SESSION_BENCHMARK_MAIN
 void report(const char* label, const driver::CompilationResult& r) {
     auto us=[](auto t){return std::chrono::duration_cast<std::chrono::microseconds>(t).count();};
     std::cout << label << " status=" << r.exit_code() << " rev=" << r.revision
@@ -15,7 +15,7 @@ void report(const char* label, const driver::CompilationResult& r) {
     if(r.exit_code()) std::cout << r.diagnostics << "\n";
 }
 // Standalone benchmark for the supplied parse_stress/main.cb project.
-// Build with CATALYST_SESSION_BENCHMARK_MAIN and link the existing
+// Build with CRUCIBLE_SESSION_BENCHMARK_MAIN and link the existing
 // core/frontend/intermediate and compilation_session translation units.
 int main(int argc, char** argv) {
     if (argc != 2) {
@@ -50,4 +50,4 @@ int main(int argc, char** argv) {
        edited.timings.parser_statistics.descriptors_processed!=fresh.timings.parser_statistics.descriptors_processed) return 1;
 }
 
-#endif // CATALYST_SESSION_BENCHMARK_MAIN
+#endif // CRUCIBLE_SESSION_BENCHMARK_MAIN

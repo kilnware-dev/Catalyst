@@ -36,7 +36,7 @@ namespace frontend {
 
         if (!result.roots.empty()) {
             result.failure.reset();
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             result.statistics.accepted_packed_by_production.resize(result.statistics.packed_by_production.size());
             std::vector<std::uint8_t> reached_nodes(result.forest.nodes.size());
             std::vector<std::uint8_t> reached_packed(result.forest.packed.size());

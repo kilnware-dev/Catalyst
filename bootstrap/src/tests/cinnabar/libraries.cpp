@@ -7,7 +7,7 @@
 namespace {
 struct Fixture {
     std::filesystem::path root;
-    Fixture(){std::random_device random;for(int i=0;i<20;++i){root=std::filesystem::temp_directory_path()/("catalyst-lib-"+std::to_string(random()));if(std::filesystem::create_directory(root))return;}throw std::runtime_error("temp directory");}
+    Fixture(){std::random_device random;for(int i=0;i<20;++i){root=std::filesystem::temp_directory_path()/("crucible-lib-"+std::to_string(random()));if(std::filesystem::create_directory(root))return;}throw std::runtime_error("temp directory");}
     ~Fixture(){std::error_code ec;std::filesystem::remove_all(root,ec);}
     void write(std::string_view name,std::string_view data)const{auto path=root/name;std::filesystem::create_directories(path.parent_path());std::ofstream out(path,std::ios::binary);out<<data;if(!out)throw std::runtime_error("write fixture");}
 };

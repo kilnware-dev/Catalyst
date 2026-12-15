@@ -1,7 +1,7 @@
 #include "frontend/parser/engine.hpp"
 
 #include <algorithm>
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
 #include <chrono>
 #endif
 #include <limits>
@@ -18,7 +18,7 @@ namespace frontend {
         result.forest.token_count = tokens.size();
         compute_first_sets();
         result.statistics.tokens = tokens.size();
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.descriptors_by_production.resize(grammar.size());
         result.statistics.packed_by_production.resize(grammar.size());
         result.statistics.production_rules.resize(grammar.size());
@@ -57,12 +57,12 @@ namespace frontend {
         predictions.resize(rule_first.size() * token_set{}.size());
         schedule_rule(start_rule, 0, start, {});
         while (!pending.empty()) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             const auto worklist_started = std::chrono::steady_clock::now();
 #endif
             descriptor d = pending.pop();
             advance_position(d.position);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             result.statistics.worklist_ns += static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - worklist_started).count());
             const auto dispatch_started = std::chrono::steady_clock::now();
@@ -73,7 +73,7 @@ namespace frontend {
 
             if (d.offset == p.symbols.size()) {
                 finish(d, p);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
                 result.statistics.descriptor_dispatch_ns += static_cast<std::uint64_t>(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dispatch_started).count());
 #endif
@@ -113,7 +113,7 @@ namespace frontend {
             } else {
                 call(d, symbol.rule);
             }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             result.statistics.descriptor_dispatch_ns += static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - dispatch_started).count());
 #endif
@@ -332,14 +332,14 @@ namespace frontend {
     }
 
     void engine::add(descriptor d) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
         ++result.statistics.worklist_add_attempts;
         const usize created_before = pending.descriptors_created();
 #endif
         const auto location = result.forest.position(d.position);
         pending.add(d, location.token_index, location.byte_offset);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         if (pending.descriptors_created() == created_before) {
             ++result.statistics.worklist_add_duplicates;
         }
@@ -368,7 +368,7 @@ namespace frontend {
     }
 
     engine::node_id engine::intern(usize kind, usize label, usize offset, usize begin, usize end) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
 #endif
         key k{kind, label, offset, begin, end};
@@ -377,14 +377,14 @@ namespace frontend {
             throw std::logic_error("non-monotonic forest node");
         auto [it, inserted] = nodes[end_order % nodes.size()].try_emplace(k);
         if (!inserted) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             ++result.statistics.sppf_intern_hits;
             result.statistics.sppf_intern_ns +=
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
             return it;
         }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         ++result.statistics.sppf_intern_misses;
 #endif
         if (result.forest.nodes.size() >= static_cast<usize>(std::numeric_limits<u32>::max())) {
@@ -405,7 +405,7 @@ namespace frontend {
         }
         result.forest.nodes.push_back(std::move(node));
         it = id;
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.sppf_intern_ns +=
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
@@ -413,7 +413,7 @@ namespace frontend {
     }
 
     void engine::pack(node_id parent, Production::ID production, usize offset, usize pivot, node_id left, node_id right) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
 #endif
         const auto& alternatives = result.forest.nodes[parent.index()].alternatives;
@@ -422,35 +422,35 @@ namespace frontend {
             return existing.slot.production == production && existing.slot.offset == offset &&
                    existing.pivot == pivot && existing.left == left && existing.right == right;
         })) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             ++result.statistics.packed_node_duplicates;
             result.statistics.sppf_pack_ns +=
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
             return;
         }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         ++result.statistics.packed_nodes_created;
         ++result.statistics.packed_by_production[production.index()];
 #endif
         usize index = result.forest.packed.size();
         result.forest.packed.push_back({{production, offset}, pivot, left, right});
         result.forest.nodes[parent.index()].alternatives.push_back(index);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.sppf_pack_ns +=
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
     }
 
     engine::node_id engine::combine(Production::ID production, usize offset, node_id left, node_id right) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
 #endif
         usize begin = left ? result.forest.get(left).begin : result.forest.get(right).begin;
         usize pivot = result.forest.get(right).begin;
         usize end = result.forest.get(right).end;
         if (!left && offset == 1) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             result.statistics.sppf_combine_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                 std::chrono::steady_clock::now() - started).count());
 #endif
@@ -458,7 +458,7 @@ namespace frontend {
         }
         auto parent = intern(2, production.index() + 1, offset, begin, end);
         pack(parent, production, offset, pivot, left, right);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.sppf_combine_ns +=
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
@@ -521,7 +521,7 @@ namespace frontend {
     }
 
     void engine::call(descriptor d, Rule::ID rule) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
 #endif
         const std::array<usize, 2> k{rule.index(), d.position};
@@ -535,7 +535,7 @@ namespace frontend {
         // return slot). The worklist already deduplicates all such descriptors.
         const gss_edge edge{d.stack, d.prefix, d.production, d.offset + 1};
         edges.push_back(edge);
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         ++result.statistics.gss_edges_created;
 #endif
         for (const auto& c : stack[child].completions) {
@@ -544,14 +544,14 @@ namespace frontend {
         if (inserted) {
             schedule_rule(rule, child, d.position, {});
         }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.gss_ns +=
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
     }
 
     void engine::finish(descriptor d, const Production& p) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         const auto started = std::chrono::steady_clock::now();
 #endif
         usize begin = stack[d.stack].position;
@@ -565,18 +565,18 @@ namespace frontend {
             if (std::find(result.roots.begin(), result.roots.end(), symbol) == result.roots.end()) {
                 result.roots.push_back(symbol);
             }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             result.statistics.gss_ns +=
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif
             return;
         }
         auto& completed = stack[d.stack].completions;
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         ++result.statistics.gss_completion_attempts;
 #endif
         if (std::any_of(completed.begin(), completed.end(), [&](gss_completion c) { return c.end == d.position && c.result == symbol; })) {
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
             ++result.statistics.gss_completion_duplicates;
             result.statistics.gss_ns +=
                 static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
@@ -584,13 +584,13 @@ namespace frontend {
             return;
         }
         completed.push_back({d.position, symbol});
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         ++result.statistics.gss_completions_created;
 #endif
         for (const auto& e : stack[d.stack].edges) {
             resume(e, {d.position, symbol});
         }
-#if defined(CATALYST_PARSER_PROFILE)
+#if defined(CRUCIBLE_PARSER_PROFILE)
         result.statistics.gss_ns +=
             static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started).count());
 #endif

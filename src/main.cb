@@ -1,8 +1,14 @@
 include <std>;
 
+import <std>;
 
 
+fn main(i32 argc, char** argv) -> i32 {
+	clib::puts("input something");
 
-fn main(i32 argc, char* argv[]) -> i32 {
-	return 0;
+	i32 key = clib::getchar();
+
+	clib::putchar(key);
+	clib::puts("\n")
+	return 1;
 }

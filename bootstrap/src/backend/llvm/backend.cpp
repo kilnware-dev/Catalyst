@@ -101,9 +101,9 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         auto executable=llvm::sys::findProgramByName(source.compiler);
         if(!executable)return fail("configured external compiler not found: "+source.compiler);
         llvm::SmallVector<char,128> temporary_source,temporary_object;
-        if(auto ec=llvm::sys::fs::createTemporaryFile("catalyst-foreign",source.path.extension().string().substr(1),temporary_source))return fail(ec.message());
+        if(auto ec=llvm::sys::fs::createTemporaryFile("crucible-foreign",source.path.extension().string().substr(1),temporary_source))return fail(ec.message());
         auto staged=std::filesystem::path(std::string(temporary_source.begin(),temporary_source.end()));foreign_cleanup.paths.push_back(staged);
-        if(auto ec=llvm::sys::fs::createTemporaryFile("catalyst-foreign","obj",temporary_object))return fail(ec.message());
+        if(auto ec=llvm::sys::fs::createTemporaryFile("crucible-foreign","obj",temporary_object))return fail(ec.message());
         auto object=std::filesystem::path(std::string(temporary_object.begin(),temporary_object.end()));foreign_cleanup.paths.push_back(object);
         {std::ofstream out(staged,std::ios::binary);out.write(source.contents.data(),static_cast<std::streamsize>(source.contents.size()));out.close();if(!out)return fail("cannot stage foreign source snapshot");}
         std::vector<std::string> storage{*executable,"--target="+triple,"-c",program.optimization=="O2"?"-O2":"-O0","-iquote",source.path.parent_path().string(),staged.string(),"-o",object.string()};
@@ -171,7 +171,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     if (artifact == ArtifactKind::executable || library) {
         llvm::SmallVector<char, 128> temporary_path;
         const llvm::StringRef suffix = "obj";
-        const std::error_code temporary_error = llvm::sys::fs::createTemporaryFile("catalyst", suffix, temporary_path);
+        const std::error_code temporary_error = llvm::sys::fs::createTemporaryFile("crucible", suffix, temporary_path);
         if (temporary_error) {
             return fail("could not create temporary object file: " + temporary_error.message());
         }
@@ -207,8 +207,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     timings.artifact_emission = std::chrono::steady_clock::now() - emission_begin;
     if(artifact==ArtifactKind::static_library) {
         const auto archiving=std::chrono::steady_clock::now();
-#if defined(CATALYST_ARCHIVER)
-        std::string archiver{CATALYST_ARCHIVER};
+#if defined(CRUCIBLE_ARCHIVER)
+        std::string archiver{CRUCIBLE_ARCHIVER};
 #else
 #ifdef _WIN32
         auto tool=llvm::sys::findProgramByName("llvm-lib");
@@ -252,7 +252,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     }
     for(const auto& object:foreign_objects)argument_storage.push_back(object.string());
     for(const auto& link:program.native_links)argument_storage.push_back(link.string());
-    std::string library_paths{CATALYST_MSVC_LIBRARY_PATHS};
+    std::string library_paths{CRUCIBLE_MSVC_LIBRARY_PATHS};
     usize path_begin = 0;
     while (path_begin < library_paths.size()) {
         const usize path_end = library_paths.find('|', path_begin);
@@ -284,8 +284,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     }
 
     return {};
-#elif defined(CATALYST_LINKER_DRIVER)
-    std::string linker{CATALYST_LINKER_DRIVER};
+#elif defined(CRUCIBLE_LINKER_DRIVER)
+    std::string linker{CRUCIBLE_LINKER_DRIVER};
     std::vector<std::string> argument_storage{linker};
     argument_storage.push_back(object_path.string());
     if(artifact==ArtifactKind::shared_library) {
