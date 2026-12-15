@@ -1,0 +1,135 @@
+#pragma once
+
+#include "backend/llvm/backend.hpp"
+#include "frontend/library/interface.hpp"
+#include "frontend/parser/parser.hpp"
+#include "frontend/ast/grammar.hpp"
+#include "driver/document_store.hpp"
+
+#include <chrono>
+#include <mutex>
+#include <ostream>
+#include <stop_token>
+
+struct CompilationPhaseTimings {
+    std::chrono::nanoseconds input_read{};
+    std::chrono::nanoseconds builtin_registration{};
+    std::chrono::nanoseconds lexing{};
+    std::chrono::nanoseconds source_registration{};
+    std::chrono::nanoseconds grammar_setup{};
+    std::chrono::nanoseconds parsing{};
+    frontend::ParserStatistics parser_statistics{};
+    std::chrono::nanoseconds ast_construction{};
+    std::chrono::nanoseconds intermediate_lowering{};
+    backend::CompilationTimings backend;
+    std::chrono::nanoseconds total{};
+
+    usize files_lexed{};
+    usize tokens_lexed{};
+    usize files_parsed{};
+    usize ast_files_built{};
+    usize intermediate_passes{};
+    usize backend_passes{};
+    usize interner_symbols{};
+    usize interner_bytes{};
+    bool interner_reclaimed{};
+
+    void print_phase(std::ostream& output, const char* name, std::chrono::nanoseconds duration) const;
+    void print(std::ostream& output) const;
+};
+
+namespace driver {
+
+// The backend currently supports the host target and its existing default
+// ABI/CPU/optimization policy only. Do not silently accept unsupported targets.
+struct TargetSettings {
+    std::string triple{"host"};
+    std::string cpu{"host"};
+    std::string features;
+    std::string abi{"target-default"};
+    std::string data_layout{"target-default"};
+    std::string optimization{"backend-default"};
+    bool debug{};
+    bool operator==(const TargetSettings&) const = default;
+};
+
+struct ProjectSettings {
+    std::filesystem::path entry;
+    std::vector<std::filesystem::path> source_paths, sources, include_paths;
+    std::string build_variant{"host-default"};
+    TargetSettings target;
+    std::size_t interner_byte_limit{32 * 1024 * 1024};
+    std::size_t interner_symbol_limit{262144};
+    std::vector<std::filesystem::path> library_paths;
+    std::vector<std::filesystem::path> provider_paths;
+    std::vector<frontend::library::Provider> providers;
+    std::map<std::string,std::filesystem::path> project_libraries;
+    std::map<std::string,std::string> frontends;
+    bool external_frontends_authorized{};
+    std::string library_name;
+    std::filesystem::path foreign_link;
+    std::filesystem::path foreign_runtime;
+    static constexpr unsigned grammar_schema = 1;
+};
+
+enum class CompilationStatus { success, diagnostics_error, input_error, cancelled };
+
+struct CompileRequest {
+    core::DiagnosticOptions diagnostics;
+    std::optional<backend::ArtifactKind> artifact;
+    std::filesystem::path output;
+    std::stop_token cancellation;
+    bool validate_intermediate{};
+};
+
+struct CompilationResult {
+    RevisionID revision{};
+    CompilationStatus status{CompilationStatus::input_error};
+    std::vector<DocumentSnapshot> inputs;
+    std::optional<ProjectSettings> settings;
+    std::string diagnostics;
+    std::string message;
+    std::optional<std::filesystem::path> artifact;
+    std::vector<std::filesystem::path> companions;
+    CompilationPhaseTimings timings;
+    int exit_code() const noexcept {
+        switch (status) {
+        case CompilationStatus::success: return 0;
+        case CompilationStatus::diagnostics_error: return 1;
+        case CompilationStatus::input_error: return 2;
+        case CompilationStatus::cancelled: return 3;
+        }
+        return 2;
+    }
+};
+
+using ArtifactEmitter = decltype(&backend::compile);
+
+// One project per session, one writer. All public operations serialize.
+// No parse-local or semantic IDs escape a compilation in this first update.
+class CompilationSession {
+public:
+    explicit CompilationSession(ArtifactEmitter emitter = nullptr);
+    RevisionID open_project(ProjectSettings settings);
+    RevisionID update_document(const std::filesystem::path& path, std::string contents);
+    RevisionID remove_document(const std::filesystem::path& path);
+    RevisionID close_document(const std::filesystem::path& path);
+    void close_project();
+    RevisionID revision() const;
+    CompilationResult compile(CompileRequest request = {});
+    CompilationResult check(core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});
+    // Unlike the legacy CLI --check, validate also runs semantic/IR lowering.
+    CompilationResult validate(core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});
+    CompilationResult request_artifact(backend::ArtifactKind artifact, std::filesystem::path output = {},
+                                       core::DiagnosticOptions diagnostics = {}, std::stop_token cancellation = {});
+
+private:
+    mutable std::mutex mutex;
+    std::optional<ProjectSettings> project;
+    DocumentStore documents;
+    std::unique_ptr<IdentifierTable> identifiers;
+    std::optional<frontend::grammar::Grammar> grammar;
+    ArtifactEmitter emitter;
+};
+
+} // namespace driver

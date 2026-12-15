@@ -1,0 +1,79 @@
+#pragma once
+#include "backend/llvm/backend.hpp"
+#include "frontend/ast/context.hpp"
+#include "frontend/source.hpp"
+#include <map>
+#include <span>
+
+namespace frontend::library {
+struct Type {
+    Token::Kind builtin{Token::Kind::none};
+    u32 pointers{};
+};
+struct Function {
+    std::string name, symbol;
+    Type result;
+    std::vector<Type> parameters;
+};
+struct SourceRecord {
+    std::string contents;
+    struct Import {usize file,offset;bool exported;};
+    struct ModuleImport {std::string name;usize offset;bool exported;};
+    std::vector<Import> imports;
+    std::vector<ModuleImport> module_imports;
+    std::map<usize,std::string> symbols;
+};
+struct Interface {
+    std::string name, abi;
+    std::string link_file, runtime_file;
+    std::string link_fingerprint, runtime_fingerprint;
+    bool foreign{};
+    std::vector<std::string> dependencies,native_packages;
+    std::vector<Function> functions;
+    std::map<std::string,std::vector<usize>> modules;
+    std::vector<SourceRecord> sources;
+    std::map<std::string,std::vector<usize>> source_modules;
+};
+inline bool is_library(backend::ArtifactKind kind) {
+    return kind==backend::ArtifactKind::static_library||kind==backend::ArtifactKind::shared_library;
+}
+std::string host_abi();
+std::string encode(const Interface& value);
+Interface decode(std::string_view bytes);
+std::filesystem::path interface_path(const std::filesystem::path& output,std::string_view name);
+std::filesystem::path link_path(const std::filesystem::path& output,backend::ArtifactKind kind);
+std::string artifact_fingerprint(std::string_view contents);
+std::string file_fingerprint(const std::filesystem::path& file);
+bool valid_library_name(std::string_view name);
+
+// Provider roots are separate tiers: target search paths, then installed/bundled
+// providers. A provider resolves descriptors, never injects source membership.
+struct Provider {
+    enum class Kind { directory, vcpkg };
+    Kind kind{Kind::directory};
+    std::filesystem::path path;
+};
+struct Search {
+    std::vector<std::filesystem::path> library_paths;
+    std::vector<std::filesystem::path> providers;
+    std::vector<Provider> configured_providers;
+    std::map<std::string,std::filesystem::path> project_libraries;
+};
+using Read=SourceFileTable::Reader;
+struct NativePackage {
+    std::vector<std::filesystem::path> links,runtimes,include_paths;
+};
+bool valid_native_package_name(std::string_view name);
+std::optional<NativePackage> find_native_package(const Search& search,const std::string& name,const Read& read);
+
+core::Result<void> discover_sources(const Search& search,const Read& read,SourceFileTable& sources,
+                                    SourceFile::ID entry,std::span<const std::filesystem::path> source_paths,
+                                    core::Diagnostics& diagnostics);
+core::Result<void> load(const Search& search, const Read& read, SourceFileTable& sources,
+                        ast::ast_context& context, intermediate::Program& program);
+core::Result<Interface> build(std::string name,backend::ArtifactKind kind,const std::filesystem::path& output,
+                              const SourceFileTable& sources,const ast::ast_context& context,
+                              intermediate::Program& program,
+                              const std::filesystem::path& foreign_link={},const std::filesystem::path& foreign_runtime={});
+void write_interface(const std::filesystem::path& file,const Interface& value);
+}

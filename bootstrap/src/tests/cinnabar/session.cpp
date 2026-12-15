@@ -1,0 +1,234 @@
+#include "driver/compilation_session.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <fstream>
+#include <random>
+#include <stop_token>
+
+namespace {
+struct TempProject {
+    std::filesystem::path dir;
+    TempProject() {
+        std::random_device random;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            dir = std::filesystem::temp_directory_path() /
+                ("catalyst-session-" + std::to_string(random()) + "-" + std::to_string(random()));
+            if (std::filesystem::create_directory(dir)) return;
+        }
+        throw std::runtime_error("could not create test project");
+    }
+    ~TempProject() {
+        std::error_code error;
+        std::filesystem::remove_all(dir, error);
+    }
+    void write(std::string_view name, std::string_view text) {
+        std::ofstream out(dir / name, std::ios::binary);
+        out << text;
+        if (!out) throw std::runtime_error("cannot write fixture");
+    }
+};
+
+core::DiagnosticOptions json_diagnostics() {
+    core::DiagnosticOptions options;
+    options.format = core::DiagnosticFormat::json;
+    return options;
+}
+}
+
+TEST_CASE("Compilation session revisions and clean diagnostic equivalence") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const std::string good = "fn main() -> i32 { return 42; }";
+    const std::string bad = "fn main() -> i32 { return 42 }";
+    fixture.write("main.cb", good);
+    CompilationSession session;
+    const auto opened = session.open_project(ProjectSettings{.entry = entry});
+    auto initial = session.check(json_diagnostics());
+    REQUIRE(initial.status == CompilationStatus::success);
+    REQUIRE(initial.revision == opened);
+    REQUIRE(initial.settings && initial.settings->entry == std::filesystem::weakly_canonical(entry));
+    REQUIRE(initial.inputs.size() == 1);
+    REQUIRE(initial.inputs.front().origin == DocumentOrigin::disk);
+    REQUIRE(*initial.inputs.front().contents == good);
+    REQUIRE(initial.timings.files_lexed == 1);
+    REQUIRE(initial.timings.files_parsed == 1);
+    REQUIRE(initial.timings.ast_files_built == 1);
+    const auto warm = session.check(json_diagnostics());
+    REQUIRE(warm.revision == initial.revision);
+    REQUIRE(warm.inputs.front().version == initial.inputs.front().version);
+    REQUIRE(warm.inputs.front().contents == initial.inputs.front().contents);
+    REQUIRE(warm.timings.grammar_setup.count() == 0);
+    REQUIRE(warm.timings.interner_symbols == initial.timings.interner_symbols);
+    REQUIRE(warm.timings.parser_statistics.descriptors_processed == initial.timings.parser_statistics.descriptors_processed);
+
+    const auto edited = session.update_document(entry, bad);
+    REQUIRE(edited > opened);
+    REQUIRE(session.update_document(entry, bad) == edited);
+    auto invalid = session.check(json_diagnostics());
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE(invalid.revision == edited);
+    REQUIRE(invalid.inputs.front().origin == DocumentOrigin::editor);
+    REQUIRE(*initial.inputs.front().contents == good); // old snapshot remains immutable
+
+    CompilationSession clean;
+    clean.open_project(ProjectSettings{.entry = entry});
+    clean.update_document(entry, bad);
+    auto oracle = clean.check(json_diagnostics());
+    REQUIRE(oracle.status == invalid.status);
+    REQUIRE(oracle.diagnostics == invalid.diagnostics);
+
+    fixture.write("main.cb", "fn main() -> i32 { return 9; }");
+    REQUIRE(session.check(json_diagnostics()).diagnostics == invalid.diagnostics);
+    const auto closed = session.close_document(entry);
+    auto restored = session.check(json_diagnostics());
+    REQUIRE(restored.status == CompilationStatus::success);
+    REQUIRE(restored.revision == closed);
+    REQUIRE(restored.diagnostics.empty());
+    REQUIRE(restored.inputs.front().origin == DocumentOrigin::disk);
+
+    fixture.write("main.cb", bad);
+    auto disk_edit = session.check(json_diagnostics());
+    REQUIRE(disk_edit.revision > restored.revision);
+    REQUIRE(disk_edit.status == CompilationStatus::diagnostics_error);
+    REQUIRE(disk_edit.diagnostics == oracle.diagnostics);
+
+    const auto removed = session.remove_document(entry);
+    auto deleted = session.check(json_diagnostics());
+    REQUIRE(deleted.status == CompilationStatus::input_error);
+    REQUIRE(deleted.revision == removed);
+    REQUIRE(deleted.inputs.front().origin == DocumentOrigin::deleted);
+    REQUIRE(std::filesystem::exists(entry)); // tombstone is not a disk write
+    session.close_document(entry);
+    std::filesystem::remove(entry);
+    auto missing = session.check(json_diagnostics());
+    REQUIRE(missing.status == CompilationStatus::input_error);
+    REQUIRE(missing.inputs.front().origin == DocumentOrigin::missing);
+    fixture.write("main.cb", good);
+    auto recovered = session.check(json_diagnostics());
+    REQUIRE(recovered.status == CompilationStatus::success);
+    REQUIRE(recovered.revision > missing.revision);
+    REQUIRE(recovered.diagnostics.empty());
+
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    REQUIRE(session.check(json_diagnostics(), cancelled.get_token()).status == CompilationStatus::cancelled);
+    REQUIRE(session.revision() == recovered.revision);
+    session.close_project();
+    REQUIRE(session.check().status == CompilationStatus::input_error);
+    REQUIRE(session.open_project(ProjectSettings{.entry = entry}) > recovered.revision);
+    REQUIRE(session.check().status == CompilationStatus::success);
+}
+
+TEST_CASE("Compilation session replaces registration closure and supports virtual files") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const auto included = fixture.dir / "extra.cb";
+    fixture.write("main.cb", "include \"extra.cb\"; import \"extra.cb\"; fn main() -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry});
+    auto missing = session.check(json_diagnostics());
+    REQUIRE(missing.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing.inputs.size() == 2);
+    session.update_document(included, "fn helper() -> i32 { return 1; }");
+    auto present = session.check(json_diagnostics());
+    REQUIRE(present.status == CompilationStatus::success);
+    REQUIRE(present.timings.files_lexed == 2);
+    REQUIRE(present.timings.files_parsed == 2);
+    REQUIRE(!std::filesystem::exists(included));
+    session.remove_document(included);
+    auto deleted = session.check(json_diagnostics());
+    REQUIRE(deleted.status == CompilationStatus::diagnostics_error);
+    REQUIRE(deleted.diagnostics == missing.diagnostics);
+
+    session.update_document(entry, "fn main() -> i32 { return 0; }");
+    auto unregistered = session.check(json_diagnostics());
+    REQUIRE(unregistered.status == CompilationStatus::success);
+    REQUIRE(unregistered.inputs.size() == 1);
+    REQUIRE(unregistered.timings.files_parsed == 1);
+    REQUIRE(unregistered.diagnostics.empty());
+}
+
+TEST_CASE("Compilation session reclaims historical interner between revisions") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    fixture.write("main.cb", "fn main() -> i32 { return 1; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry, .interner_byte_limit = 1});
+    auto first = session.check();
+    REQUIRE(first.status == CompilationStatus::success);
+    for (int i = 0; i < 10; ++i) {
+        session.update_document(entry, "fn main() -> i32 { return " + std::to_string(i + 10) + "; }");
+        auto next = session.check();
+        REQUIRE(next.status == CompilationStatus::success);
+        REQUIRE(next.timings.interner_reclaimed);
+        REQUIRE(next.timings.interner_symbols == first.timings.interner_symbols);
+        REQUIRE(next.timings.grammar_setup.count() == 0);
+    }
+}
+
+namespace {
+// This is only an IR observation seam, not a native backend substitute.
+// It deliberately returns an error so no result can claim a native artifact.
+std::vector<std::string> observed_ir;
+std::size_t emission_attempts{};
+core::Result<void> observe_ir(const intermediate::Program& program, const std::filesystem::path&,
+                             backend::ArtifactKind, const IdentifierTable& identifiers, backend::CompilationTimings&) {
+    ++emission_attempts;
+    observed_ir.clear();
+    for (const auto& function : program.functions) {
+        observed_ir.emplace_back(identifiers.find(function.name));
+        for (const auto& block : function.blocks) {
+            for (const auto& instruction : block.instructions) {
+                observed_ir.push_back(std::to_string(static_cast<unsigned>(instruction.kind)) + ":" + instruction.integer);
+            }
+            observed_ir.push_back("terminator:" + std::to_string(static_cast<unsigned>(block.terminator.kind)));
+        }
+    }
+    return std::unexpected(core::Error(core::ErrorCode::UnsupportedFeature, {}, "test stopped before native emission"));
+}
+}
+
+TEST_CASE("Compilation session lowers current revision before artifact request") {
+    using namespace driver;
+    TempProject fixture;
+    const auto entry = fixture.dir / "main.cb";
+    const auto output = fixture.dir / "main.obj";
+    fixture.write("main.cb", "fn main() -> i32 { return 12; }");
+    CompilationSession session{&observe_ir};
+    session.open_project(ProjectSettings{.entry = entry});
+    auto validation = session.validate();
+    REQUIRE(validation.status == CompilationStatus::success);
+    REQUIRE(validation.timings.intermediate_passes == 1);
+    REQUIRE(validation.timings.backend_passes == 0);
+    auto first = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(first.status == CompilationStatus::diagnostics_error); // deliberate observer rejection
+    REQUIRE(!first.artifact);
+    REQUIRE(first.timings.intermediate_passes == 1);
+    REQUIRE(first.timings.backend_passes == 1);
+    REQUIRE(first.diagnostics.find("test stopped before native emission") != std::string::npos);
+    const auto initial_ir = observed_ir;
+    REQUIRE(!initial_ir.empty());
+    const auto before = emission_attempts;
+    session.update_document(entry, "fn main() -> i32 { return 13 }");
+    auto invalid = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(invalid.status == CompilationStatus::diagnostics_error);
+    REQUIRE(invalid.timings.backend_passes == 0);
+    REQUIRE(emission_attempts == before);
+    session.update_document(entry, "fn main() -> i32 { return 13; }");
+    auto edited = session.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(edited.status == CompilationStatus::diagnostics_error);
+    REQUIRE(edited.timings.backend_passes == 1);
+    REQUIRE(observed_ir != initial_ir);
+    const auto revised_ir = observed_ir;
+    CompilationSession clean{&observe_ir};
+    clean.open_project(ProjectSettings{.entry = entry});
+    clean.update_document(entry, "fn main() -> i32 { return 13; }");
+    const auto oracle = clean.request_artifact(backend::ArtifactKind::object, output);
+    REQUIRE(oracle.status == edited.status);
+    REQUIRE(observed_ir == revised_ir);
+    REQUIRE(!std::filesystem::exists(output));
+}

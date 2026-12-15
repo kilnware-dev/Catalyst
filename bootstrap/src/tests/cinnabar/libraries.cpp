@@ -1,0 +1,235 @@
+#include "driver/compilation_session.hpp"
+#include "frontend/library/interface.hpp"
+#include <catch2/catch_test_macros.hpp>
+#include <fstream>
+#include <random>
+
+namespace {
+struct Fixture {
+    std::filesystem::path root;
+    Fixture(){std::random_device random;for(int i=0;i<20;++i){root=std::filesystem::temp_directory_path()/("catalyst-lib-"+std::to_string(random()));if(std::filesystem::create_directory(root))return;}throw std::runtime_error("temp directory");}
+    ~Fixture(){std::error_code ec;std::filesystem::remove_all(root,ec);}
+    void write(std::string_view name,std::string_view data)const{auto path=root/name;std::filesystem::create_directories(path.parent_path());std::ofstream out(path,std::ios::binary);out<<data;if(!out)throw std::runtime_error("write fixture");}
+};
+std::vector<std::string> symbols;
+std::vector<std::filesystem::path> links;
+std::size_t imported_count{};
+core::Result<void> observer(const intermediate::Program& program,const std::filesystem::path& output,
+                            backend::ArtifactKind kind,const IdentifierTable&,backend::CompilationTimings&) {
+    symbols.clear();links=program.native_links;imported_count=0;
+    for(const auto& function:program.functions)if(!function.native_symbol.empty()){
+        symbols.push_back(function.native_symbol);if(function.external)++imported_count;
+    }
+    // Marker only: exercises the actual interface, IR and publication path.
+    // Native libraries are not faked as successful machine-code tests.
+    std::ofstream out(output,std::ios::binary);out<<"marker";out.close();
+    if(kind==backend::ArtifactKind::shared_library) {
+        auto link=frontend::library::link_path(output,kind);
+        if(link!=output){std::ofstream lib(link,std::ios::binary);lib<<"import marker";}
+    }
+    return {};
+}
+}
+
+TEST_CASE("Compiled library interface and provider resolve actual module calls") {
+    using namespace driver;
+    Fixture f;
+    f.write("math/main.cb","module math { include \"arithmetic.cb\"; import \"arithmetic.cb\"; }");
+    f.write("math/arithmetic.cb","export fn add(i32 a, i32 b) -> i32 { return a + b; } fn private_fn() -> i32 { return 7; }");
+    auto output=f.root/"math"/"math.lib";
+    CompilationSession library(&observer);
+    ProjectSettings settings{.entry=f.root/"math/main.cb"};
+    settings.library_name="math";
+    library.open_project(settings);
+    auto built=library.request_artifact(backend::ArtifactKind::static_library,output);
+    REQUIRE(built.status==CompilationStatus::success);
+    REQUIRE(symbols.size()==1);
+    auto exported=symbols.front();
+    REQUIRE(std::filesystem::is_regular_file(f.root/"math/math.cbi"));
+    f.write("app.cb","include <math>; import <math>; fn main() -> i32 { return add(2, 3); }");
+    CompilationSession app(&observer);
+    ProjectSettings consumer{.entry=f.root/"app.cb"};
+    consumer.provider_paths={f.root};
+    app.open_project(consumer);
+    auto linked=app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe");
+    REQUIRE(linked.status==CompilationStatus::success);
+    REQUIRE(imported_count==1);
+    REQUIRE(symbols.front()==exported);
+    REQUIRE(links.size()==1);
+    REQUIRE(links.front()==std::filesystem::weakly_canonical(output));
+    app.update_document(f.root/"app.cb","include <math>; fn main() -> i32 { return add(2, 3); }");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+    app.update_document(f.root/"app.cb","import <math>; fn main() -> i32 { return add(2, 3); }");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+    app.update_document(f.root/"app.cb","include <math>; import <math>; fn main() -> i32 { return private_fn(); }");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+    app.close_document(f.root/"app.cb");
+    f.write("math/math.lib","bad pairing");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+}
+
+TEST_CASE("Handwritten extern C interface binds a provider native library") {
+    using namespace driver;
+    Fixture f;
+    f.write("zlib/module.cb","module zlib { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("zlib/api.cb","export extern \"C\" fn compress_bound(usize count) -> usize;");
+    f.write("vcpkg/lib/zlib.lib","foreign native marker");
+    CompilationSession adapter;
+    ProjectSettings settings{.entry=f.root/"zlib/module.cb"};
+    settings.library_name="zlib";settings.foreign_link=f.root/"vcpkg/lib/zlib.lib";
+    adapter.open_project(settings);
+    auto generated=adapter.request_artifact(backend::ArtifactKind::library_interface,f.root/"zlib/zlib.cbi");
+    REQUIRE(generated.status==CompilationStatus::success);
+    REQUIRE(generated.timings.backend_passes==0);
+    f.write("app.cb","include <zlib>; import <zlib>; fn main() -> usize { return compress_bound(1); }");
+    CompilationSession app(&observer);ProjectSettings consumer{.entry=f.root/"app.cb"};consumer.library_paths={f.root};app.open_project(consumer);
+    auto built=app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe");
+    REQUIRE(built.status==CompilationStatus::success);
+    REQUIRE(imported_count==1);
+    REQUIRE(symbols.front()=="compress_bound");
+    REQUIRE(links.front()==std::filesystem::weakly_canonical(f.root/"vcpkg/lib/zlib.lib"));
+}
+
+TEST_CASE("Shared library provider tracks native import and runtime artifacts") {
+    using namespace driver;
+    Fixture f;
+    f.write("shared/main.cb","module shared_api { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("shared/api.cb","export fn answer() -> i32 { return 42; }");
+    CompilationSession library(&observer);
+    ProjectSettings settings{.entry=f.root/"shared/main.cb"};settings.library_name="shared_api";library.open_project(settings);
+    auto dll=f.root/"shared/shared_api.dll";
+    REQUIRE(library.request_artifact(backend::ArtifactKind::shared_library,dll).status==CompilationStatus::success);
+    f.write("consumer/main.cb","include <shared_api>; import <shared_api>; fn main() -> i32 { return answer(); }");
+    CompilationSession app(&observer);ProjectSettings consumer{.entry=f.root/"consumer/main.cb"};consumer.library_paths={f.root/"shared"};app.open_project(consumer);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"consumer/app.exe").status==CompilationStatus::success);
+    REQUIRE(std::filesystem::is_regular_file(f.root/"consumer/shared_api.dll"));
+    f.write("shared/shared_api.dll","mismatch");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+}
+
+TEST_CASE("Cinnabar provider paths resolve in declared order") {
+    using namespace driver;
+    Fixture f;
+    f.write("entry.cb","module answer { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("api.cb","export fn answer() -> i32 { return 7; }");
+    f.write("consumer.cb","include <answer>; import <answer>; fn main() -> i32 { return answer(); }");
+    for(auto provider:{"first","second"}) {
+        std::filesystem::create_directories(f.root/provider);
+        CompilationSession library(&observer);ProjectSettings settings{.entry=f.root/"entry.cb"};settings.library_name="answer";library.open_project(settings);
+        REQUIRE(library.request_artifact(backend::ArtifactKind::static_library,f.root/provider/"answer.lib").status==CompilationStatus::success);
+    }
+    CompilationSession app(&observer);ProjectSettings settings{.entry=f.root/"consumer.cb"};
+    settings.provider_paths={f.root/"missing",f.root/"second",f.root/"first"};app.open_project(settings);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    REQUIRE(links.size()==1);
+    REQUIRE(links.front()==std::filesystem::weakly_canonical(f.root/"second/answer.lib"));
+}
+
+TEST_CASE("Rich static interfaces preserve classes and templates alongside native functions") {
+    using namespace driver;
+    Fixture f;
+    f.write("entry.cb","module data { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("api.cb","export class Marker {} export template<typename T> fn identity(T x) -> T { return x; } export fn answer() -> i32 { return 7; }");
+    auto output=f.root/"data.lib";
+    CompilationSession library(&observer);ProjectSettings settings{.entry=f.root/"entry.cb"};settings.library_name="data";library.open_project(settings);
+    REQUIRE(library.request_artifact(backend::ArtifactKind::static_library,output).status==CompilationStatus::success);
+    REQUIRE(symbols.size()==1);
+    const auto symbol=symbols.front();
+    f.write("consumer.cb","include <data>; import <data>; fn main() -> i32 { i32 x = answer(); return identity(x); }");
+    CompilationSession app(&observer);ProjectSettings consumer{.entry=f.root/"consumer.cb"};consumer.provider_paths={f.root};app.open_project(consumer);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    REQUIRE(imported_count==1);
+    REQUIRE(symbols.front()==symbol);
+}
+
+TEST_CASE("Directory provider discovers source libraries without native interfaces") {
+    using namespace driver;
+    Fixture f;
+    f.write("libs/math/main.cb","module mathematics { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("libs/math/api.cb","export fn answer() -> i32 { return 7; }");
+    f.write("app.cb","include <math>; import <mathematics>; fn main() -> i32 { return answer(); }");
+    CompilationSession app(&observer);ProjectSettings settings{.entry=f.root/"app.cb"};
+    settings.providers={{frontend::library::Provider::Kind::directory,f.root/"missing"},{frontend::library::Provider::Kind::directory,f.root/"libs"}};
+    app.open_project(settings);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    REQUIRE(links.empty());
+    app.update_document(f.root/"app.cb","import <mathematics>; fn main() -> i32 { return answer(); }");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+}
+
+TEST_CASE("Registered C sources use the configured frontend, not the Cinnabar parser") {
+    using namespace driver;
+    Fixture f;
+    f.write("native.c","int answer(void) { return 7; }");
+    f.write("app.cb","include \"native.c\"; extern \"C\" fn answer() -> i32; fn main() -> i32 { return answer(); }");
+    CompilationSession app(&observer);ProjectSettings settings{.entry=f.root/"app.cb"};settings.frontends={{".c","clang"}};
+    app.open_project(settings);
+    REQUIRE(app.validate().status==CompilationStatus::success);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::diagnostics_error);
+    settings.external_frontends_authorized=true;
+    app.open_project(settings);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    // Actual C compiler execution is intentionally not performed by the marker emitter.
+}
+
+TEST_CASE("Native binding provider resolves a multi-artifact vcpkg dependency graph") {
+    using namespace driver;
+    Fixture f;
+    f.write("bindings/compress/binding.cb","module compression { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("bindings/compress/api.cb","export extern \"C\" fn compressBound(u32 n) -> u32;");
+    f.write("app.cb","include <compress>; import <compression>; fn main() -> u32 { return compressBound(1); }");
+    f.write("installed/vcpkg/info/compress_1_x64-windows.list","x64-windows/lib/compress.lib\nx64-windows/lib/helper.lib\nx64-windows/bin/compress.dll\n");
+    f.write("installed/vcpkg/info/base_1_x64-windows.list","x64-windows/lib/base.lib\n");
+    f.write("installed/vcpkg/status","Package: compress\nArchitecture: x64-windows\nDepends: base\nStatus: install ok installed\n\nPackage: base\nArchitecture: x64-windows\nStatus: install ok installed\n");
+    for(auto path:{"lib/compress.lib","lib/helper.lib","lib/base.lib","bin/compress.dll"})f.write(std::string("installed/x64-windows/")+path,"native marker");
+    CompilationSession app(&observer);ProjectSettings settings{.entry=f.root/"app.cb"};
+    settings.providers={{frontend::library::Provider::Kind::directory,f.root/"bindings"},{frontend::library::Provider::Kind::vcpkg,f.root/"installed/x64-windows"}};
+    app.open_project(settings);
+    std::filesystem::create_directories(f.root/"output");
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"output/app.exe").status==CompilationStatus::success);
+    REQUIRE(links.size()==3);REQUIRE(links.back().filename()=="base.lib");
+    REQUIRE(std::filesystem::is_regular_file(f.root/"output/compress.dll"));
+    // Native requirements survive a source-backed Cinnabar static library.
+    f.write("higher/main.cb","include <compress>; module higher { include \"higher.cb\"; import \"higher.cb\"; }");
+    f.write("higher/higher.cb","import <compression>; export fn size() -> u32 { return compressBound(1); }");
+    settings.entry=f.root/"higher/main.cb";settings.library_name="higher";app.open_project(settings);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::static_library,f.root/"higher/higher.lib").status==CompilationStatus::success);
+    std::ifstream input(f.root/"higher/higher.cbi",std::ios::binary);std::string bytes{std::istreambuf_iterator<char>(input),{}};
+    REQUIRE(frontend::library::decode(bytes).native_packages==std::vector<std::string>{"compress"});
+    f.write("consumer.cb","include <higher>; import <higher>; fn main() -> u32 { return size(); }");
+    settings.entry=f.root/"consumer.cb";settings.library_name.clear();settings.library_paths={f.root/"higher"};app.open_project(settings);std::filesystem::create_directories(f.root/"consumer");
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"consumer/app.exe").status==CompilationStatus::success);
+    REQUIRE(links.size()==4);REQUIRE(links.back().filename()=="base.lib");
+}
+
+TEST_CASE("Rich library dependencies preserve private import scope") {
+    using namespace driver;
+    Fixture f;
+    f.write("base/main.cb","module base { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("base/api.cb","export fn baseValue() -> i32 { return 7; }");
+    f.write("upper/main.cb","include <base>; module upper { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("upper/api.cb","import <base>; export class Marker {} export fn value() -> i32 { return baseValue(); }");
+    CompilationSession session(&observer);ProjectSettings settings{.entry=f.root/"base/main.cb"};settings.library_name="base";session.open_project(settings);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::static_library,f.root/"base/base.lib").status==CompilationStatus::success);
+    settings.entry=f.root/"upper/main.cb";settings.library_name="upper";settings.library_paths={f.root/"base"};session.open_project(settings);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::static_library,f.root/"upper/upper.lib").status==CompilationStatus::success);
+    f.write("consumer.cb","include <upper>; import <upper>; fn main() -> i32 { return value(); }");
+    settings.entry=f.root/"consumer.cb";settings.library_name.clear();settings.library_paths.push_back(f.root/"upper");session.open_project(settings);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    REQUIRE(links.size()==2);REQUIRE(links.front().filename()=="upper.lib");REQUIRE(links.back().filename()=="base.lib");
+    session.update_document(settings.entry,"include <upper>; import <base>; fn main() -> i32 { return baseValue(); }");
+    REQUIRE(session.validate().status==CompilationStatus::diagnostics_error);
+}
+
+TEST_CASE("Explicit source directories collect native files and track additions") {
+    using namespace driver;
+    Fixture f;f.write("main.cb","extern \"C\" fn native() -> i32; fn main() -> i32 { return native(); }");
+    f.write("native/a.cpp","extern \"C\" int native() { return 7; }");
+    f.write("native/config.h","#define ANSWER 7");
+    CompilationSession session(&observer);ProjectSettings settings{.entry=f.root/"main.cb"};settings.sources={f.root/"native"};settings.frontends={{".c","clang"},{".cpp","clang++"}};settings.external_frontends_authorized=true;
+    session.open_project(settings);auto first=session.validate();REQUIRE(first.status==CompilationStatus::success);
+    f.write("native/b.c","int another(void) { return 0; }");auto second=session.validate();REQUIRE(second.status==CompilationStatus::success);REQUIRE(second.revision!=first.revision);
+    REQUIRE(std::any_of(second.inputs.begin(),second.inputs.end(),[](const auto& input){return input.path.filename()=="b.c";}));
+    f.write("native/config.h","#define ANSWER 8");auto third=session.validate();REQUIRE(third.revision!=second.revision);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+}

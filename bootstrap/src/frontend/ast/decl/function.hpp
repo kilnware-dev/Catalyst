@@ -1,0 +1,99 @@
+#pragma once
+
+#include "core/identifier.hpp"
+#include "core/identifier_table.hpp"
+#include "frontend/ast/decl/declaration.hpp"
+#include "frontend/ast/expr/expression.hpp"
+#include "frontend/ast/stmt/statement.hpp"
+#include "frontend/ast/type/type.hpp"
+#include "frontend/parser/capture.hpp"
+
+#include <vector>
+#include <string>
+
+namespace frontend::ast {
+
+class ast_builder;
+
+struct TemplateParameterList {
+    using ID = identifier<TemplateParameterList>;
+
+    struct Parameter {
+        enum class Kind : u08 { Type, Value };
+
+        Kind kind{Kind::Type};
+        IdentifierTable::Symbol name;
+        Type::ID value_type;
+        Type::ID default_type;
+        SourceSpan span;
+    };
+
+    std::vector<Parameter> parameters;
+
+    static void register_grammar(frontend::grammar::Grammar& grammar);
+};
+
+struct ParameterList {
+    using ID = identifier<ParameterList>;
+
+    std::vector<Type::ID> types;
+    std::vector<IdentifierTable::Symbol> names;
+};
+
+struct Constraint {
+    using ID = identifier<Constraint>;
+
+    enum class Kind : u08 {
+        True,
+        False,
+        Predicate,
+        Conjunction,
+        Disjunction
+    };
+
+    Kind kind;
+    usize payload_index;
+};
+
+} // namespace frontend::ast
+
+namespace frontend::ast::decl {
+
+struct Class;
+
+struct Function {
+    using ID = identifier<Function>;
+
+    struct ConstructorInitializer {
+        IdentifierTable::Symbol member;
+        Expression::ID expression;
+        SourceSpan span;
+    };
+
+    enum class Kind : u08 { Ordinary, Constructor, Destructor, Operator };
+
+    ID id;
+    identifier<Class> owner_class;
+    Kind kind{Kind::Ordinary};
+    IdentifierTable::Symbol name;
+    TemplateParameterList::ID template_parameters;
+    ParameterList::ID parameters;
+    Type::ID return_type;
+    std::vector<Type::ID> return_alternatives;
+    std::vector<Type::ID> failure_types;
+    Constraint::ID explicit_constraint;
+    Statement::ID body;
+    std::vector<ConstructorInitializer> constructor_initializers;
+    bool has_receiver{};
+    bool receiver_mutable{};
+    bool exported{};
+    bool external{};
+    std::string native_symbol;
+    bool dynamic_import{};
+    SourceSpan span;
+
+    static void register_grammar(frontend::grammar::Grammar& grammar);
+    static Declaration::ID analyze(ast_builder& builder, const frontend::Match& match);
+};
+
+} // namespace frontend::ast::decl

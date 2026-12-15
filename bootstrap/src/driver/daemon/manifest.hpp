@@ -1,0 +1,38 @@
+#pragma once
+#include "backend/llvm/backend.hpp"
+#include "frontend/library/interface.hpp"
+#include <map>
+#include <string>
+#include <vector>
+
+namespace driver::daemon {
+struct ManifestTarget {
+    backend::ArtifactKind kind{backend::ArtifactKind::executable};
+    std::filesystem::path entry;
+    std::vector<std::filesystem::path> source_paths, sources, include_paths;
+    std::vector<std::filesystem::path> library_paths;
+    std::string package, native_library, runtime_library;
+    std::filesystem::path foreign_link, foreign_runtime;
+};
+struct ManifestPlatform {
+    std::string triple;
+    std::vector<frontend::library::Provider> providers;
+};
+struct Manifest {
+    std::filesystem::path file, output_directory;
+    std::string name, version, description, default_target;
+    std::map<std::string,ManifestTarget> targets;
+    std::map<std::string,std::string> frontends;
+    std::vector<frontend::library::Provider> providers;
+    std::string default_profile{"debug"}, default_platform{"host"};
+    std::map<std::string,ManifestPlatform> platforms{{"host",{"host",{}}}};
+    std::map<std::string,std::string> profiles{{"debug","O0"},{"release","O2"}};
+};
+// Schema 1 deliberately accepts a strict YAML mapping/sequence subset.
+// Reject unsupported YAML syntax rather than silently misinterpreting it.
+Manifest read_manifest(const std::filesystem::path& file);
+void select_platform(Manifest& manifest, const std::string& platform);
+std::string artifact_kind_name(backend::ArtifactKind kind);
+backend::ArtifactKind parse_artifact_kind(std::string_view kind);
+std::string artifact_extension(backend::ArtifactKind kind);
+}

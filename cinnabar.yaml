@@ -1,0 +1,45 @@
+version: "2026.12"
+
+project:
+  name: Catalyst
+
+compiler: Catalyst
+
+default_target: Catalyst
+
+output-directory: .build
+
+defaults:
+  platform: host
+  profile: debug
+
+platforms:
+  host:
+    triple: host
+
+profiles:
+  debug:
+    optimization: O0
+  release:
+    optimization: O2
+
+# Provider instances are searched in order; local source and CBI libraries.
+providers:
+  - type: directory
+    path: libraries
+  # - type: vcpkg
+  #   path: C:/path/to/vcpkg
+
+# External frontend executable by extension. Built-in .cb is implicit.
+frontends:
+  .c: clang
+  .cpp: clang++
+
+targets:
+  std:
+    type: static
+    entry: std/main.cb
+
+  Catalyst:
+    type: executable
+    entry: src/main.cb
