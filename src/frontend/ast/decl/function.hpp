@@ -79,6 +79,7 @@ struct Function {
     ParameterList::ID parameters;
     Type::ID return_type;
     std::vector<Type::ID> return_alternatives;
+    std::vector<Type::ID> failure_types;
     Constraint::ID explicit_constraint;
     Statement::ID body;
     std::vector<ConstructorInitializer> constructor_initializers;

@@ -90,6 +90,7 @@ namespace frontend::ast {
         bool exported{};
         bool external{};
         std::vector<planned_type> result_types;
+        std::vector<planned_type> failure_types;
         std::vector<planned_template_parameter> template_parameters;
         std::vector<planned_template_parameter> type_parameters;
         std::vector<planned_parameter> parameters;
@@ -1121,11 +1122,16 @@ namespace frontend::ast {
 
             const bool templated = !external && !constructor && !fallible && !destructor &&
                                    function_rule != grammar::language_rules::operator_function() &&
-                                   function->captures.size() == 8;
+                                   !function->captures.empty() &&
+                                   function->captures.front().kind == grammar::SymbolKind::Rule &&
+                                   forest.get(function->captures.front().node).rule == grammar::language_rules::template_head();
+            const bool declares_failures = function_rule == grammar::language_rules::function() && !external && !fallible &&
+                ((!templated && function->captures.size() == 8) || (templated && function->captures.size() == 9));
             const usize name_capture = external ? 3 : (constructor ? 1 : (fallible ? 1 : (destructor ? 2 : (templated ? 2 : 1))));
             const usize parameters_capture = external ? 5 : (constructor ? 3 : (fallible ? 3 : (destructor ? 4 : (templated ? 4 : 3))));
             const usize result_capture = external ? 7 : (fallible ? 5 : (templated ? 6 : 5));
-            const usize body_capture = constructor ? 7 : (fallible ? 6 : (destructor ? 6 : (templated ? 7 : 6)));
+            const usize body_capture = constructor ? 7 : (fallible ? 6 : (destructor ? 6 :
+                (templated ? (declares_failures ? 8 : 7) : (declares_failures ? 7 : 6))));
             if (external) {
                 const usize name_index = forest.position(function->captures.at(name_capture).token_begin).token_index;
                 plan.name = qualify_symbol(tokens[name_index].text, namespace_prefix);
@@ -1202,6 +1208,35 @@ namespace frontend::ast {
                         return std::unexpected(result.error());
                     }
                     tail_node = tail->captures.at(2).node;
+                }
+            }
+
+            if (declares_failures) {
+                const usize failure_capture = result_capture + 1;
+                auto failures = selected(function->captures.at(failure_capture).node);
+                if (!failures) {
+                    return std::unexpected(failures.error());
+                }
+                auto first = token_type(failures->captures.at(1).node);
+                if (!first) {
+                    return std::unexpected(first.error());
+                }
+                plan.failure_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
+                forest_node::ID tail_id = failures->captures.at(2).node;
+                for (;;) {
+                    auto tail = selected(tail_id);
+                    if (!tail) {
+                        return std::unexpected(tail.error());
+                    }
+                    if (tail->captures.empty()) {
+                        break;
+                    }
+                    auto alternative = token_type(tail->captures.at(1).node);
+                    if (!alternative) {
+                        return std::unexpected(alternative.error());
+                    }
+                    plan.failure_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
+                    tail_id = tail->captures.at(2).node;
                 }
             }
 
@@ -1592,6 +1627,10 @@ namespace frontend::ast {
             payload.parameters = parameter_id;
             payload.return_type = result_types.empty() ? Type::ID{} : result_types.front();
             payload.return_alternatives = std::move(result_types);
+            payload.failure_types.reserve(function.failure_types.size());
+            for (const planned_type& failure_type : function.failure_types) {
+                payload.failure_types.push_back(materialize_type(failure_type, function.type_parameters));
+            }
             payload.body = body;
             payload.constructor_initializers.reserve(function.constructor_initializers.size());
             for (const planned_constructor_initializer& initializer : function.constructor_initializers) {

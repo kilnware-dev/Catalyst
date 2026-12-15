@@ -2,6 +2,7 @@
 
 #include "core/types.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -32,6 +33,11 @@ public:
         if (capacity > keys.size()) {
             rehash(capacity);
         }
+    }
+
+    void clear() noexcept {
+        std::fill(occupied.begin(), occupied.end(), std::uint8_t{0});
+        key_count = 0;
     }
 
     bool insert(const Key& value) {

@@ -1,6 +1,6 @@
 #include "frontend/parser/selection.hpp"
 
-#include <functional>
+#include <algorithm>
 #include <vector>
 
 namespace frontend {
@@ -22,13 +22,14 @@ std::expected<Match, selection_error> select_match(const grammar::Grammar& gramm
     }
 
     Match match{selected.slot.production, node.begin, node.end, {}};
-    std::vector<bool> active(forest.nodes.size());
-    std::function<std::expected<void, selection_error>(forest_node::ID)> collect;
-    collect = [&](forest_node::ID part_id) -> std::expected<void, selection_error> {
-        if (active.at(part_id.index())) {
+    match.captures.reserve(production.symbols.size());
+    std::vector<forest_node::ID> active;
+    auto collect = [&](auto&& self, forest_node::ID part_id) -> std::expected<void, selection_error> {
+        if (!part_id || part_id.index() >= forest.nodes.size() ||
+            std::find(active.begin(), active.end(), part_id) != active.end()) {
             return std::unexpected(selection_error{selection_error_kind::invalid_forest, part_id});
         }
-        active[part_id.index()] = true;
+        active.push_back(part_id);
         const auto collect_part = [&]() -> std::expected<void, selection_error> {
         const forest_node& part = forest.get(part_id);
         if (part.intermediate) {
@@ -43,12 +44,12 @@ std::expected<Match, selection_error> select_match(const grammar::Grammar& gramm
                 return std::unexpected(selection_error{selection_error_kind::invalid_forest, part_id});
             }
             if (packed.left) {
-                auto left = collect(packed.left);
+                auto left = self(self, packed.left);
                 if (!left) {
                     return left;
                 }
             }
-            return collect(packed.right);
+            return self(self, packed.right);
         }
         if (!part.terminal && !part.rule) {
             if (part.begin == part.end) {
@@ -70,11 +71,11 @@ std::expected<Match, selection_error> select_match(const grammar::Grammar& gramm
         return {};
         };
         auto result = collect_part();
-        active[part_id.index()] = false;
+        active.pop_back();
         return result;
     };
 
-    if (auto result = collect(selected.right); !result) {
+    if (auto result = collect(collect, selected.right); !result) {
         return std::unexpected(result.error());
     }
     if (match.captures.size() != production.symbols.size()) {

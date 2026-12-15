@@ -4,31 +4,53 @@
 #include "frontend/parser/flat_set.hpp"
 
 #include <array>
+#include <cassert>
 #include <deque>
+#include <limits>
+#include <stdexcept>
 
 namespace frontend {
 
+// Process a token position to saturation before advancing. A terminal moves
+// at most two half-token positions; GSS call/return stays at the current
+// position or resumes a previously completed rule at that same position.
+// Therefore only three position buckets can be live at once.
 class worklist {
 public:
+    explicit worklist(usize start = 0) : current(order(start, 0)) {}
+
     void reserve(usize count) {
-        seen.reserve(count);
+        for (auto& lane : lanes) lane.seen.reserve(count);
     }
 
-    void add(descriptor item) {
+    void add(descriptor item, usize token_index, usize byte_offset) {
+        const usize target = order(token_index, byte_offset);
+        if (target < current || target - current > 2)
+            throw std::logic_error("non-monotonic parser descriptor");
+        auto& lane = lanes[target % lanes.size()];
         const usize prefix = item.prefix ? item.prefix.index() + 1 : 0;
-        if (seen.insert(key{item.production.index(), item.offset, item.stack, item.position, prefix})) {
-            pending.push_back(item);
+        if (lane.seen.insert(key{item.production.index(), item.offset, item.stack, item.position, prefix})) {
+            lane.pending.push_back(item);
             ++descriptor_count;
+            ++pending_count;
         }
     }
 
-    bool empty() const noexcept { return pending.empty(); }
-    usize size() const noexcept { return pending.size(); }
+    bool empty() const noexcept { return pending_count == 0; }
+    usize size() const noexcept { return pending_count; }
     usize descriptors_created() const noexcept { return descriptor_count; }
 
     descriptor pop() {
-        descriptor item = pending.front();
-        pending.pop_front();
+        assert(pending_count);
+        while (lanes[current % lanes.size()].pending.empty()) {
+            // No descriptor can subsequently return to a retired position.
+            lanes[current % lanes.size()].seen.clear();
+            ++current;
+        }
+        auto& lane = lanes[current % lanes.size()];
+        descriptor item = lane.pending.front();
+        lane.pending.pop_front();
+        --pending_count;
         return item;
     }
 
@@ -37,22 +59,30 @@ private:
 
     struct key_hash {
         usize operator()(const key& value) const noexcept {
-            usize hash = static_cast<usize>(0x9e3779b97f4a7c15ull);
-            for (usize part : value) {
-                part ^= part >> 30;
-                part *= static_cast<usize>(0xbf58476d1ce4e5b9ull);
-                part ^= part >> 27;
-                part *= static_cast<usize>(0x94d049bb133111ebull);
-                part ^= part >> 31;
-                hash ^= part + static_cast<usize>(0x9e3779b97f4a7c15ull) + (hash << 6) + (hash >> 2);
-            }
-            return hash;
+            u64 hash = 0xcbf29ce484222325ULL;
+            for (usize part : value)
+                hash = (hash ^ static_cast<u64>(part)) * 0x100000001b3ULL;
+            hash ^= hash >> 33;
+            hash *= 0xff51afd7ed558ccdULL;
+            hash ^= hash >> 33;
+            return static_cast<usize>(hash);
         }
     };
 
-    std::deque<descriptor> pending;
-    flat_set<key, key_hash> seen;
+    static usize order(usize token_index, usize byte_offset) {
+        if (byte_offset > 1 || token_index > (std::numeric_limits<usize>::max() - byte_offset) / 2)
+            throw std::overflow_error("parser position limit exceeded");
+        return token_index * 2 + byte_offset;
+    }
+
+    struct bucket {
+        std::deque<descriptor> pending;
+        flat_set<key, key_hash> seen;
+    };
+    std::array<bucket, 3> lanes;
+    usize current{};
     usize descriptor_count{};
+    usize pending_count{};
 };
 
 } // namespace frontend

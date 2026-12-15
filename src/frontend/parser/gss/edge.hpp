@@ -7,6 +7,8 @@ namespace frontend {
 struct gss_edge {
     usize parent;
     forest_node::ID prefix;
+    grammar::Production::ID return_production;
+    usize return_offset{};
 };
 
 struct gss_completion {
