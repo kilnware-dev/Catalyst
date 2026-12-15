@@ -436,7 +436,60 @@ namespace frontend::ast {
                 return validate_expression(match->captures.at(1).node);
             }
             if (expression_rule == grammar::language_rules::result_dispatch()) {
-                return validate_expression(match->captures.at(0).node);
+                if (auto operand = validate_expression(match->captures.at(0).node); !operand) {
+                    return operand;
+                }
+                if (match->captures.size() == 3) {
+                    auto target = token_type(match->captures.at(2).node);
+                    if (!target) {
+                        return std::unexpected(target.error());
+                    }
+                    return {};
+                }
+
+                forest_node::ID list_id = match->captures.at(3).node;
+                for (;;) {
+                    auto list = selected(list_id);
+                    if (!list) {
+                        return std::unexpected(list.error());
+                    }
+                    auto branch = selected(list->captures.at(0).node);
+                    if (!branch) {
+                        return std::unexpected(branch.error());
+                    }
+                    const bool binds_name = branch->captures.size() == 5;
+                    if (branch->captures.size() != 4 && !binds_name) {
+                        return unsupported(list->captures.at(0).node, "this result dispatch branch is not supported yet");
+                    }
+                    auto type = token_type(branch->captures.at(1).node);
+                    if (!type) {
+                        return std::unexpected(type.error());
+                    }
+                    auto statement = selected(branch->captures.at(binds_name ? 4 : 3).node);
+                    if (!statement) {
+                        return std::unexpected(statement.error());
+                    }
+                    const forest_node::ID item = statement->captures.at(0).node;
+                    const auto rule = forest.get(item).rule;
+                    if (rule != grammar::language_rules::raise_statement() &&
+                        rule != grammar::language_rules::yield_statement()) {
+                        return unsupported(item, "this result dispatch branch statement is not supported yet");
+                    }
+                    auto action = selected(item);
+                    if (!action) {
+                        return std::unexpected(action.error());
+                    }
+                    if (action->captures.size() == 3) {
+                        if (auto expression = validate_expression(action->captures.at(1).node); !expression) {
+                            return expression;
+                        }
+                    }
+                    if (list->captures.size() != 2) {
+                        break;
+                    }
+                    list_id = list->captures.at(1).node;
+                }
+                return {};
             }
             if (expression_rule == grammar::language_rules::integer() || expression_rule == grammar::language_rules::reference() ||
                 expression_rule == grammar::language_rules::boolean_literal() ||
@@ -641,9 +694,8 @@ namespace frontend::ast {
                 expr::ResultDispatch dispatch{};
                 dispatch.kind = expr::ResultDispatch::Branches;
                 dispatch.operand = operand;
-                forest_node::ID branches_node = match->captures.at(3).node;
-                std::function<void(forest_node::ID)> append_branches;
-                append_branches = [&](forest_node::ID list_id) {
+                forest_node::ID list_id = match->captures.at(3).node;
+                for (;;) {
                     auto list = selected(list_id);
                     if (!list) {
                         throw std::logic_error("validated result dispatch branch list became invalid");
@@ -654,8 +706,8 @@ namespace frontend::ast {
                     if (!branch) {
                         throw std::logic_error("validated result dispatch branch became invalid");
                     }
-                    const bool binds_name = branch->captures.size() == 4;
-                    const usize statement_capture = binds_name ? 3 : 2;
+                    const bool binds_name = branch->captures.size() == 5;
+                    const usize statement_capture = binds_name ? 4 : 3;
                     auto branch_type = token_type(branch->captures.at(1).node);
                     if (!branch_type) {
                         throw std::logic_error("validated result dispatch branch has an invalid type");
@@ -673,25 +725,30 @@ namespace frontend::ast {
                         const usize name_index = forest.position(branch->captures.at(2).token_begin).token_index;
                         result_branch.name = tokens[name_index].text;
                     }
-                    const auto statement_rule = forest.get(statement->captures.front().node).rule;
+                    const forest_node::ID statement_node = statement->captures.front().node;
+                    const auto statement_rule = forest.get(statement_node).rule;
+                    auto action = selected(statement_node);
+                    if (!action) {
+                        throw std::logic_error("validated result dispatch action became invalid");
+                    }
                     if (statement_rule == grammar::language_rules::yield_statement()) {
                         result_branch.action = expr::ResultDispatch::Yield;
-                        if (statement->captures.size() == 3) {
-                            result_branch.expression = build_expression(statement->captures.at(1).node);
+                        if (action->captures.size() == 3) {
+                            result_branch.expression = build_expression(action->captures.at(1).node);
                         }
                     } else if (statement_rule == grammar::language_rules::raise_statement()) {
                         result_branch.action = expr::ResultDispatch::Raise;
-                        result_branch.expression = build_expression(statement->captures.at(1).node);
+                        result_branch.expression = build_expression(action->captures.at(1).node);
                     } else {
                         throw std::logic_error("result dispatch branch must yield or raise");
                     }
                     dispatch.branches.push_back(std::move(result_branch));
 
-                    if (list->captures.size() == 2) {
-                        append_branches(list->captures.at(1).node);
+                    if (list->captures.size() != 2) {
+                        break;
                     }
-                };
-                append_branches(branches_node);
+                    list_id = list->captures.at(1).node;
+                }
                 return context.expressions.emplace<expr::ResultDispatch>(span_of(node_id), std::move(dispatch));
             }
             if (expression_rule == grammar::language_rules::integer()) {
@@ -1177,8 +1234,36 @@ namespace frontend::ast {
                 }
             }
 
-            if (constructor || destructor || fallible) {
+            if (constructor || destructor) {
                 plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
+            } else if (fallible) {
+                plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
+                auto failures = selected(function->captures.at(result_capture).node);
+                if (!failures) {
+                    return std::unexpected(failures.error());
+                }
+                auto first = token_type(failures->captures.at(1).node);
+                if (!first) {
+                    return std::unexpected(first.error());
+                }
+                plan.result_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
+
+                forest_node::ID tail_id = failures->captures.at(2).node;
+                for (;;) {
+                    auto tail = selected(tail_id);
+                    if (!tail) {
+                        return std::unexpected(tail.error());
+                    }
+                    if (tail->captures.empty()) {
+                        break;
+                    }
+                    auto alternative = token_type(tail->captures.at(1).node);
+                    if (!alternative) {
+                        return std::unexpected(alternative.error());
+                    }
+                    plan.result_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
+                    tail_id = tail->captures.at(2).node;
+                }
             } else {
                 auto result = selected(function->captures.at(result_capture).node);
                 if (!result) {

@@ -1,7 +1,6 @@
 
 
 
-
 namespace std {
 
     export template<typename element_t>

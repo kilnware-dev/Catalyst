@@ -1,0 +1,14 @@
+template<typename type_t>
+fn identity(type_t value) -> type_t {
+    return value;
+}
+
+fn main() -> i32 {
+    i32 narrow = 23;
+    i64 wide = 29;
+
+    identity(narrow);
+    identity(wide);
+
+    return identity(narrow);
+}

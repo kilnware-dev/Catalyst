@@ -37,6 +37,10 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         }
 
         auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
+        auto cleanup = lower_scope_destruction(build, build.loop_targets.back().scope_depth, statement_id.span);
+        if (!cleanup) {
+            return cleanup;
+        }
         terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
         terminator.target = statement_id.kind == break_kind
             ? build.loop_targets.back().break_target : build.loop_targets.back().continue_target;
@@ -60,6 +64,15 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             auto lowered = lower_statement(build, child);
             if (!lowered) {
                 return lowered;
+            }
+        }
+
+        if (build.function.blocks.at(build.current_block.index()).terminator.kind ==
+            Function::BasicBlock::Terminator::Kind::None) {
+            const usize scope_index = root_scope ? 0 : build.scopes.size() - 1;
+            auto cleanup = lower_scope_destruction(build, scope_index, statement_id.span);
+            if (!cleanup) {
+                return cleanup;
             }
         }
 
@@ -123,6 +136,11 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             }
             append_instruction(build, std::move(construct));
 
+            auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
+            if (!cleanup) {
+                return cleanup;
+            }
+
             build.function.has_return = true;
             auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
             terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
@@ -136,6 +154,10 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span, "return value required here"});
             }
 
+            auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
+            if (!cleanup) {
+                return cleanup;
+            }
             build.function.has_return = true;
             auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
             terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
@@ -154,6 +176,11 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         const Type returned_type = build.value_types.at(*value);
         if (returned_type != build.function.return_type) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, returned.expression.span, "returned value has the wrong type"});
+        }
+
+        auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
+        if (!cleanup) {
+            return cleanup;
         }
 
         build.function.has_return = true;

@@ -54,7 +54,7 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
         .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch,
         .condition = *condition, .target = body_block, .alternate_target = exit_block, .span = statement_id.span};
 
-    build.loop_targets.push_back({exit_block, increment_block});
+    build.loop_targets.push_back({exit_block, increment_block, build.scopes.size()});
     build.current_block = body_block;
     build.function.has_return = false;
     auto body_result = lower_statement(build, loop.body);
@@ -84,6 +84,10 @@ core::Result<void> ast_lowerer::lower_for_statement(FunctionBuild& build, fronte
 
     build.loop_targets.pop_back();
     build.current_block = exit_block;
+    auto cleanup = lower_scope_destruction(build, build.scopes.size() - 1, statement_id.span);
+    if (!cleanup) {
+        return cleanup;
+    }
     build.scopes.pop_back();
     build.function.has_return = false;
     return {};
@@ -111,7 +115,7 @@ core::Result<void> ast_lowerer::lower_while_statement(FunctionBuild& build, fron
     build.function.blocks.at(condition_block.index()).terminator = Function::BasicBlock::Terminator{
         .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch,
         .condition = *condition, .target = body_block, .alternate_target = exit_block, .span = statement_id.span};
-    build.loop_targets.push_back({exit_block, condition_block});
+    build.loop_targets.push_back({exit_block, condition_block, build.scopes.size()});
     build.current_block = body_block;
     build.function.has_return = false;
     auto body_result = lower_statement(build, loop.body);

@@ -34,6 +34,7 @@ public:
 
 private:
     friend struct ClassInstance;
+    friend struct lifetime_lowering;
 
     frontend::ast::ast_context& context;
     frontend::SourceFileTable& sources;
@@ -61,6 +62,7 @@ private:
         const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span);
     core::Result<Value::ID> lower_result_payload(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
+    core::Result<void> lower_scope_destruction(FunctionBuild& build, usize first_scope, SourceSpan span);
     core::Result<void> propagate_result_alternative(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
     core::Result<Value::ID> lower_expression(FunctionBuild& build, frontend::ast::Expression::ID expression,
@@ -81,6 +83,7 @@ private:
     frontend::Token::Kind builtin_kind(Type type) const;
     bool is_integer_type(Type type) const;
     bool is_void_type(Type type) const;
+    bool converts_to_void_pointer(Type source, Type target) const;
     Class::ID ensure_class_slot(intermediate::instantiation::InstanceRequest::ID request);
     intermediate::instantiation::CanonicalType canonical_type(Type type) const;
     Value::ID make_value(FunctionBuild& build, Type type, SourceSpan span);

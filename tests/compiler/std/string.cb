@@ -10,9 +10,17 @@ namespace std {
     export template<typename char_t> 
     class basic_string {
       public:
-        fn basic_string(mut this) {}
+        fn basic_string(mut this) {
+            this.data = nullptr;
+            this.length = 0;
+            this.capacity = 0;
+        }
 
         fn basic_string(mut this, char_t* data, usize length) ! allocation_failure | overflow {
+            this.data = nullptr;
+            this.length = 0;
+            this.capacity = 0;
+
             @this.append(data, length) ?? {
                 case void: yield;
                 case allocation_failure failure: raise $failure;
@@ -29,18 +37,14 @@ namespace std {
         }
 
         fn ~basic_string(this) {
-            for (usize i = this.length; i > 0; --i) {
-                discard $this.data[i - 1];
-            }
-
             if (this.data != nullptr) { free(this.data); }
         }
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity > usize::max / sizeof(char_t)) { return overflow(); }
+            if (capacity >= usize::max / sizeof(char_t)) { return overflow(); }
 
-            usize bytes = capacity * sizeof(char_t);
+            usize bytes = (capacity + 1) * sizeof(char_t);
             usize alignment = alignof(char_t);
 
             mut char_t* storage = (mut char_t*)(malloc(bytes, alignment) ?? mut void*);
@@ -49,6 +53,8 @@ namespace std {
                 new char_t(this.data[i]) @ (storage + i);
                 discard $this.data[i];
             }
+
+            new char_t() @ (storage + this.length);
 
             if (this.data != nullptr) { free(this.data); }
 
@@ -59,22 +65,26 @@ namespace std {
         fn resize(mut this, usize length) -> void | allocation_failure | overflow {
             if (length > this.length) {
                 @this.reserve(length) ?? void;
+                discard $this.data[this.length];
 
                 for (usize i = this.length; i < length; ++i) {
                     new char_t() @ (this.data + i);
                 }
+                this.length = length;
+                new char_t() @ (this.data + this.length);
             } else {
                 for (usize i = this.length; i > length; --i) {
                     discard $this.data[i - 1];
                 }
+                discard $this.data[this.length];
+                this.length = length;
+                new char_t() @ (this.data + this.length);
             }
-
-            this.length = length;
         }
 
         fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length == 0) { return; }
-            // if (length > usize::max - this.length) { return overflow(); }
+            if (length > usize::max - this.length) { return overflow(); }
 
             usize required = this.length + length;
 
@@ -93,11 +103,14 @@ namespace std {
                 if (offset < this.length) { data = this.data + offset; }
             }
 
+            discard $this.data[this.length];
+
             for (usize i = 0; i < length; ++i) {
                 new char_t(data[i]) @ (this.data + this.length + i);
             }
 
             this.length = required;
+            new char_t() @ (this.data + this.length);
         }
 
         fn append(mut this, basic_string& other) -> void | allocation_failure | overflow {
@@ -141,12 +154,19 @@ namespace std {
         fn pop_back(mut this) {
             if (this.length == 0) { return; }
 
+            discard $this.data[this.length];
             discard $this.data[--this.length];
+            new char_t() @ (this.data + this.length);
         }
 
         fn clear(mut this) {
             for (usize i = this.length; i > 0; --i) {
                 discard $this.data[i - 1];
+            }
+
+            if (this.data != nullptr) {
+                discard $this.data[this.length];
+                new char_t() @ (this.data);
             }
 
             this.length = 0;

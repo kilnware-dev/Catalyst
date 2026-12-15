@@ -1,4 +1,4 @@
-include "../../../new/std/std.cb";
+include "../../compiler/std/std.cb";
 import <std>;
 
 fn main() -> i32 {

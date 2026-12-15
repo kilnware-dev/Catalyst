@@ -140,9 +140,9 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
                 break;
             }
 
+            const Function::BasicBlock::ID test = build.current_block;
             const Function::BasicBlock::ID matched = add_block(build);
             const Function::BasicBlock::ID next = add_block(build);
-            const Function::BasicBlock::ID test = build.current_block;
             build.current_block = test;
             const Value::ID condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
             Function::Instruction check{};
@@ -163,10 +163,6 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
 
             build.current_block = matched;
             if (index == target_index) {
-                auto payload = lower_result_payload(build, *result, source_type, index, span);
-                if (!payload) {
-                    return std::unexpected(payload.error());
-                }
                 build.function.blocks.at(matched.index()).terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
                 build.function.blocks.at(matched.index()).terminator.target = continuation;
                 build.function.blocks.at(matched.index()).terminator.span = span;
@@ -180,23 +176,13 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         }
 
         if (target_index == alternatives.size() - 1) {
-            auto payload = lower_result_payload(build, *result, source_type, target_index, span);
-            if (!payload) {
-                return std::unexpected(payload.error());
-            }
             build.function.blocks.at(build.current_block.index()).terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
             build.function.blocks.at(build.current_block.index()).terminator.target = continuation;
             build.function.blocks.at(build.current_block.index()).terminator.span = span;
-            build.current_block = continuation;
-            return *payload;
         }
 
         build.current_block = continuation;
-        if (is_void_type(*target)) {
-            return Value::ID{};
-        }
-        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
-                                           "non-void result dispatch values need a merge value"});
+        return lower_result_payload(build, *result, source_type, target_index, span);
     }
 
     if (dispatch.branches.size() != alternatives.size()) {
@@ -239,6 +225,7 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         const Function::BasicBlock::ID matched = has_following_alternative ? add_block(build) : test;
         const Function::BasicBlock::ID next = has_following_alternative ? add_block(build) : Function::BasicBlock::ID{};
         if (alternative_index + 1 < alternatives.size()) {
+            build.current_block = test;
             const Value::ID condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
             Function::Instruction check{};
             check.kind = Function::Instruction::Kind::ResultAlternativeCheck;

@@ -14,6 +14,7 @@ struct FunctionBuild {
     struct LoopTargets {
         Function::BasicBlock::ID break_target;
         Function::BasicBlock::ID continue_target;
+        usize scope_depth{};
     };
 
     Function function;

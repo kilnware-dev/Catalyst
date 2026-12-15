@@ -23,6 +23,7 @@ const std::vector<Production::ID>& Grammar::productions_for(Rule::ID rule) const
     auto it = by_rule.find(rule);
     return it == by_rule.end() ? empty : it->second;
 }
+
 usize Grammar::size() const noexcept { return productions.size(); }
 
 } // namespace frontend::grammar

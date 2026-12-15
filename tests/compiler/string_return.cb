@@ -1,0 +1,14 @@
+include "std/std.cb";
+
+import <std>;
+
+fn make_message() -> std::string {
+    std::string message("returned", 8);
+    return $message;
+}
+
+fn main() -> i32 {
+    std::string message = make_message();
+    clib::puts(message.cstr());
+    return 0;
+}

@@ -10,6 +10,7 @@ struct LocalBinding {
     Value::ID value;
     Value::ID address;
     Type type;
+    bool relocated{};
 };
 
 } // namespace intermediate

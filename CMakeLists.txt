@@ -71,6 +71,7 @@ add_library(catalyst OBJECT
     src/intermediate/loop_lowering.cpp
     src/intermediate/expression_lowering.cpp
     src/intermediate/result_dispatch_lowering.cpp
+    src/intermediate/lifetime_lowering.cpp
     src/backend/llvm/backend.cpp
     src/backend/llvm/lowering.cpp
 )

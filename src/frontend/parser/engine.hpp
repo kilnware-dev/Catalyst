@@ -4,9 +4,11 @@
 #include "frontend/parser/parser.hpp"
 #include "frontend/parser/worklist.hpp"
 
+#include <array>
 #include <functional>
 #include <map>
-#include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <tuple>
 #include <vector>
 
@@ -19,17 +21,29 @@ namespace frontend {
 
       private:
         using node_id = forest_node::ID;
-        using key = std::tuple<usize, usize, usize, usize, usize>;
+        using key = std::array<usize, 5>;
+
+        struct array_hash {
+            template <usize Size>
+            usize operator()(const std::array<usize, Size>& value) const noexcept {
+                usize hash = 0;
+                for (usize part : value) {
+                    hash ^= std::hash<usize>{}(part) + static_cast<usize>(0x9e3779b9) + (hash << 6) + (hash >> 2);
+                }
+                return hash;
+            }
+        };
+
         static usize number(node_id id);
 
         const grammar::Grammar& grammar;
         const TokenBuffer& tokens;
         parse_result result;
         worklist pending;
-        std::map<key, node_id> nodes;
-        std::set<std::tuple<usize, usize, usize, usize, usize, usize>> packed_seen;
+        std::unordered_map<key, node_id, array_hash> nodes;
+        std::unordered_set<std::array<usize, 6>, array_hash> packed_seen;
         std::vector<gss_node> stack;
-        std::map<std::tuple<usize, usize, usize>, usize> stacks;
+        std::unordered_map<std::array<usize, 3>, usize, array_hash> stacks;
         std::map<std::pair<usize, Token::Kind>, usize> split_positions;
 
         void add(descriptor item);

@@ -674,6 +674,23 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     }
     const auto& declaration = class_declarations[class_index];
 
+    Value::ID elided_value{};
+    const auto call_kind = context.expressions.kind<frontend::ast::expr::Call>();
+    if (constructor_arguments.size() == 1 && constructor_arguments.front().kind == call_kind) {
+        auto value = lower_expression(build, constructor_arguments.front());
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+        if (build.value_types.at(*value) == type) {
+            auto local = allocate_local(build, variable.name, type, *value, span);
+            if (!local) {
+                return std::unexpected(local.error());
+            }
+            return {};
+        }
+        elided_value = *value;
+    }
+
     std::vector<frontend::ast::decl::Function::ID> constructors;
     const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
     for (frontend::ast::decl::Function::ID method_id : definition->methods) {
@@ -744,15 +761,21 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         if (!parameter_type) {
             return std::unexpected(parameter_type.error());
         }
-        auto argument = lower_expression(build, constructor_arguments[index], *parameter_type);
-        if (!argument) {
-            return std::unexpected(argument.error());
+        Value::ID argument{};
+        if (index == 0 && elided_value) {
+            argument = elided_value;
+        } else {
+            auto lowered_argument = lower_expression(build, constructor_arguments[index], *parameter_type);
+            if (!lowered_argument) {
+                return std::unexpected(lowered_argument.error());
+            }
+            argument = *lowered_argument;
         }
-        if (build.value_types.at(*argument) != *parameter_type) {
+        if (build.value_types.at(argument) != *parameter_type) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError,
                 constructor_arguments[index].span, "constructor argument has the wrong type"});
         }
-        arguments.push_back(*argument);
+        arguments.push_back(argument);
     }
 
     InstanceKey key{};

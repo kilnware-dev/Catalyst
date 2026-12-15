@@ -41,6 +41,55 @@ void CompilationPhaseTimings::print(std::ostream& output) const {
     print_phase(output, "include and import registration", source_registration);
     print_phase(output, "grammar setup", grammar_setup);
     print_phase(output, "parsing", parsing);
+    output << "Parser statistics:\n";
+    output << "  tokens: " << parser_statistics.tokens << '\n';
+    output << "  descriptors created: " << parser_statistics.descriptors_created << '\n';
+    output << "  descriptors processed: " << parser_statistics.descriptors_processed << '\n';
+    output << "  GSS nodes: " << parser_statistics.gss_nodes << '\n';
+    output << "  SPPF nodes: " << parser_statistics.sppf_nodes << '\n';
+#if defined(CATALYST_PARSER_PROFILE)
+    print_phase(output, "descriptor dispatch", std::chrono::nanoseconds(parser_statistics.descriptor_dispatch_ns));
+    print_phase(output, "worklist operations", std::chrono::nanoseconds(parser_statistics.worklist_ns));
+    print_phase(output, "GSS operations", std::chrono::nanoseconds(parser_statistics.gss_ns));
+    print_phase(output, "SPPF intern", std::chrono::nanoseconds(parser_statistics.sppf_intern_ns));
+    print_phase(output, "SPPF packing", std::chrono::nanoseconds(parser_statistics.sppf_pack_ns));
+    print_phase(output, "SPPF combine", std::chrono::nanoseconds(parser_statistics.sppf_combine_ns));
+    output << "  worklist add attempts: " << parser_statistics.worklist_add_attempts << '\n';
+    output << "  worklist duplicate attempts: " << parser_statistics.worklist_add_duplicates << '\n';
+    output << "  worklist maximum pending: " << parser_statistics.worklist_max_size << '\n';
+    output << "  GSS edges created / comparisons: " << parser_statistics.gss_edges_created << " / "
+           << parser_statistics.gss_edge_comparisons << '\n';
+    output << "  GSS completion attempts / duplicates / created: " << parser_statistics.gss_completion_attempts << " / "
+           << parser_statistics.gss_completion_duplicates << " / " << parser_statistics.gss_completions_created << '\n';
+    output << "  SPPF intern hits / misses: " << parser_statistics.sppf_intern_hits << " / "
+           << parser_statistics.sppf_intern_misses << '\n';
+    output << "  packed nodes created / duplicate attempts: " << parser_statistics.packed_nodes_created << " / "
+           << parser_statistics.packed_node_duplicates << '\n';
+    output << "  busiest productions: production/result-rule/descriptors/packed/accepted-packed\n";
+    std::vector<std::uint8_t> reported(parser_statistics.descriptors_by_production.size());
+    for (usize rank = 0; rank < 12; ++rank) {
+        usize busiest = reported.size();
+        std::uint64_t busiest_count = 0;
+        for (usize index = 0; index < reported.size(); ++index) {
+            if (reported[index] == 0 && parser_statistics.descriptors_by_production[index] > busiest_count) {
+                busiest = index;
+                busiest_count = parser_statistics.descriptors_by_production[index];
+            }
+        }
+        if (busiest == reported.size()) {
+            break;
+        }
+        reported[busiest] = 1;
+        const std::uint64_t result_rule = busiest < parser_statistics.production_rules.size()
+            ? parser_statistics.production_rules[busiest] : 0;
+        const std::uint64_t packed_count = busiest < parser_statistics.packed_by_production.size()
+            ? parser_statistics.packed_by_production[busiest] : 0;
+        const std::uint64_t accepted_count = busiest < parser_statistics.accepted_packed_by_production.size()
+            ? parser_statistics.accepted_packed_by_production[busiest] : 0;
+        output << "    " << busiest + 1 << '/' << result_rule << '/' << busiest_count << '/'
+               << packed_count << '/' << accepted_count << '\n';
+    }
+#endif
     print_phase(output, "AST construction", ast_construction);
     print_phase(output, "intermediate lowering and instantiation", intermediate_lowering);
     print_phase(output, "LLVM setup", backend.llvm_setup);
@@ -182,6 +231,46 @@ int run_command_line(int argc, char* argv[]) {
         const auto parsing_started = std::chrono::steady_clock::now();
         auto parsed = parser.parse_complete(frontend::grammar::language_rules::translation_unit(), source_file.tokens);
         phase_timings.parsing += std::chrono::steady_clock::now() - parsing_started;
+        phase_timings.parser_statistics.tokens += parsed.statistics.tokens;
+        phase_timings.parser_statistics.descriptors_created += parsed.statistics.descriptors_created;
+        phase_timings.parser_statistics.descriptors_processed += parsed.statistics.descriptors_processed;
+        phase_timings.parser_statistics.gss_nodes += parsed.statistics.gss_nodes;
+        phase_timings.parser_statistics.sppf_nodes += parsed.statistics.sppf_nodes;
+#if defined(CATALYST_PARSER_PROFILE)
+        phase_timings.parser_statistics.descriptor_dispatch_ns += parsed.statistics.descriptor_dispatch_ns;
+        phase_timings.parser_statistics.worklist_ns += parsed.statistics.worklist_ns;
+        phase_timings.parser_statistics.gss_ns += parsed.statistics.gss_ns;
+        phase_timings.parser_statistics.sppf_intern_ns += parsed.statistics.sppf_intern_ns;
+        phase_timings.parser_statistics.sppf_pack_ns += parsed.statistics.sppf_pack_ns;
+        phase_timings.parser_statistics.sppf_combine_ns += parsed.statistics.sppf_combine_ns;
+        phase_timings.parser_statistics.worklist_add_attempts += parsed.statistics.worklist_add_attempts;
+        phase_timings.parser_statistics.worklist_add_duplicates += parsed.statistics.worklist_add_duplicates;
+        if (phase_timings.parser_statistics.worklist_max_size < parsed.statistics.worklist_max_size) {
+            phase_timings.parser_statistics.worklist_max_size = parsed.statistics.worklist_max_size;
+        }
+        phase_timings.parser_statistics.gss_edge_comparisons += parsed.statistics.gss_edge_comparisons;
+        phase_timings.parser_statistics.gss_completion_attempts += parsed.statistics.gss_completion_attempts;
+        phase_timings.parser_statistics.gss_completion_duplicates += parsed.statistics.gss_completion_duplicates;
+        phase_timings.parser_statistics.gss_edges_created += parsed.statistics.gss_edges_created;
+        phase_timings.parser_statistics.gss_completions_created += parsed.statistics.gss_completions_created;
+        phase_timings.parser_statistics.sppf_intern_hits += parsed.statistics.sppf_intern_hits;
+        phase_timings.parser_statistics.sppf_intern_misses += parsed.statistics.sppf_intern_misses;
+        phase_timings.parser_statistics.packed_nodes_created += parsed.statistics.packed_nodes_created;
+        phase_timings.parser_statistics.packed_node_duplicates += parsed.statistics.packed_node_duplicates;
+        if (phase_timings.parser_statistics.production_rules.empty()) {
+            phase_timings.parser_statistics.production_rules = parsed.statistics.production_rules;
+        }
+        if (phase_timings.parser_statistics.descriptors_by_production.size() < parsed.statistics.descriptors_by_production.size()) {
+            phase_timings.parser_statistics.descriptors_by_production.resize(parsed.statistics.descriptors_by_production.size());
+            phase_timings.parser_statistics.packed_by_production.resize(parsed.statistics.packed_by_production.size());
+            phase_timings.parser_statistics.accepted_packed_by_production.resize(parsed.statistics.accepted_packed_by_production.size());
+        }
+        for (usize index = 0; index < parsed.statistics.descriptors_by_production.size(); ++index) {
+            phase_timings.parser_statistics.descriptors_by_production[index] += parsed.statistics.descriptors_by_production[index];
+            phase_timings.parser_statistics.packed_by_production[index] += parsed.statistics.packed_by_production[index];
+            phase_timings.parser_statistics.accepted_packed_by_production[index] += parsed.statistics.accepted_packed_by_production[index];
+        }
+#endif
         if (parsed.roots.empty()) {
             const usize token_index = parsed.failure ? std::min<usize>(parsed.failure->token_index, source_file.tokens.size() - 1)
                                                      : source_file.tokens.size() - 1;

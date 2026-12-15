@@ -36,6 +36,35 @@ namespace frontend {
 
         if (!result.roots.empty()) {
             result.failure.reset();
+#if defined(CATALYST_PARSER_PROFILE)
+            result.statistics.accepted_packed_by_production.resize(result.statistics.packed_by_production.size());
+            std::vector<std::uint8_t> reached_nodes(result.forest.nodes.size());
+            std::vector<std::uint8_t> reached_packed(result.forest.packed.size());
+            std::vector<forest_node::ID> pending_nodes(result.roots.begin(), result.roots.end());
+            while (!pending_nodes.empty()) {
+                const forest_node::ID current = pending_nodes.back();
+                pending_nodes.pop_back();
+                if (!current || current.index() >= reached_nodes.size() || reached_nodes[current.index()] != 0) {
+                    continue;
+                }
+                reached_nodes[current.index()] = 1;
+                const forest_node& node = result.forest.nodes[current.index()];
+                for (usize alternative : node.alternatives) {
+                    if (alternative >= result.forest.packed.size() || reached_packed[alternative] != 0) {
+                        continue;
+                    }
+                    reached_packed[alternative] = 1;
+                    const packed_node& packed = result.forest.packed[alternative];
+                    ++result.statistics.accepted_packed_by_production[packed.slot.production.index()];
+                    if (packed.left) {
+                        pending_nodes.push_back(packed.left);
+                    }
+                    if (packed.right) {
+                        pending_nodes.push_back(packed.right);
+                    }
+                }
+            }
+#endif
             return result;
         }
 

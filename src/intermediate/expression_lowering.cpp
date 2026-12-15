@@ -135,8 +135,27 @@ core::Result<Value::ID> ast_lowerer::lower_expression(FunctionBuild& build, fron
             return result;
         }
 
-        if (unary.operation == frontend::Token::Kind::punc_dollar ||
-            unary.operation == frontend::Token::Kind::punc_plus) {
+        if (unary.operation == frontend::Token::Kind::punc_dollar) {
+            if (unary.operand.kind == reference_kind) {
+                const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(unary.operand);
+                for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
+                    bool found = false;
+                    for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
+                        if (binding->name == reference.name) {
+                            binding->relocated = true;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) {
+                        break;
+                    }
+                }
+            }
+            return *operand;
+        }
+
+        if (unary.operation == frontend::Token::Kind::punc_plus) {
             return *operand;
         }
 
@@ -574,21 +593,35 @@ core::Result<Value::ID> ast_lowerer::lower_expression(FunctionBuild& build, fron
         const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;
         const TypeSubstitution substitution{selected.arguments, selected_template_parameters};
         for (usize index = 0; index < call.arguments.size(); ++index) {
-            if (arguments[index]) {
-                continue;
-            }
-
             auto parameter_type = resolve_type(selected_parameters.types[index], substitution, expression.span);
             if (!parameter_type) {
                 return std::unexpected(parameter_type.error());
             }
 
-            auto value = lower_expression(build, call.arguments[index], *parameter_type);
-            if (!value) {
-                return std::unexpected(value.error());
+            if (!arguments[index]) {
+                auto value = lower_expression(build, call.arguments[index], *parameter_type);
+                if (!value) {
+                    return std::unexpected(value.error());
+                }
+                arguments[index] = *value;
+            } else if (build.value_types.at(arguments[index]) != *parameter_type) {
+                const Type source_type = build.value_types.at(arguments[index]);
+                if (!converts_to_void_pointer(source_type, *parameter_type)) {
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, call.arguments[index].span,
+                                                       "argument cannot be converted to the parameter type"});
+                }
+                const Value::ID converted = make_value(build, *parameter_type, call.arguments[index].span);
+                Function::Instruction conversion{};
+                conversion.kind = Function::Instruction::Kind::Conversion;
+                conversion.conversion = Function::Instruction::ConversionKind::NumericPromotion;
+                conversion.result = converted;
+                conversion.type = *parameter_type;
+                conversion.operand_type = source_type;
+                conversion.span = call.arguments[index].span;
+                conversion.arguments.push_back(arguments[index]);
+                append_instruction(build, std::move(conversion));
+                arguments[index] = converted;
             }
-
-            arguments[index] = *value;
         }
 
         InstanceKey key{};

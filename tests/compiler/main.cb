@@ -7,7 +7,9 @@ import <std>;
 
 
 fn main(i32 argc, char** argv) -> i32 {
-	std::string test_string("Hello, World!", 13);
+	std::string test_string("Hello", 5);
+	@test_string.append(" ", 1);
+	@test_string.append("World", 5);
 	clib::puts(test_string.cstr());
 	return 0;
 }

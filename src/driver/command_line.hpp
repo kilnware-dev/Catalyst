@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/llvm/backend.hpp"
+#include "frontend/parser/parser.hpp"
 
 #include <chrono>
 #include <map>
@@ -22,6 +23,7 @@ struct CompilationPhaseTimings {
     std::chrono::nanoseconds source_registration{};
     std::chrono::nanoseconds grammar_setup{};
     std::chrono::nanoseconds parsing{};
+    frontend::ParserStatistics parser_statistics{};
     std::chrono::nanoseconds ast_construction{};
     std::chrono::nanoseconds intermediate_lowering{};
     backend::CompilationTimings backend;

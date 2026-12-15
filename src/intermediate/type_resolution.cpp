@@ -48,6 +48,11 @@ bool ast_lowerer::is_void_type(Type type) const {
     return type.pointer_depth == 0 && builtin_kind(type) == frontend::Token::Kind::kw_void;
 }
 
+bool ast_lowerer::converts_to_void_pointer(Type source, Type target) const {
+    return source.pointer_depth > 0 && target.pointer_depth == 1 &&
+        builtin_kind(target) == frontend::Token::Kind::kw_void && source != target;
+}
+
 const frontend::ast::decl::Function& ast_lowerer::function(frontend::ast::decl::Function::ID id) const {
     return context.declarations.pool<frontend::ast::decl::Function>().at(id.index());
 }
@@ -435,6 +440,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
         std::vector<TemplateArgument> arguments;
         arguments.reserve(template_parameters.size());
         bool viable = true;
+        usize conversion_rank = 0;
         for (const auto& parameter : template_parameters) {
             if (parameter.kind != frontend::ast::TemplateParameterList::Parameter::Kind::Type) {
                 viable = false;
@@ -455,7 +461,11 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                         viable = false;
                     }
                 } else if (*resolved_parameter != argument_types[parameter_index]) {
-                    viable = false;
+                    if (converts_to_void_pointer(argument_types[parameter_index], *resolved_parameter)) {
+                        ++conversion_rank;
+                    } else {
+                        viable = false;
+                    }
                 }
 
                 continue;
@@ -476,7 +486,11 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                         viable = false;
                     }
                 } else if (*resolved_alias != argument_types[parameter_index]) {
-                    viable = false;
+                    if (converts_to_void_pointer(argument_types[parameter_index], *resolved_alias)) {
+                        ++conversion_rank;
+                    } else {
+                        viable = false;
+                    }
                 }
                 continue;
             }
@@ -511,7 +525,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
 
         if (viable) {
             matches.push_back({frontend::ast::decl::Function::ID{static_cast<u32>(index + 1)}, std::move(arguments),
-                               template_parameters.empty() ? 0u : 1u});
+                               conversion_rank * 2 + (template_parameters.empty() ? 0u : 1u)});
         }
     }
 
