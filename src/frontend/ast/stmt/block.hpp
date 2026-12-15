@@ -16,7 +16,7 @@ struct Block {
     std::vector<Statement::ID> statements;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Statement::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Statement::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::stmt

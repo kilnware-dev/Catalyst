@@ -14,7 +14,7 @@ struct Reference {
     IdentifierTable::Symbol name;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Expression::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Expression::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::expr

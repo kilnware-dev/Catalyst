@@ -1,0 +1,31 @@
+#pragma once
+
+#include "frontend/ast/context.hpp"
+#include "intermediate/function.hpp"
+#include "intermediate/instantiation/instantiator.hpp"
+#include "intermediate/statement_lowering.hpp"
+
+#include <unordered_map>
+#include <vector>
+
+namespace intermediate {
+
+struct FunctionBuild {
+    struct LoopTargets {
+        Function::BasicBlock::ID break_target;
+        Function::BasicBlock::ID continue_target;
+    };
+
+    Function function;
+    std::vector<std::vector<LocalBinding>> scopes;
+    std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;
+    std::vector<frontend::ast::TemplateParameterList::Parameter> template_parameters;
+    std::vector<instantiation::TemplateArgument> template_arguments;
+    frontend::ast::decl::Class::ID owner_class;
+    u32 next_value{1};
+    Function::BasicBlock::ID current_block;
+    std::vector<LoopTargets> loop_targets;
+    bool root_block_pending{true};
+};
+
+} // namespace intermediate

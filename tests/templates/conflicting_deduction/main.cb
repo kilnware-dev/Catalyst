@@ -1,0 +1,12 @@
+template<typename type_t>
+fn same_type(type_t first, type_t second) -> type_t {
+    return first;
+}
+
+fn wide_value() -> i64 {
+    return 1;
+}
+
+fn main() -> i32 {
+    return same_type(1, wide_value());
+}

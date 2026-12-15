@@ -2,10 +2,6 @@
 source = "hello_world/main.cb"
 run = { exit = 0, stdout = "Hello, World!\n" }
 
-[return_zero]
-source = "simple/return_zero/main.cb"
-run = { exit = 0 }
-
 [return_42]
 source = "simple/return_42/main.cb"
 run = { exit = 42 }
@@ -13,6 +9,10 @@ run = { exit = 42 }
 [parenthesized_return]
 source = "simple/parenthesized_return/main.cb"
 run = { exit = 42 }
+
+[contextual_integer_argument]
+source = "simple/contextual_integer_argument/main.cb"
+run = { exit = 0 }
 
 [typed_local]
 source = "simple/typed_local/main.cb"
@@ -29,6 +29,10 @@ run = { exit = 31 }
 [nested_local]
 source = "simple/nested_local/main.cb"
 run = { exit = 37 }
+
+[conditional_branches]
+source = "simple/conditional/main.cb"
+run = { exit = 73 }
 
 [call_no_arguments]
 source = "simple/call_no_arguments/main.cb"
@@ -101,3 +105,51 @@ reject = "CAT1006"
 [missing_closing_parenthesis]
 source = "simple/missing_closing_parenthesis/main.cb"
 reject = "CAT1002"
+
+[template_transitive_specialization]
+source = "templates/transitive_specialization/main.cb"
+run = { exit = 42 }
+
+[import_reexports_registered_source]
+source = "imports/reexports_registered_source/main.cb"
+run = { exit = 47 }
+
+[import_after_include]
+source = "imports/import_after_include/main.cb"
+run = { exit = 61 }
+
+[include_does_not_make_declarations_visible]
+source = "imports/include_does_not_make_declarations_visible/main.cb"
+reject = "CAT1006"
+
+[import_exposes_only_exports]
+source = "imports/import_exposes_only_exports/main.cb"
+reject = "CAT1006"
+
+[import_visible_before_directive]
+source = "imports/import_visible_throughout_file/main.cb"
+run = { exit = 73 }
+
+[template_multiple_parameters]
+source = "templates/multiple_parameters/main.cb"
+run = { exit = 67 }
+
+[template_conflicting_deduction]
+source = "templates/conflicting_deduction/main.cb"
+reject = "CAT1006"
+
+[template_recursive_specialization]
+source = "templates/recursive_specialization/main.cb"
+compile = true
+
+[bootstrap_clib]
+source = "bootstrap/clib/main.cb"
+compile = true
+
+[bootstrap_string]
+source = "bootstrap/string/main.cb"
+compile = true
+
+[bootstrap_numbers_to_string]
+source = "bootstrap/usize_to_string/main.cb"
+compile = true

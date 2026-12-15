@@ -1,0 +1,9 @@
+include "std/std.cb";
+include "lexer.cb";
+import "lexer.cb";
+import <std>;
+fn main(i32 argc, char** argv) -> i32 {
+    std::string test_string("Hello, World!", 13);
+    clib::puts(test_string.cstr());
+    return 0;
+}

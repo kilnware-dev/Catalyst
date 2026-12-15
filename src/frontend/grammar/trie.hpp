@@ -11,6 +11,7 @@ struct TrieEdge {
     Token::Kind token;
     Rule::ID rule;
     usize child;
+    Token::Kind split_from{Token::Kind::none};
 };
 
 struct TrieNode {

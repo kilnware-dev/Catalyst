@@ -1,0 +1,95 @@
+#pragma once
+
+#include "core/diagnostic.hpp"
+#include "frontend/ast/context.hpp"
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/new.hpp"
+#include "frontend/ast/expr/result_dispatch.hpp"
+#include "frontend/source_registration.hpp"
+#include "intermediate/expression_lowering.hpp"
+#include "intermediate/function_instance.hpp"
+#include "intermediate/lvalue_lowering.hpp"
+#include "intermediate/instantiation/instantiator.hpp"
+#include "intermediate/program.hpp"
+#include "intermediate/type_resolution.hpp"
+
+#include <span>
+#include <vector>
+
+namespace intermediate {
+
+using instantiation::CanonicalType;
+using instantiation::InstanceKey;
+using instantiation::InstanceRequest;
+using instantiation::Instantiator;
+using instantiation::TemplateArgument;
+
+class ast_lowerer {
+public:
+    ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFileTable& sources,
+                core::Diagnostics& diagnostics, intermediate::instantiation::Instantiator& instantiator,
+                Program& program);
+
+    core::Result<Program> lower();
+
+private:
+    friend struct ClassInstance;
+
+    frontend::ast::ast_context& context;
+    frontend::SourceFileTable& sources;
+    core::Diagnostics& diagnostics;
+    intermediate::instantiation::Instantiator& instantiator;
+    Program& program;
+    std::vector<Function::ID> instance_to_function;
+    ClassInstanceSlots instance_to_class;
+
+    Function::ID ensure_function_slot(intermediate::instantiation::InstanceRequest::ID request);
+    core::Result<void> lower_instance(intermediate::instantiation::InstanceRequest::ID request);
+    core::Result<void> lower_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
+    core::Result<void> lower_for_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
+    core::Result<void> lower_while_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
+    core::Result<void> lower_object_construction(FunctionBuild& build,
+        const frontend::ast::decl::Variable& variable, Type type, SourceSpan span);
+    core::Result<Value::ID> lower_class_constructor_call(FunctionBuild& build,
+        const frontend::ast::expr::Call& call, SourceSpan span);
+    core::Result<Value::ID> lower_member_call(FunctionBuild& build,
+        const frontend::ast::expr::Call& call, SourceSpan span);
+    core::Result<Value::ID> lower_value_initialization(FunctionBuild& build, Type type, SourceSpan span);
+    core::Result<Value::ID> lower_placement_construction(FunctionBuild& build,
+        const frontend::ast::expr::New& construction, SourceSpan span);
+    core::Result<Value::ID> lower_result_dispatch(FunctionBuild& build,
+        const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span);
+    core::Result<Value::ID> lower_result_payload(FunctionBuild& build, Value::ID result,
+        Type result_type, usize alternative_index, SourceSpan span);
+    core::Result<void> propagate_result_alternative(FunctionBuild& build, Value::ID result,
+        Type result_type, usize alternative_index, SourceSpan span);
+    core::Result<Value::ID> lower_expression(FunctionBuild& build, frontend::ast::Expression::ID expression,
+                                             Type expected = Type{});
+    core::Result<LValue> lower_lvalue(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    core::Result<Value::ID> allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
+                                           Value::ID initial_value, SourceSpan span);
+    core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
+                                                                  const frontend::ast::expr::Call& call,
+                                                                  std::span<const Type> argument_types);
+    core::Result<Type> resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
+    core::Result<Type> resolve_function_result(const frontend::ast::decl::Function& declaration,
+        TypeSubstitution substitution, SourceSpan use_span);
+    core::Result<Type> materialize_type(const intermediate::instantiation::CanonicalType& type, SourceSpan use_span);
+    core::Result<usize> size_of_type(Type type, SourceSpan use_span) const;
+    core::Result<usize> alignment_of_type(Type type, SourceSpan use_span) const;
+    Type builtin_type(frontend::Token::Kind type, u32 pointer_depth = 0) const;
+    frontend::Token::Kind builtin_kind(Type type) const;
+    bool is_integer_type(Type type) const;
+    bool is_void_type(Type type) const;
+    Class::ID ensure_class_slot(intermediate::instantiation::InstanceRequest::ID request);
+    intermediate::instantiation::CanonicalType canonical_type(Type type) const;
+    Value::ID make_value(FunctionBuild& build, Type type, SourceSpan span);
+    void append_instruction(FunctionBuild& build, Function::Instruction instruction);
+    Function::BasicBlock::ID add_block(FunctionBuild& build);
+    bool declaration_is_visible(frontend::ast::Declaration::ID declaration, frontend::SourceFile::ID use_file,
+                                usize use_offset) const;
+    const frontend::ast::decl::Function& function(frontend::ast::decl::Function::ID id) const;
+    frontend::ast::decl::Function& function(frontend::ast::decl::Function::ID id);
+};
+
+} // namespace intermediate

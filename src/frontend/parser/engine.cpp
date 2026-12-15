@@ -5,13 +5,14 @@
 #include <stdexcept>
 #include <utility>
 
-namespace frontend::parser {
+namespace frontend {
 
     using namespace frontend::grammar;
 
-    static usize number(forest_node::ID id) { return id ? id.index() + 1 : 0; }
+    usize engine::number(forest_node::ID id) { return id ? id.index() + 1 : 0; }
 
     engine::engine(const Grammar& grammar, const TokenBuffer& tokens, usize start) : grammar(grammar), tokens(tokens) {
+        result.forest.token_count = tokens.size();
         stack.push_back({{}, 0, start, {}, {}});
     }
 
@@ -22,7 +23,6 @@ namespace frontend::parser {
 
         for (usize i = 0; i < grammar.size(); ++i) {
             const auto& p = grammar.get(Production::ID{static_cast<u32>(i + 1)});
-
             for (const auto& symbol : p.symbols) {
                 if (symbol.kind == SymbolKind::Rule && (!symbol.rule || grammar.productions_for(symbol.rule).empty())) {
                     throw std::invalid_argument("undefined grammar rule");
@@ -33,7 +33,6 @@ namespace frontend::parser {
         for (auto p : grammar.productions_for(start_rule)) {
             add({p, 0, 0, start, {}});
         }
-
         while (!pending.empty()) {
             descriptor d = pending.pop();
             const auto& p = grammar.get(d.production);
@@ -46,11 +45,31 @@ namespace frontend::parser {
             const auto& symbol = p.symbols[d.offset];
 
             if (symbol.kind == SymbolKind::Token) {
-                if (d.position < tokens.size() && tokens[d.position].kind == symbol.token) {
-                    auto terminal = intern(0, static_cast<usize>(symbol.token), 0, d.position, d.position + 1);
+                const bool is_split = d.position > tokens.size();
+                const auto location = result.forest.position(d.position);
+                const bool has_token = location.token_index < tokens.size();
+                const Token::Kind actual = !has_token ? Token::Kind::none : is_split
+                    ? result.forest.split_positions.at(d.position - tokens.size() - 1).remainder
+                    : tokens[location.token_index].kind;
+                bool matched = false;
+
+                if (has_token && actual == symbol.token) {
+                    const usize next = location.token_index + 1;
+                    auto terminal = intern(0, static_cast<usize>(symbol.token), 0, d.position, next);
                     auto prefix = combine(d.production, d.offset + 1, d.prefix, terminal);
-                    add({d.production, d.offset + 1, d.stack, d.position + 1, prefix});
-                } else {
+                    add({d.production, d.offset + 1, d.stack, next, prefix});
+                    matched = true;
+                }
+
+                if (!is_split && has_token && symbol.split_from != Token::Kind::none && actual == symbol.split_from) {
+                    const usize next = split(location.token_index, symbol.token);
+                    auto terminal = intern(0, static_cast<usize>(symbol.token), 0, d.position, next);
+                    auto prefix = combine(d.production, d.offset + 1, d.prefix, terminal);
+                    add({d.production, d.offset + 1, d.stack, next, prefix});
+                    matched = true;
+                }
+
+                if (!matched) {
                     fail(d.position, symbol.token);
                 }
             } else {
@@ -109,11 +128,30 @@ namespace frontend::parser {
         return parent;
     }
 
-    void engine::fail(usize at, Token::Kind kind) {
-        if (!result.failure || at > result.failure->token_index) {
-            result.failure = parse_failure{at, {}};
+    usize engine::split(usize token_index, Token::Kind remainder) {
+        const auto key = std::make_pair(token_index, remainder);
+        const auto found = split_positions.find(key);
+        if (found != split_positions.end()) {
+            return found->second;
         }
-        if (at == result.failure->token_index) {
+
+        if (result.forest.split_positions.size() >= std::numeric_limits<usize>::max() - tokens.size() - 1) {
+            throw std::overflow_error("split position limit exceeded");
+        }
+
+        const usize position = tokens.size() + 1 + result.forest.split_positions.size();
+        result.forest.split_positions.push_back({token_index, remainder});
+        split_positions.emplace(key, position);
+        return position;
+    }
+
+    void engine::fail(usize at, Token::Kind kind) {
+        const auto location = result.forest.position(at);
+        const auto current = std::make_pair(location.token_index, location.byte_offset);
+        if (!result.failure || current > std::make_pair(result.failure->token_index, result.failure->byte_offset)) {
+            result.failure = parse_failure{location.token_index, {}, location.byte_offset};
+        }
+        if (current == std::make_pair(result.failure->token_index, result.failure->byte_offset)) {
             auto& expected = result.failure->expected;
             if (std::find(expected.begin(), expected.end(), kind) == expected.end()) {
                 expected.push_back(kind);
@@ -178,4 +216,4 @@ namespace frontend::parser {
         }
     }
 
-} // namespace frontend::parser
+} // namespace frontend

@@ -1,0 +1,73 @@
+#pragma once
+
+#include "intermediate/type.hpp"
+
+#include <string>
+#include <vector>
+
+namespace intermediate {
+
+struct Function {
+    using ID = identifier<Function>;
+
+    struct Parameter {
+        Type type;
+        IdentifierTable::Symbol name;
+        SourceSpan span;
+    };
+
+    struct Instruction {
+        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, Parameter, Call, Binary, Conversion,
+                                Allocate, Load, Store, FieldAddress, PointerOffset, MakeResult,
+                                ResultAlternativeCheck, ResultPayload };
+        enum class ConversionKind : u08 { Identity, NumericPromotion, Explicit };
+
+        Kind kind{Kind::Integer};
+        Value::ID result;
+        Type type;
+        SourceSpan span;
+        std::string integer;
+        bool boolean{};
+        std::string string_literal;
+        usize parameter_index{};
+        usize field_index{};
+        usize result_alternative_index{};
+        Function::ID callee;
+        std::vector<Value::ID> arguments;
+        frontend::Token::Kind operation{frontend::Token::Kind::none};
+        ConversionKind conversion{ConversionKind::Identity};
+        Type operand_type;
+    };
+
+    struct BasicBlock {
+        using ID = identifier<BasicBlock>;
+
+        struct Terminator {
+            enum class Kind : u08 { None, Return, Branch, ConditionalBranch, Unreachable };
+
+            Kind kind{Kind::None};
+            Value::ID value;
+            Value::ID condition;
+            ID target;
+            ID alternate_target;
+            SourceSpan span;
+        };
+
+        ID id;
+        std::vector<Instruction> instructions;
+        Terminator terminator;
+    };
+
+    ID id;
+    frontend::ast::Declaration::ID declaration;
+    IdentifierTable::Symbol name;
+    Type return_type{};
+    std::vector<Parameter> parameters;
+    std::vector<BasicBlock> blocks;
+    SourceSpan span;
+    bool has_return{};
+    bool exported{};
+    bool external{};
+};
+
+} // namespace intermediate

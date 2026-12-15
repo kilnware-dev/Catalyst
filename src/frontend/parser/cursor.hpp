@@ -1,12 +1,11 @@
 #pragma once
 
-#include "frontend/token.hpp"
+#include "core/types.hpp"
 
-namespace frontend::parser {
+namespace frontend {
 
-struct Cursor {
-    const TokenBuffer& tokens;
-    usize position;
+struct cursor {
+    usize position{};
 };
 
-} // namespace frontend::parser
+} // namespace frontend

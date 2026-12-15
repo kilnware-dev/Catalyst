@@ -1,0 +1,8 @@
+fn consume(usize value) -> usize {
+    return value;
+}
+
+fn main() -> i32 {
+    consume(123);
+    return 0;
+}

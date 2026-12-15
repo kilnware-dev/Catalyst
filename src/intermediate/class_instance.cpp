@@ -1,0 +1,57 @@
+#include "intermediate/program.hpp"
+#include "intermediate/ast_lowerer.hpp"
+
+#include <string>
+#include <utility>
+
+namespace intermediate {
+
+core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::ID request) {
+    const InstanceRequest queued = lowerer.instantiator.get(request);
+    const auto& declarations = lowerer.context.declarations.pool<frontend::ast::decl::Class>();
+    if (!queued.key.declaration.index) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, {},
+                                           "class instance has no declaration identity"});
+    }
+
+    const usize declaration_index = queued.key.declaration.index.index();
+    if (declaration_index >= declarations.size()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, {},
+            "class instance declaration index " + std::to_string(declaration_index) +
+            " is outside the AST class table of size " + std::to_string(declarations.size())});
+    }
+
+    const frontend::ast::decl::Class& declaration = declarations[declaration_index];
+    const auto& template_parameters = lowerer.context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+    if (queued.key.template_arguments.size() != template_parameters.size()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
+                                           "incorrect template argument count for class instance"});
+    }
+
+    const Class::ID class_id = lowerer.ensure_class_slot(request);
+    ClassDefinition definition{};
+    definition.id = class_id;
+    definition.declaration = {lowerer.context.declarations.kind<frontend::ast::decl::Class>(),
+                              queued.key.declaration.index, declaration.span};
+    definition.name = declaration.name;
+    definition.template_arguments = queued.key.template_arguments;
+    definition.span = declaration.span;
+    definition.exported = declaration.exported;
+    definition.fields.reserve(declaration.fields.size());
+    definition.methods = declaration.methods;
+
+    for (const frontend::ast::decl::Class::Field& field : declaration.fields) {
+        auto type = lowerer.resolve_type(field.type, TypeSubstitution{queued.key.template_arguments, template_parameters, declaration.id}, field.span);
+        if (!type) {
+            return std::unexpected(type.error());
+        }
+
+        definition.fields.push_back({field.name, *type, field.span});
+    }
+
+    lowerer.program.classes.at(class_id.index()) = std::move(definition);
+    return {};
+}
+
+} // namespace intermediate
+

@@ -3,6 +3,7 @@
 #include "core/identifier.hpp"
 #include "core/identifier_table.hpp"
 #include "frontend/ast/decl/declaration.hpp"
+#include "frontend/ast/expr/expression.hpp"
 #include "frontend/ast/stmt/statement.hpp"
 #include "frontend/ast/type/type.hpp"
 #include "frontend/parser/capture.hpp"
@@ -16,7 +17,19 @@ class ast_builder;
 struct TemplateParameterList {
     using ID = identifier<TemplateParameterList>;
 
-    std::vector<IdentifierTable::Symbol> names;
+    struct Parameter {
+        enum class Kind : u08 { Type, Value };
+
+        Kind kind{Kind::Type};
+        IdentifierTable::Symbol name;
+        Type::ID value_type;
+        Type::ID default_type;
+        SourceSpan span;
+    };
+
+    std::vector<Parameter> parameters;
+
+    static void register_grammar(frontend::grammar::Grammar& grammar);
 };
 
 struct ParameterList {
@@ -41,28 +54,42 @@ struct Constraint {
     usize payload_index;
 };
 
-enum class FunctionOrigin : u08 {
-    Ordinary,
-    Template
-};
 } // namespace frontend::ast
 
 namespace frontend::ast::decl {
 
+struct Class;
+
 struct Function {
     using ID = identifier<Function>;
 
+    struct ConstructorInitializer {
+        IdentifierTable::Symbol member;
+        Expression::ID expression;
+        SourceSpan span;
+    };
+
+    enum class Kind : u08 { Ordinary, Constructor, Destructor, Operator };
+
     ID id;
+    identifier<Class> owner_class;
+    Kind kind{Kind::Ordinary};
     IdentifierTable::Symbol name;
     TemplateParameterList::ID template_parameters;
     ParameterList::ID parameters;
     Type::ID return_type;
+    std::vector<Type::ID> return_alternatives;
     Constraint::ID explicit_constraint;
     Statement::ID body;
-    FunctionOrigin origin;
+    std::vector<ConstructorInitializer> constructor_initializers;
+    bool has_receiver{};
+    bool receiver_mutable{};
+    bool exported{};
+    bool external{};
+    SourceSpan span;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Declaration::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Declaration::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::decl

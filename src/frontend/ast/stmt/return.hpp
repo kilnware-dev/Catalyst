@@ -12,10 +12,10 @@ class ast_builder;
 namespace frontend::ast::stmt {
 
 struct Return {
-    Expression::ID expression;
+    frontend::ast::Expression::ID expression;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Statement::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Statement::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::stmt

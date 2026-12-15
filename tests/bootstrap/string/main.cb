@@ -1,0 +1,7 @@
+include "../../../new/std/std.cb";
+import <std>;
+
+fn main() -> i32 {
+    std::string value;
+    return 0;
+}

@@ -17,9 +17,11 @@ struct Call {
     IdentifierTable::Symbol source_name;
     decl::FunctionInstance::ID callee;
     std::vector<Expression::ID> arguments;
+    Expression::ID receiver;
+    bool mutable_receiver{};
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Expression::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Expression::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::expr

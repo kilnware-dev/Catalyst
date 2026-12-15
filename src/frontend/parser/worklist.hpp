@@ -6,7 +6,7 @@
 #include <set>
 #include <tuple>
 
-namespace frontend::parser {
+namespace frontend {
 
 class worklist {
 public:
@@ -30,4 +30,4 @@ private:
     std::set<std::tuple<usize, usize, usize, usize, usize>> seen;
 };
 
-} // namespace frontend::parser
+} // namespace frontend

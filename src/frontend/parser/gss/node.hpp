@@ -4,7 +4,7 @@
 
 #include <vector>
 
-namespace frontend::parser {
+namespace frontend {
 
 struct gss_node {
     grammar::Production::ID return_production;
@@ -14,4 +14,4 @@ struct gss_node {
     std::vector<gss_completion> completions;
 };
 
-} // namespace frontend::parser
+} // namespace frontend

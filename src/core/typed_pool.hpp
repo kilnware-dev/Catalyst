@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 #include "core/source_span.hpp"
 
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -32,18 +33,18 @@ public:
     }
 
     template <typename T>
-    std::vector<T>& pool() {
+    std::deque<T>& pool() {
         return std::get<type_index<T>()>(pools);
     }
 
     template <typename T>
-    const std::vector<T>& pool() const {
+    const std::deque<T>& pool() const {
         return std::get<type_index<T>()>(pools);
     }
 
     template <typename T, typename... Arguments>
     ID emplace(SourceSpan span, Arguments&&... arguments) {
-        std::vector<T>& storage = pool<T>();
+        std::deque<T>& storage = pool<T>();
         if (storage.size() >= std::numeric_limits<u32>::max()) {
             throw std::overflow_error("AST payload pool exhausted");
         }
@@ -82,7 +83,7 @@ private:
         }
     }
 
-    std::tuple<std::vector<Payloads>...> pools;
+    std::tuple<std::deque<Payloads>...> pools;
 };
 
 } // namespace core

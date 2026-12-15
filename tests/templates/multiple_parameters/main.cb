@@ -1,0 +1,10 @@
+template<typename first_t, typename second_t>
+fn select_first(first_t first, second_t second) -> first_t {
+    return first;
+}
+
+fn main() -> i32 {
+    i32 first = 67;
+    i32 second = 1;
+    return select_first(first, second);
+}

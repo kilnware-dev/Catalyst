@@ -1,0 +1,779 @@
+#include "intermediate/ast_lowerer.hpp"
+
+#include "frontend/ast/decl/class.hpp"
+#include "frontend/ast/decl/function.hpp"
+#include "frontend/ast/decl/variable.hpp"
+#include "frontend/ast/expr/call.hpp"
+#include "frontend/ast/expr/reference.hpp"
+
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace intermediate {
+
+core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild& build,
+    const frontend::ast::expr::Call& call_expression, SourceSpan span) {
+    const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
+    const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
+    frontend::ast::decl::Class::ID selected_class{};
+
+    for (usize index = 0; index < declarations.size(); ++index) {
+        const auto& declaration = declarations[index];
+        if (declaration.name != call_expression.source_name) {
+            continue;
+        }
+
+        const frontend::ast::Declaration::ID declaration_id{
+            class_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, declaration.span};
+        if (!declaration_is_visible(declaration_id, span.file, span.offset)) {
+            continue;
+        }
+
+        if (selected_class) {
+            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                               "class name is ambiguous in this lookup environment"});
+        }
+
+        selected_class = frontend::ast::decl::Class::ID{static_cast<u32>(index + 1)};
+    }
+
+    if (!selected_class) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "no visible class or function matches this call"});
+    }
+
+    const auto& declaration = declarations.at(selected_class.index());
+    const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+    if (!class_parameters.empty()) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "class template construction requires explicit type arguments"});
+    }
+
+    InstanceKey class_key{};
+    class_key.declaration = {class_kind,
+        frontend::ast::Declaration::Index{static_cast<u32>(selected_class.index() + 1)}};
+    class_key.definition_lookup = {declaration.span.file, declaration.span.offset};
+    const auto [class_request, class_inserted] = instantiator.request(std::move(class_key));
+    static_cast<void>(class_inserted);
+    const Class::ID class_id = ensure_class_slot(class_request);
+    const Type object_type{class_id, 0};
+
+    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    std::vector<frontend::ast::decl::Function::ID> constructors;
+    for (frontend::ast::decl::Function::ID method_id : declaration.methods) {
+        const auto& method = functions.at(method_id.index());
+        if (method.kind != frontend::ast::decl::Function::Kind::Constructor || !method.parameters) {
+            continue;
+        }
+        if (context.parameter_lists.at(method.parameters.index()).types.size() == call_expression.arguments.size()) {
+            constructors.push_back(method_id);
+        }
+    }
+
+    if (constructors.empty()) {
+        if (call_expression.arguments.empty()) {
+            return lower_value_initialization(build, object_type, span);
+        }
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+            "no constructor of '" + std::string{sources.identifier_table().find(declaration.name)} +
+            "' accepts " + std::to_string(call_expression.arguments.size()) + " argument(s)"});
+    }
+    if (constructors.size() != 1) {
+        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                           "constructor selection is ambiguous"});
+    }
+
+    const auto& constructor = functions.at(constructors.front().index());
+    const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
+    if (!constructor_parameters.empty()) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "constructor template deduction is not implemented yet"});
+    }
+
+    Type address_type = object_type;
+    ++address_type.pointer_depth;
+    const Value::ID address = make_value(build, address_type, span);
+    Function::Instruction allocation{};
+    allocation.kind = Function::Instruction::Kind::Allocate;
+    allocation.result = address;
+    allocation.type = address_type;
+    allocation.operand_type = object_type;
+    allocation.span = span;
+    append_instruction(build, std::move(allocation));
+
+    std::vector<Value::ID> arguments;
+    arguments.reserve(call_expression.arguments.size() + 1);
+    arguments.push_back(address);
+    const auto& parameter_list = context.parameter_lists.at(constructor.parameters.index());
+    for (usize index = 0; index < call_expression.arguments.size(); ++index) {
+        auto parameter_type = resolve_type(parameter_list.types[index],
+            TypeSubstitution{{}, {}, constructor.owner_class}, constructor.span);
+        if (!parameter_type) {
+            return std::unexpected(parameter_type.error());
+        }
+
+        auto argument = lower_expression(build, call_expression.arguments[index], *parameter_type);
+        if (!argument) {
+            return std::unexpected(argument.error());
+        }
+        arguments.push_back(*argument);
+    }
+
+    InstanceKey function_key{};
+    function_key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
+    function_key.owner_arguments = {};
+    function_key.definition_lookup = {constructor.span.file, constructor.span.offset};
+    const auto [function_request, function_inserted] = instantiator.request(std::move(function_key));
+    static_cast<void>(function_inserted);
+
+    Function::Instruction call{};
+    call.kind = Function::Instruction::Kind::Call;
+    call.type = builtin_type(frontend::Token::Kind::kw_void);
+    call.span = span;
+    call.callee = ensure_function_slot(function_request);
+    call.arguments = std::move(arguments);
+    append_instruction(build, std::move(call));
+
+    const Value::ID result = make_value(build, object_type, span);
+    Function::Instruction load{};
+    load.kind = Function::Instruction::Kind::Load;
+    load.result = result;
+    load.type = object_type;
+    load.span = span;
+    load.arguments.push_back(address);
+    append_instruction(build, std::move(load));
+    return result;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& build, Type type, SourceSpan span) {
+    if (type.pointer_depth > 0) {
+        const Value::ID result = make_value(build, type, span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::NullPointer;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = span;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+
+    const ClassDefinition* definition = program.find(type.class_type);
+    if (definition == nullptr || definition->result_type || is_void_type(type)) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "type cannot be value-initialized"});
+    }
+
+    if (definition->builtin_type != frontend::Token::Kind::none) {
+        const Value::ID result = make_value(build, type, span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::ZeroInitialize;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = span;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+
+    const usize class_index = definition->declaration.index.index();
+    const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+    if (class_index >= class_declarations.size()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "value-initialized class has an invalid source declaration"});
+    }
+    const frontend::ast::decl::Class& class_declaration = class_declarations[class_index];
+    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    std::vector<frontend::ast::decl::Function::ID> constructors;
+    for (frontend::ast::decl::Function::ID method_id : definition->methods) {
+        const frontend::ast::decl::Function& method = functions.at(method_id.index());
+        const auto& parameters = context.parameter_lists.at(method.parameters.index());
+        const auto& template_parameters = context.template_parameter_lists.at(method.template_parameters.index()).parameters;
+        if (method.kind == frontend::ast::decl::Function::Kind::Constructor && parameters.types.empty() &&
+            template_parameters.empty()) {
+            constructors.push_back(method_id);
+        }
+    }
+    if (constructors.empty()) {
+        const Value::ID result = make_value(build, type, span);
+        Function::Instruction instruction{};
+        instruction.kind = Function::Instruction::Kind::ZeroInitialize;
+        instruction.result = result;
+        instruction.type = type;
+        instruction.span = span;
+        append_instruction(build, std::move(instruction));
+        return result;
+    }
+    if (constructors.size() != 1) {
+        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                           "default constructor selection is ambiguous"});
+    }
+
+    const frontend::ast::decl::Function::ID constructor_id = constructors.front();
+    const frontend::ast::decl::Function& constructor = functions.at(constructor_id.index());
+    Type address_type = type;
+    ++address_type.pointer_depth;
+    const Value::ID address = make_value(build, address_type, span);
+    Function::Instruction allocation{};
+    allocation.kind = Function::Instruction::Kind::Allocate;
+    allocation.result = address;
+    allocation.type = address_type;
+    allocation.operand_type = type;
+    allocation.span = span;
+    append_instruction(build, std::move(allocation));
+
+    InstanceKey key{};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
+    key.owner_arguments = definition->template_arguments;
+    key.definition_lookup = {constructor.span.file, constructor.span.offset};
+    const auto [request, inserted] = instantiator.request(std::move(key));
+    static_cast<void>(inserted);
+
+    Function::Instruction call{};
+    call.kind = Function::Instruction::Kind::Call;
+    call.type = builtin_type(frontend::Token::Kind::kw_void);
+    call.span = span;
+    call.callee = ensure_function_slot(request);
+    call.arguments.push_back(address);
+    append_instruction(build, std::move(call));
+
+    const Value::ID result = make_value(build, type, span);
+    Function::Instruction load{};
+    load.kind = Function::Instruction::Kind::Load;
+    load.result = result;
+    load.type = type;
+    load.span = span;
+    load.arguments.push_back(address);
+    append_instruction(build, std::move(load));
+    return result;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild& build,
+    const frontend::ast::expr::New& construction, SourceSpan span) {
+    auto type = resolve_type(construction.type,
+        TypeSubstitution{build.template_arguments, build.template_parameters, build.owner_class}, span);
+    if (!type) {
+        return std::unexpected(type.error());
+    }
+    if (type->pointer_depth == std::numeric_limits<u32>::max()) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "constructed type pointer depth exceeds the representable range"});
+    }
+
+    Type storage_type = *type;
+    ++storage_type.pointer_depth;
+    auto storage = lower_expression(build, construction.storage, storage_type);
+    if (!storage) {
+        return std::unexpected(storage.error());
+    }
+    if (build.value_types.at(*storage) != storage_type) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, construction.storage.span,
+                                           "placement storage has the wrong pointer type"});
+    }
+
+    const ClassDefinition* definition = program.find(type->class_type);
+    if (definition == nullptr || definition->result_type || is_void_type(*type)) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "placement construction requires an object type"});
+    }
+
+    if (definition->builtin_type != frontend::Token::Kind::none) {
+        if (construction.arguments.size() > 1) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                               "built-in value construction accepts at most one argument"});
+        }
+        core::Result<Value::ID> value = construction.arguments.empty()
+            ? lower_value_initialization(build, *type, span)
+            : lower_expression(build, construction.arguments.front(), *type);
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = *type;
+        store.span = span;
+        store.arguments = {*storage, *value};
+        append_instruction(build, std::move(store));
+        return *storage;
+    }
+
+    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    std::vector<frontend::ast::decl::Function::ID> constructors;
+    for (frontend::ast::decl::Function::ID method_id : definition->methods) {
+        const frontend::ast::decl::Function& method = functions.at(method_id.index());
+        if (method.kind != frontend::ast::decl::Function::Kind::Constructor ||
+            context.parameter_lists.at(method.parameters.index()).types.size() != construction.arguments.size() ||
+            !context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) {
+            continue;
+        }
+        constructors.push_back(method_id);
+    }
+    if (constructors.empty()) {
+        if (construction.arguments.empty()) {
+            auto value = lower_value_initialization(build, *type, span);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            Function::Instruction store{};
+            store.kind = Function::Instruction::Kind::Store;
+            store.type = *type;
+            store.span = span;
+            store.arguments = {*storage, *value};
+            append_instruction(build, std::move(store));
+            return *storage;
+        }
+        const usize class_index = definition->declaration.index.index();
+        const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+        const std::string class_name = class_index < classes.size()
+            ? std::string{sources.identifier_table().find(classes[class_index].name)}
+            : std::string{"<unknown>"};
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+            "no constructor of '" + class_name + "' accepts " +
+            std::to_string(construction.arguments.size()) + " argument(s)"});
+    }
+    if (constructors.size() != 1) {
+        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                           "placement constructor selection is ambiguous"});
+    }
+
+    const frontend::ast::decl::Function::ID constructor_id = constructors.front();
+    const frontend::ast::decl::Function& constructor = functions.at(constructor_id.index());
+    const usize class_index = definition->declaration.index.index();
+    const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+    const frontend::ast::decl::Class& owner = classes.at(class_index);
+    const auto& owner_parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+    std::vector<TemplateArgument> arguments_for_substitution = definition->template_arguments;
+    std::vector<frontend::ast::TemplateParameterList::Parameter> parameters_for_substitution = owner_parameters;
+    const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
+    parameters_for_substitution.insert(parameters_for_substitution.end(),
+        constructor_parameters.begin(), constructor_parameters.end());
+    const auto& parameter_list = context.parameter_lists.at(constructor.parameters.index());
+    std::vector<Value::ID> arguments;
+    arguments.reserve(construction.arguments.size() + 1);
+    arguments.push_back(*storage);
+    for (usize index = 0; index < construction.arguments.size(); ++index) {
+        auto parameter_type = resolve_type(parameter_list.types[index],
+            TypeSubstitution{arguments_for_substitution, parameters_for_substitution, owner.id}, constructor.span);
+        if (!parameter_type) {
+            return std::unexpected(parameter_type.error());
+        }
+        auto argument = lower_expression(build, construction.arguments[index], *parameter_type);
+        if (!argument) {
+            return std::unexpected(argument.error());
+        }
+        if (build.value_types.at(*argument) != *parameter_type) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, construction.arguments[index].span,
+                                               "constructor argument has the wrong type"});
+        }
+        arguments.push_back(*argument);
+    }
+
+    InstanceKey key{};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
+    key.owner_arguments = definition->template_arguments;
+    key.definition_lookup = {constructor.span.file, constructor.span.offset};
+    const auto [request, inserted] = instantiator.request(std::move(key));
+    static_cast<void>(inserted);
+
+    Function::Instruction call{};
+    call.kind = Function::Instruction::Kind::Call;
+    call.type = builtin_type(frontend::Token::Kind::kw_void);
+    call.span = span;
+    call.callee = ensure_function_slot(request);
+    call.arguments = std::move(arguments);
+    append_instruction(build, std::move(call));
+    return *storage;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
+    const frontend::ast::expr::Call& call_expression, SourceSpan span) {
+    auto receiver_value = lower_expression(build, call_expression.receiver);
+    if (!receiver_value) {
+        return std::unexpected(receiver_value.error());
+    }
+
+    const Type receiver_type = build.value_types.at(*receiver_value);
+    if (receiver_type.pointer_depth > 1) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "member calls require an object or a single-level object pointer"});
+    }
+
+    Value::ID receiver_argument = *receiver_value;
+    if (receiver_type.pointer_depth == 0) {
+        const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
+        if (call_expression.receiver.kind != reference_kind) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                               "member call receiver is not an addressable object"});
+        }
+
+        const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(call_expression.receiver);
+        receiver_argument = {};
+        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() && !receiver_argument; ++scope) {
+            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
+                if (binding->name == reference.name) {
+                    receiver_argument = binding->address;
+                    break;
+                }
+            }
+        }
+        if (!receiver_argument) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                               "member call receiver has no addressable storage"});
+        }
+    }
+
+    const ClassDefinition* receiver_class = program.find(receiver_type.class_type);
+    if (receiver_class == nullptr || receiver_class->builtin_type != frontend::Token::Kind::none ||
+        receiver_class->result_type) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "member call receiver is not a class object"});
+    }
+
+    const usize class_index = receiver_class->declaration.index.index();
+    const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+    if (class_index >= class_declarations.size()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "member call receiver has an invalid class declaration"});
+    }
+
+    const frontend::ast::decl::Class& owner = class_declarations[class_index];
+    const auto& owner_parameters = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+    const TypeSubstitution owner_substitution{receiver_class->template_arguments, owner_parameters, owner.id};
+    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    const auto& call_arguments = call_expression.arguments;
+    const auto integer_kind = context.expressions.kind<frontend::ast::expr::Integer>();
+    const auto nullptr_kind = context.expressions.kind<frontend::ast::expr::Nullptr>();
+
+    struct MethodCandidate {
+        frontend::ast::decl::Function::ID declaration;
+        std::vector<Type> parameter_types;
+    };
+
+    std::vector<Value::ID> argument_values(call_arguments.size());
+    std::vector<Type> argument_types(call_arguments.size());
+    std::vector<bool> deferred_arguments(call_arguments.size());
+    for (usize index = 0; index < call_arguments.size(); ++index) {
+        const auto argument = call_arguments[index];
+        if (argument.kind == integer_kind || argument.kind == nullptr_kind) {
+            deferred_arguments[index] = true;
+            continue;
+        }
+
+        auto value = lower_expression(build, argument);
+        if (!value) {
+            return std::unexpected(value.error());
+        }
+        argument_values[index] = *value;
+        argument_types[index] = build.value_types.at(*value);
+    }
+
+    std::vector<MethodCandidate> candidates;
+    const std::string_view requested_name{sources.identifier_table().find(call_expression.source_name)};
+    usize same_name_count = 0;
+    usize receiver_method_count = 0;
+    usize matching_arity_count = 0;
+    usize rejected_type_count = 0;
+    for (frontend::ast::decl::Function::ID method_id : receiver_class->methods) {
+        const frontend::ast::decl::Function& method = functions.at(method_id.index());
+        const std::string_view declared_name{sources.identifier_table().find(method.name)};
+        const std::string qualified_suffix = "::" + std::string{requested_name};
+        const bool same_name = declared_name == requested_name || declared_name.ends_with(qualified_suffix);
+        if (!same_name) {
+            continue;
+        }
+        ++same_name_count;
+        if (!method.has_receiver ||
+            method.kind == frontend::ast::decl::Function::Kind::Constructor ||
+            method.kind == frontend::ast::decl::Function::Kind::Destructor ||
+            (method.receiver_mutable && !call_expression.mutable_receiver)) {
+            continue;
+        }
+        ++receiver_method_count;
+
+        const auto& method_template_parameters = context.template_parameter_lists.at(method.template_parameters.index()).parameters;
+        if (!method_template_parameters.empty()) {
+            continue;
+        }
+
+        const auto& parameters = context.parameter_lists.at(method.parameters.index());
+        if (parameters.types.size() != call_arguments.size()) {
+            continue;
+        }
+        ++matching_arity_count;
+
+        MethodCandidate candidate{};
+        candidate.declaration = method_id;
+        bool matches = true;
+        for (usize index = 0; index < parameters.types.size(); ++index) {
+            auto parameter_type = resolve_type(parameters.types[index], owner_substitution, method.span);
+            if (!parameter_type) {
+                return std::unexpected(parameter_type.error());
+            }
+            if (deferred_arguments[index]) {
+                if (call_arguments[index].kind == integer_kind && !is_integer_type(*parameter_type)) {
+                    matches = false;
+                }
+                if (call_arguments[index].kind == nullptr_kind && parameter_type->pointer_depth == 0) {
+                    matches = false;
+                }
+            } else if (argument_types[index] != *parameter_type) {
+                matches = false;
+            }
+            candidate.parameter_types.push_back(*parameter_type);
+        }
+        if (matches) {
+            candidates.push_back(std::move(candidate));
+        } else {
+            ++rejected_type_count;
+        }
+    }
+
+    if (candidates.empty()) {
+        const std::string class_name{sources.identifier_table().find(owner.name)};
+        const std::string method_name{sources.identifier_table().find(call_expression.source_name)};
+        std::string message = "no visible member function '" + class_name + "::" + method_name +
+                              "' accepts " + std::to_string(call_arguments.size()) + " argument(s)";
+        if (!receiver_class->methods.empty()) {
+            message += "; available methods are ";
+            for (usize index = 0; index < receiver_class->methods.size(); ++index) {
+                if (index != 0) {
+                    message += ", ";
+                }
+                const frontend::ast::decl::Function& method = functions.at(receiver_class->methods[index].index());
+                message += sources.identifier_table().find(method.name);
+                message += "(";
+                message += std::to_string(context.parameter_lists.at(method.parameters.index()).types.size());
+                message += method.has_receiver ? ", receiver" : ", no receiver";
+                if (method.receiver_mutable) {
+                    message += ", mutable";
+                }
+                message += ")";
+            }
+        }
+        message += "; lookup matched " + std::to_string(same_name_count) + " name(s), " +
+                   std::to_string(receiver_method_count) + " receiver method(s), " +
+                   std::to_string(matching_arity_count) + " arity match(es), and rejected " +
+                   std::to_string(rejected_type_count) + " parameter type match(es)";
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
+    }
+    if (candidates.size() != 1) {
+        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                           "member function selection is ambiguous"});
+    }
+
+    MethodCandidate selected = std::move(candidates.front());
+    for (usize index = 0; index < call_arguments.size(); ++index) {
+        if (deferred_arguments[index]) {
+            auto value = lower_expression(build, call_arguments[index], selected.parameter_types[index]);
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+            argument_values[index] = *value;
+        }
+    }
+
+    std::vector<TemplateArgument> result_arguments = receiver_class->template_arguments;
+    std::vector<frontend::ast::TemplateParameterList::Parameter> result_parameters = owner_parameters;
+    const frontend::ast::decl::Function& selected_method = functions.at(selected.declaration.index());
+    const auto& method_template_parameters = context.template_parameter_lists.at(selected_method.template_parameters.index()).parameters;
+    result_parameters.insert(result_parameters.end(), method_template_parameters.begin(), method_template_parameters.end());
+    InstanceKey function_key{};
+    function_key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(selected.declaration.index() + 1)}};
+    function_key.owner_arguments = receiver_class->template_arguments;
+    function_key.definition_lookup = {selected_method.span.file, selected_method.span.offset};
+    const auto [function_request, inserted] = instantiator.request(std::move(function_key));
+    static_cast<void>(inserted);
+
+    auto result_type = resolve_function_result(selected_method,
+        TypeSubstitution{result_arguments, result_parameters, owner.id}, selected_method.span);
+    if (!result_type) {
+        return std::unexpected(result_type.error());
+    }
+
+    const Value::ID result = is_void_type(*result_type)
+        ? Value::ID{} : make_value(build, *result_type, span);
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::Call;
+    instruction.result = result;
+    instruction.type = *result_type;
+    instruction.span = span;
+    instruction.callee = ensure_function_slot(function_request);
+    instruction.arguments.reserve(argument_values.size() + 1);
+    instruction.arguments.push_back(receiver_argument);
+    instruction.arguments.insert(instruction.arguments.end(), argument_values.begin(), argument_values.end());
+    append_instruction(build, std::move(instruction));
+    return result;
+}
+
+core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
+    const frontend::ast::decl::Variable& variable, Type type, SourceSpan span) {
+    std::vector<frontend::ast::Expression::ID> constructor_arguments = variable.constructor_arguments;
+    if (variable.initializer.kind && variable.initializer.index) {
+        constructor_arguments.push_back(variable.initializer);
+    }
+
+    if (type.pointer_depth > 0) {
+        Type address_type = type;
+        if (address_type.pointer_depth == std::numeric_limits<u32>::max()) {
+            return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                               "local pointer depth exceeds the representable range"});
+        }
+        ++address_type.pointer_depth;
+        const Value::ID address = make_value(build, address_type, span);
+        Function::Instruction allocation{};
+        allocation.kind = Function::Instruction::Kind::Allocate;
+        allocation.result = address;
+        allocation.type = address_type;
+        allocation.operand_type = type;
+        allocation.span = span;
+        append_instruction(build, std::move(allocation));
+        build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+        return {};
+    }
+
+    const ClassDefinition* definition = program.find(type.class_type);
+    if (definition == nullptr) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "class type has no registered intermediate definition"});
+    }
+    const std::vector<TemplateArgument> class_arguments = definition->template_arguments;
+    if (definition->builtin_type != frontend::Token::Kind::none) {
+        if (!variable.constructor_arguments.empty()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                               "built-in scalar types do not have class constructors"});
+        }
+        Type address_type = type;
+        ++address_type.pointer_depth;
+        const Value::ID address = make_value(build, address_type, span);
+        Function::Instruction allocation{};
+        allocation.kind = Function::Instruction::Kind::Allocate;
+        allocation.result = address;
+        allocation.type = address_type;
+        allocation.operand_type = type;
+        allocation.span = span;
+        append_instruction(build, std::move(allocation));
+        build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+        return {};
+    }
+
+    if (!definition->declaration.index) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "class type is missing its source declaration"});
+    }
+    const auto& class_declarations = context.declarations.pool<frontend::ast::decl::Class>();
+    const usize class_index = definition->declaration.index.index();
+    if (class_index >= class_declarations.size()) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                                           "class type refers to an invalid source declaration"});
+    }
+    const auto& declaration = class_declarations[class_index];
+
+    std::vector<frontend::ast::decl::Function::ID> constructors;
+    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+    for (frontend::ast::decl::Function::ID method_id : definition->methods) {
+        const auto& method = functions.at(method_id.index());
+        if (method.kind == frontend::ast::decl::Function::Kind::Constructor &&
+            method.parameters && context.parameter_lists.at(method.parameters.index()).types.size() ==
+                constructor_arguments.size()) {
+            constructors.push_back(method_id);
+        }
+    }
+
+    if (constructors.empty()) {
+        if (constructor_arguments.empty()) {
+            auto initial_value = lower_value_initialization(build, type, span);
+            if (!initial_value) {
+                return std::unexpected(initial_value.error());
+            }
+            auto local = allocate_local(build, variable.name, type, *initial_value, span);
+            if (!local) {
+                return std::unexpected(local.error());
+            }
+            return {};
+        }
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+            "no constructor of '" + std::string{sources.identifier_table().find(declaration.name)} +
+            "' accepts " + std::to_string(constructor_arguments.size()) + " argument(s)"});
+    }
+    if (constructors.size() != 1) {
+        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                           "constructor selection is ambiguous"});
+    }
+
+    const auto& constructor = functions.at(constructors.front().index());
+    const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
+    if (!constructor_parameters.empty()) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "method template deduction during construction is not implemented yet"});
+    }
+    const auto& owner_template_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+    std::vector<TemplateArgument> constructor_arguments_for_substitution = class_arguments;
+    std::vector<frontend::ast::TemplateParameterList::Parameter> constructor_parameters_for_substitution = owner_template_parameters;
+    constructor_parameters_for_substitution.insert(constructor_parameters_for_substitution.end(),
+        constructor_parameters.begin(), constructor_parameters.end());
+    const auto& parameter_list = context.parameter_lists.at(constructor.parameters.index());
+
+    Type address_type = type;
+    if (address_type.pointer_depth == std::numeric_limits<u32>::max()) {
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "local pointer depth exceeds the representable range"});
+    }
+    ++address_type.pointer_depth;
+    const Value::ID address = make_value(build, address_type, span);
+    Function::Instruction allocation{};
+    allocation.kind = Function::Instruction::Kind::Allocate;
+    allocation.result = address;
+    allocation.type = address_type;
+    allocation.operand_type = type;
+    allocation.span = span;
+    append_instruction(build, std::move(allocation));
+
+    std::vector<Value::ID> arguments;
+    arguments.reserve(constructor_arguments.size() + 1);
+    arguments.push_back(address);
+    for (usize index = 0; index < constructor_arguments.size(); ++index) {
+        auto parameter_type = resolve_type(parameter_list.types[index],
+            TypeSubstitution{constructor_arguments_for_substitution, constructor_parameters_for_substitution, declaration.id},
+            constructor.span);
+        if (!parameter_type) {
+            return std::unexpected(parameter_type.error());
+        }
+        auto argument = lower_expression(build, constructor_arguments[index], *parameter_type);
+        if (!argument) {
+            return std::unexpected(argument.error());
+        }
+        if (build.value_types.at(*argument) != *parameter_type) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError,
+                constructor_arguments[index].span, "constructor argument has the wrong type"});
+        }
+        arguments.push_back(*argument);
+    }
+
+    InstanceKey key{};
+    key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
+        frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
+    key.owner_arguments = class_arguments;
+    key.definition_lookup = {constructor.span.file, constructor.span.offset};
+    const auto [request, inserted] = instantiator.request(std::move(key));
+    static_cast<void>(inserted);
+    const Function::ID callee = ensure_function_slot(request);
+    Function::Instruction call{};
+    call.kind = Function::Instruction::Kind::Call;
+    call.result = {};
+    call.type = builtin_type(frontend::Token::Kind::kw_void);
+    call.span = span;
+    call.callee = callee;
+    call.arguments = std::move(arguments);
+    append_instruction(build, std::move(call));
+
+    build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+    return {};
+}
+
+} // namespace intermediate

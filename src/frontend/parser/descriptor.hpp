@@ -2,7 +2,7 @@
 
 #include "frontend/parser/sppf/node.hpp"
 
-namespace frontend::parser {
+namespace frontend {
 
 struct descriptor {
     grammar::Production::ID production;
@@ -12,4 +12,4 @@ struct descriptor {
     forest_node::ID prefix;
 };
 
-} // namespace frontend::parser
+} // namespace frontend

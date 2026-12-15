@@ -48,12 +48,16 @@ struct TypeSyntax {
     enum class Kind : u08 {
         Named,
         Function,
-        TemplateParameter
+        TemplateParameter,
+        Pointer
     };
 
     Kind kind;
     IdentifierTable::Symbol name;
     SourceSpan span;
+    Token::Kind builtin{Token::Kind::none};
+    u32 pointer_depth{};
+    std::vector<Type::ID> template_arguments;
 };
 
 class TypeStorage {

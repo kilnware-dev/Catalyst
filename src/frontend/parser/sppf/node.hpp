@@ -6,7 +6,7 @@
 #include <optional>
 #include <vector>
 
-namespace frontend::parser {
+namespace frontend {
 
 struct forest_node {
     using ID = identifier<forest_node>;
@@ -27,4 +27,4 @@ struct packed_node {
     forest_node::ID right{};
 };
 
-} // namespace frontend::parser
+} // namespace frontend

@@ -1,0 +1,18 @@
+template<typename type_t>
+fn identity(type_t value) -> type_t {
+    return value;
+}
+
+template<typename type_t>
+fn relay(type_t value) -> type_t {
+    return identity(value);
+}
+
+fn use_wide_type(i64 value) -> i64 {
+    return relay(value);
+}
+
+fn main() -> i32 {
+    i32 value = 42;
+    return relay(value);
+}

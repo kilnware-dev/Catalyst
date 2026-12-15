@@ -65,6 +65,10 @@ def details(result):
             f"\nstderr:\n{result.stderr.decode('utf-8', errors='replace')}")
 
 
+def normalized_output(value):
+    return value.replace(b"\r\n", b"\n")
+
+
 def run_case(compiler, case, work, timeout):
     label, source, kind, expected = case
     output = work / ("program.exe" if os.name == "nt" else "program")
@@ -95,7 +99,7 @@ def run_case(compiler, case, work, timeout):
         if result.returncode != expected["exit"]:
             raise TestError(f"expected exit {expected['exit']}\n{context}")
         for stream in ("stdout", "stderr"):
-            if stream in expected and getattr(result, stream) != expected[stream].encode("utf-8"):
+            if stream in expected and normalized_output(getattr(result, stream)) != normalized_output(expected[stream].encode("utf-8")):
                 raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
 
 

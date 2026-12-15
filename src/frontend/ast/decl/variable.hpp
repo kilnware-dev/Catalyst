@@ -7,6 +7,8 @@
 #include "frontend/ast/type/type.hpp"
 #include "frontend/parser/capture.hpp"
 
+#include <vector>
+
 namespace frontend::ast {
 
 class ast_builder;
@@ -20,9 +22,11 @@ struct Variable {
     IdentifierTable::Symbol name;
     Type::ID type;
     Expression::ID initializer;
+    std::vector<Expression::ID> constructor_arguments;
+    bool has_constructor_initializer{};
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
-    static Declaration::ID analyze(ast_builder& builder, const frontend::parser::Match& match);
+    static Declaration::ID analyze(ast_builder& builder, const frontend::Match& match);
 };
 
 } // namespace frontend::ast::decl

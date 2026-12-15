@@ -1,0 +1,9 @@
+
+
+namespace clib {
+	export extern "C" fn puts(char* text) -> discard i32;
+	export extern "C" fn fopen(char* path, char* mode) -> mut void*;
+	export extern "C" fn fclose(mut void* stream) -> discard i32;
+	export extern "C" fn aligned_malloc(usize size, usize alignment) -> mut void*;
+	export extern "C" fn aligned_free(mut void* ptr);
+}

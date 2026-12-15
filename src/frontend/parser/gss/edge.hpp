@@ -2,7 +2,7 @@
 
 #include "frontend/parser/sppf/node.hpp"
 
-namespace frontend::parser {
+namespace frontend {
 
 struct gss_edge {
     usize parent;
@@ -14,4 +14,4 @@ struct gss_completion {
     forest_node::ID result;
 };
 
-} // namespace frontend::parser
+} // namespace frontend

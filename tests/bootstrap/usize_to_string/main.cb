@@ -1,0 +1,7 @@
+include "../../../new/std/std.cb";
+import <std>;
+
+fn main() -> i32 {
+    usize::to_string(123);
+    return 0;
+}

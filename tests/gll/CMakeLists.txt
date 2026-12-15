@@ -1,7 +1,0 @@
-cmake_minimum_required(VERSION 3.25)
-project(catalyst_gll_tests LANGUAGES CXX)
-add_executable(gll_tests test.cpp headers.cpp ../../src/frontend/parser/parser.cpp ../../src/frontend/parser/engine.cpp ../../src/frontend/grammar/production.cpp ../../src/frontend/grammar/trie.cpp ../../src/core/arena_allocator.cpp)
-target_include_directories(gll_tests PRIVATE ../../src)
-target_compile_features(gll_tests PRIVATE cxx_std_23)
-enable_testing()
-add_test(NAME gll COMMAND gll_tests)

@@ -8,14 +8,16 @@ void ProductionTrie::insert(const Production& production, Production::ID id) {
     for (const Symbol& symbol : production.symbols) {
         usize next = nodes.size();
         for (const auto& edge : nodes[current].edges) {
-            if (edge.kind == symbol.kind && (symbol.kind == SymbolKind::Token ? edge.token == symbol.token : edge.rule == symbol.rule)) {
+            if (edge.kind == symbol.kind && (symbol.kind == SymbolKind::Token
+                ? edge.token == symbol.token && edge.split_from == symbol.split_from
+                : edge.rule == symbol.rule)) {
                 next = edge.child;
                 break;
             }
         }
         if (next == nodes.size()) {
             nodes.push_back({});
-            nodes[current].edges.push_back({symbol.kind, symbol.token, symbol.rule, next});
+            nodes[current].edges.push_back({symbol.kind, symbol.token, symbol.rule, next, symbol.split_from});
         }
         current = next;
     }

@@ -63,6 +63,7 @@ namespace frontend {
             kw_ptrdiff,      // "ptrdiff"
             kw_noexcept,     // "noexcept"
             kw_nullptr,      // "nullptr"
+            kw_operator,     // "operator"
             kw_private,      // "private"
             kw_protected,    // "protected"
             kw_public,       // "public"
@@ -96,6 +97,7 @@ namespace frontend {
             kw_wchar,        // "wchar"
             kw_wwchar,       // "wwchar"
             kw_while,        // "while"
+            kw_delete,       // "delete"
 
             punc_plus,        // "+"
             punc_minus,       // "-"

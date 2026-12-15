@@ -3,6 +3,7 @@
 #include "core/diagnostic.hpp"
 #include "frontend/ast/context.hpp"
 #include "frontend/source.hpp"
+#include "frontend/parser/selection.hpp"
 
 namespace frontend::ast {
 
@@ -19,6 +20,9 @@ enum class BodyObligationResult : u08 {
 class ast_builder {
 public:
     ast_builder(ast_context& context, SourceFileTable& sources, core::Diagnostics& diagnostics);
+
+    core::Result<std::vector<Declaration::ID>> build(const grammar::Grammar& grammar, const parse_forest& forest,
+                                                      forest_node::ID root, SourceFile::ID source);
 
     CandidateEligibility evaluate_explicit_constraints(Declaration::ID candidate);
     BodyObligationResult validate_selected_instance(decl::FunctionInstance::ID instance);

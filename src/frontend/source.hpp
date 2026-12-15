@@ -4,7 +4,10 @@
 #include "frontend/lexer/lexer.hpp"
 
 #include <deque>
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <sstream>
@@ -17,13 +20,26 @@
 namespace frontend {
 
     struct SourceFile {
-        using ID = ::identifier<SourceFile>;
+        using ID = identifier<SourceFile>;
+
+        struct Import {
+            ID target;
+            usize offset{};
+            bool exported{};
+        };
+
+        struct ModuleImport {
+            std::string name;
+            usize offset{};
+        };
 
         ID id;
         std::filesystem::path canonical_path;
         std::string contents;
         TokenBuffer tokens;
         std::vector<core::SyntaxHighlight> highlights;
+        std::vector<Import> imports;
+        std::vector<ModuleImport> module_imports;
     };
 
     class SourceFileTable {
@@ -59,9 +75,32 @@ namespace frontend {
 
             const SourceFile::ID id{static_cast<u32>(files.size() + 1)};
             TokenBuffer tokens = lex(contents, interner);
-            files.push_back(std::make_unique<SourceFile>(SourceFile{id, canonical, std::move(contents), std::move(tokens), {}}));
+            files.push_back(std::make_unique<SourceFile>(SourceFile{id, canonical, std::move(contents), std::move(tokens), {}, {}, {}}));
             files_by_path.emplace(canonical, id);
             return id;
+        }
+
+        SourceFile::ID load(const std::filesystem::path& path) {
+            std::error_code error;
+            const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+            if (error) {
+                throw std::filesystem::filesystem_error("Could not make a source path absolute", path, error);
+            }
+            const std::filesystem::path canonical = std::filesystem::weakly_canonical(absolute, error);
+            if (error) {
+                throw std::filesystem::filesystem_error("Could not canonicalize a source path", absolute, error);
+            }
+            if (const auto found = files_by_path.find(canonical); found != files_by_path.end()) {
+                return found->second;
+            }
+
+            std::ifstream input(canonical, std::ios::binary);
+            if (!input) {
+                throw std::filesystem::filesystem_error("Could not open source file", canonical,
+                    std::make_error_code(std::errc::no_such_file_or_directory));
+            }
+            std::string contents{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+            return add(canonical, std::move(contents));
         }
 
         SourceFile& get(SourceFile::ID id) {
@@ -79,6 +118,12 @@ namespace frontend {
         }
 
         const std::deque<std::unique_ptr<SourceFile>>& all() const noexcept { return files; }
+        const std::vector<std::string>& library_dependencies() const noexcept { return libraries; }
+        void add_library_dependency(std::string name) {
+            if (std::find(libraries.begin(), libraries.end(), name) == libraries.end()) {
+                libraries.push_back(std::move(name));
+            }
+        }
         std::optional<SourceFile::ID> find(const std::filesystem::path& canonical_path) const {
             const auto found = files_by_path.find(canonical_path);
             return found == files_by_path.end() ? std::nullopt : std::optional<SourceFile::ID>(found->second);
@@ -91,6 +136,7 @@ namespace frontend {
         IdentifierTable& interner;
         std::deque<std::unique_ptr<SourceFile>> files;
         std::unordered_map<std::filesystem::path, SourceFile::ID> files_by_path;
+        std::vector<std::string> libraries;
     };
 
     inline std::string source_path_to_utf8(const std::filesystem::path& path) {
