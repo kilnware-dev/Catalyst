@@ -37,6 +37,13 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     definition.template_arguments = queued.key.template_arguments;
     definition.span = declaration.span;
     definition.exported = declaration.exported;
+    if (declaration.enum_base != frontend::Token::Kind::none) {
+        definition.scoped_enum = true;
+        definition.builtin_type = declaration.enum_base;
+        for (const auto& [name, value] : declaration.enumerators)
+            definition.constants.push_back({name, Type{definition.id, 0}, value});
+        definition.layout_complete = true;
+    }
     definition.fields.reserve(declaration.fields.size());
     definition.methods = declaration.methods;
 

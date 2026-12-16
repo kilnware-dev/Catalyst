@@ -116,6 +116,19 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::type_argument_tail(), {}});
     grammar.add({language_rules::type_argument_tail(), {token(kind::punc_comma), rule(language_rules::type()),
         rule(language_rules::type_argument_tail())}});
+    // Function types are separate from pointer composition: the result type
+    // consumes its own suffixes, while parentheses delimit the function type.
+    grammar.add({language_rules::function_type_parameters(), {}});
+    grammar.add({language_rules::function_type_parameters(), {rule(language_rules::type_arguments())}});
+    grammar.add({language_rules::function_type(), {token(kind::kw_fn), token(kind::punc_lparen),
+        rule(language_rules::function_type_parameters()), token(kind::punc_rparen),
+        token(kind::punc_arrow), rule(language_rules::type())}});
+    grammar.add({language_rules::function_type(), {token(kind::kw_extern), token(kind::string_literal),
+        token(kind::kw_fn), token(kind::punc_lparen), rule(language_rules::function_type_parameters()),
+        token(kind::punc_rparen), token(kind::punc_arrow), rule(language_rules::type())}});
+    grammar.add({language_rules::type(), {rule(language_rules::function_type())}});
+    grammar.add({language_rules::type_atom(), {token(kind::punc_lparen),
+        rule(language_rules::function_type()), token(kind::punc_rparen)}});
     grammar.add({language_rules::type(), {rule(language_rules::type_atom()), rule(language_rules::pointer_tail())}});
     grammar.add({language_rules::type(), {token(kind::kw_mut), rule(language_rules::type())}});
     grammar.add({language_rules::type(), {token(kind::kw_const), rule(language_rules::type())}});

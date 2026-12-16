@@ -5,6 +5,8 @@
 #include "frontend/ast/type/type.hpp"
 
 #include <vector>
+#include <string>
+#include <utility>
 
 namespace frontend::ast::decl {
 
@@ -23,6 +25,8 @@ struct Class {
     std::vector<Field> fields;
     std::vector<Function::ID> methods;
     bool exported{};
+    Token::Kind enum_base{Token::Kind::none};
+    std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
     SourceSpan span;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);

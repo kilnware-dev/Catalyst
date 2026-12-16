@@ -53,7 +53,7 @@ std::string mangle(std::string_view library,const Function& function) {
 }
 std::optional<Type> native_type(const intermediate::Program& program,intermediate::Type type) {
     auto definition=program.find(type.class_type);
-    if(!definition||!supported(definition->builtin_type)||type.pointer_depth>32||type.reference_access)return {};
+    if(!definition||definition->scoped_enum||!supported(definition->builtin_type)||type.pointer_depth>32||type.reference_access)return {};
     return Type{definition->builtin_type,type.pointer_depth};
 }
 ast::Type::ID materialize(ast::ast_context& context, Type type, SourceSpan span) {

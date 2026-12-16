@@ -22,6 +22,8 @@ frontend::Token::Kind ast_lowerer::builtin_kind(Type type) const {
 }
 
 bool ast_lowerer::is_integer_type(Type type) const {
+    const auto* definition = program.find(type.class_type);
+    if (type.pointer_depth || (definition && definition->scoped_enum)) return false;
     switch (builtin_kind(type)) {
     case frontend::Token::Kind::kw_i08:
     case frontend::Token::Kind::kw_i16:

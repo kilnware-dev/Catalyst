@@ -18,6 +18,12 @@ TEST_CASE("Cinnabar grammar and syntax selection") {
         return !parser.parse_complete(frontend::grammar::language_rules::translation_unit(), tokens).roots.empty();
     };
 
+    REQUIRE(accepts("using Function = fn(i32, i32) -> i32;"));
+    REQUIRE(accepts("using Callback = (fn(i32, i32) -> i32)*;"));
+    REQUIRE(accepts("using Callback = (extern \"system\" fn() -> void)**;"));
+    REQUIRE(accepts("using Function = fn() -> i32*;"));
+    REQUIRE(!accepts("using Callback = fn*(i32) -> i32;"));
+    REQUIRE(!accepts("using Callback = (fn(i32,) -> i32)*;"));
     REQUIRE(accepts("fn main() -> i32 { return 42; }"));
     REQUIRE(accepts("fn answer() -> i32 { return 41; } fn main() -> i32 { return answer(); }"));
     REQUIRE(accepts("fn f(i32 a, i32 b) -> i32 { var x = (a); { i32 y = b; return y; } }"));

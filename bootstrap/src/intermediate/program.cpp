@@ -50,7 +50,7 @@ const ClassDefinition* Program::find(Class::ID id) const noexcept {
 
 const ClassDefinition* Program::find_builtin(frontend::Token::Kind type) const noexcept {
     for (const ClassDefinition& definition : classes) {
-        if (definition.builtin_type == type) {
+        if (!definition.scoped_enum && definition.builtin_type == type) {
             return &definition;
         }
     }
@@ -291,6 +291,13 @@ Class::ID ast_lowerer::ensure_class_slot(InstanceRequest::ID request) {
     definition.methods = declaration.methods;
     definition.span = declaration.span;
     definition.exported = declaration.exported;
+    if (declaration.enum_base != frontend::Token::Kind::none) {
+        definition.scoped_enum = true;
+        definition.builtin_type = declaration.enum_base;
+        for (const auto& [name, value] : declaration.enumerators)
+            definition.constants.push_back({name, Type{definition.id, 0}, value});
+        definition.layout_complete = true;
+    }
     program.classes.push_back(std::move(definition));
     instance_to_class.ids[request.index()] = id;
     return id;

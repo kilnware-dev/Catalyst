@@ -1,0 +1,9 @@
+include "types.cb";
+include "window.cb";
+include "error.cb";
+
+module windows {
+    import "types.cb";
+    import "window.cb";
+    import "error.cb";
+}

@@ -126,6 +126,8 @@ namespace frontend::ast {
         std::vector<planned_template_parameter> template_parameters;
         std::vector<planned_field> fields;
         std::vector<usize> method_indices;
+        Token::Kind enum_base{Token::Kind::none};
+        std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
     };
 
     struct planned_alias {
@@ -216,10 +218,18 @@ namespace frontend::ast {
                     return inner;
                 }
             }
+            if (type->captures.size() == 1 && type->captures.front().kind == grammar::SymbolKind::Rule &&
+                forest.get(type->captures.front().node).rule == grammar::language_rules::function_type()) {
+                return unsupported(node_id, "function types are parsed but semantic lowering is not implemented");
+            }
             if (type->captures.size() != 2 || type->captures.front().kind != grammar::SymbolKind::Rule) {
                 return unsupported(node_id, "type syntax is not supported yet");
             }
             auto atom = selected(type->captures.front().node);
+            if (atom && atom->captures.size() == 3 && atom->captures.at(1).kind == grammar::SymbolKind::Rule &&
+                forest.get(atom->captures.at(1).node).rule == grammar::language_rules::function_type()) {
+                return unsupported(node_id, "function pointers are parsed but semantic lowering is not implemented");
+            }
             if (!atom || atom->captures.size() != 1) {
                 return unsupported(node_id, "type name is not supported yet");
             }
@@ -1527,6 +1537,71 @@ namespace frontend::ast {
                 declaration_stack.push_back({parsed_namespace->captures.at(3).node, std::move(child_prefix)});
                 continue;
             }
+            if (declaration_rule == grammar::language_rules::scoped_enum()) {
+                auto parsed = selected(declaration_node);
+                if (!parsed) return std::unexpected(parsed.error());
+                auto base = token_type(parsed->captures.at(4).node);
+                if (!base) return std::unexpected(base.error());
+                using K = Token::Kind;
+                unsigned bits = 0;
+                bool signed_base = false;
+                switch (base->kind) {
+                case K::kw_i08: signed_base = true; [[fallthrough]];
+                case K::kw_u08: bits = 8; break;
+                case K::kw_i16: signed_base = true; [[fallthrough]];
+                case K::kw_u16: bits = 16; break;
+                case K::kw_i32: signed_base = true; [[fallthrough]];
+                case K::kw_u32: bits = 32; break;
+                case K::kw_i64: signed_base = true; [[fallthrough]];
+                case K::kw_u64: bits = 64; break;
+                default: break;
+                }
+                if (!bits || base->pointer_depth || base->qualifier != K::none)
+                    return unsupported(declaration_node, "enum base must be a fixed-width integer of at most 64 bits");
+                planned_class plan;
+                plan.span = span_of(declaration_node);
+                plan.exported = exported_declaration;
+                plan.enum_base = base->kind;
+                plan.name = qualify_symbol(tokens[forest.position(parsed->captures.at(2).token_begin).token_index].text, namespace_prefix);
+                auto list = parsed->captures.at(6).node;
+                for (;;) {
+                    auto entries = selected(list);
+                    if (!entries) return std::unexpected(entries.error());
+                    if (entries->captures.empty()) break;
+                    auto item = selected(entries->captures.at(0).node);
+                    if (!item) return std::unexpected(item.error());
+                    auto name = tokens[forest.position(item->captures.at(0).token_begin).token_index].text;
+                    if (std::any_of(plan.enumerators.begin(), plan.enumerators.end(), [&](const auto& e) { return e.first == name; }))
+                        return unsupported(declaration_node, "duplicate enumerator");
+                    if (item->captures.size() != 3)
+                        return unsupported(declaration_node, "enumerators currently require explicit integer literals");
+                    const auto& expr = forest.get(item->captures.at(2).node);
+                    const auto begin = forest.position(expr.begin).token_index;
+                    const auto end = forest.position(expr.end).token_index;
+                    if (end != begin + 1 || tokens[begin].kind != K::number_literal)
+                        return unsupported(declaration_node, "enumerator initializer must currently be a nonnegative integer literal");
+                    std::string digits{sources.identifier_table().find(tokens[begin].text)};
+                    digits.erase(std::remove(digits.begin(), digits.end(), '\''), digits.end());
+                    try {
+                        usize consumed = 0;
+                        const bool binary = digits.starts_with("0b") || digits.starts_with("0B");
+                        if (binary) digits.erase(0, 2);
+                        const auto value = std::stoull(digits, &consumed, binary ? 2 : 0);
+                        const unsigned width = bits - (signed_base ? 1 : 0);
+                        if (consumed != digits.size() || (width < 64 && value >= (1ULL << width)))
+                            return unsupported(declaration_node, "enumerator is outside its underlying type range");
+                        plan.enumerators.emplace_back(name, std::to_string(value));
+                    } catch (const std::exception&) {
+                        return unsupported(declaration_node, "invalid enumerator integer literal");
+                    }
+                    auto tail = selected(entries->captures.at(1).node);
+                    if (!tail) return std::unexpected(tail.error());
+                    if (tail->captures.empty()) break;
+                    list = tail->captures.at(1).node;
+                }
+                classes.push_back(std::move(plan));
+                continue;
+            }
             if (declaration_rule == grammar::language_rules::type_alias()) {
                 auto parsed_alias = selected(declaration_node);
                 if (!parsed_alias) {
@@ -1832,6 +1907,8 @@ namespace frontend::ast {
             payload.fields = std::move(fields);
             payload.methods = std::move(methods);
             payload.exported = parsed_class.exported;
+            payload.enum_base = parsed_class.enum_base;
+            payload.enumerators = parsed_class.enumerators;
             payload.span = parsed_class.span;
             declarations_out.push_back(context.declarations.emplace<decl::Class>(parsed_class.span, std::move(payload)));
         }

@@ -1,0 +1,4 @@
+import "types.cb";
+namespace win32 {
+    export extern "C" fn GetLastError() -> DWORD;
+}

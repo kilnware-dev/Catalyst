@@ -225,6 +225,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         }
 
         const Type operand_type = build.value_types.at(*operand);
+        if (const auto* def = program.find(operand_type.class_type); def && def->scoped_enum && !operand_type.pointer_depth)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "unary arithmetic on scoped enum is prohibited"});
         if (unary.operation == frontend::Token::Kind::punc_plusplus ||
             unary.operation == frontend::Token::Kind::punc_minusminus) {
             if (unary.operand.kind != reference_kind) {
@@ -336,6 +338,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     if (expression.kind == integer_kind) {
         const auto& integer = context.expressions.get<frontend::ast::expr::Integer>(expression);
         const Type type = expected == Type{} ? builtin_type(frontend::Token::Kind::kw_i32) : expected;
+        if (const auto* def = program.find(type.class_type); def && def->scoped_enum)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer cannot implicitly convert to scoped enum"});
         if (builtin_kind(type) == frontend::Token::Kind::none || is_void_type(type) || type.pointer_depth != 0) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "integer value cannot be used as void"});
         }
@@ -563,6 +567,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             return result;
         }
 
+        if (const auto* def = program.find(left_type.class_type); def && def->scoped_enum && !left_type.pointer_depth && !comparison)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "arithmetic on scoped enum is prohibited"});
         const bool pointer_comparison = comparison && left_type.pointer_depth > 0 && left_type == right_type;
         if (left_type != right_type || (builtin_kind(left_type) == frontend::Token::Kind::none && !pointer_comparison) ||
             (builtin_kind(left_type) == frontend::Token::Kind::kw_void && !pointer_comparison)) {
