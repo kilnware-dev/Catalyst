@@ -42,7 +42,7 @@ struct language_rules {
     static Rule::ID namespace_declaration() { return Rule::ID{35}; }
     static Rule::ID module_declaration() { return Rule::ID{36}; }
     static Rule::ID requires_clause() { return Rule::ID{37}; }
-    static Rule::ID constraint_type_tail() { return Rule::ID{38}; }
+    static Rule::ID concept_requirements() { return Rule::ID{38}; }
     static Rule::ID type_atom() { return Rule::ID{39}; }
     static Rule::ID pointer_tail() { return Rule::ID{40}; }
     static Rule::ID return_type_tail() { return Rule::ID{41}; }

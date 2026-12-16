@@ -228,6 +228,8 @@ namespace frontend {
             return core::render_diagnostics({}, {}, diagnostics, options);
         }
 
+        std::vector<core::DiagnosticSource> diagnostic_sources;
+        for (const auto& entry : files.all()) diagnostic_sources.push_back({entry->id, entry->contents, source_path_to_utf8(entry->canonical_path)});
         std::ostringstream output;
         const SourceFile::ID fallback_file = files.all().front()->id;
         bool rendered_text = false;
@@ -259,7 +261,7 @@ namespace frontend {
             if (rendered_text) {
                 output << '\n';
             }
-            output << core::render_diagnostics(file.contents, source_path_to_utf8(file.canonical_path), local, options, file.highlights);
+            output << core::render_diagnostics(file.contents, source_path_to_utf8(file.canonical_path), local, options, file.highlights, diagnostic_sources);
             rendered_text = true;
         }
         if (!rendered_text && !options.failure_message.empty()) {

@@ -786,7 +786,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         key.template_arguments = selected.arguments;
         key.mutabilities = selected.mutabilities;
         key.definition_lookup = {selected_function.span.file, selected_function.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key));
+        const auto [request, inserted] = instantiator.request(std::move(key), expression.span);
         static_cast<void>(inserted);
         const Function::ID callee = ensure_function_slot(request);
         auto return_type = resolve_function_result(selected_function, substitution, expression.span);

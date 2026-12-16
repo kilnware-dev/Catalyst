@@ -41,6 +41,8 @@ core::Result<void> ast_lowerer::destroy_unused_value(FunctionBuild& build, Value
             const auto test = build.current_block;
             const auto matched = add_block(build);
             const auto next = index + 1 == alternatives.size() ? continuation : add_block(build);
+            // add_block changes the insertion point; define the tag test in its own block.
+            build.current_block = test;
             const auto condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
             Function::Instruction check{};
             check.kind = Function::Instruction::Kind::ResultAlternativeCheck;
@@ -92,7 +94,7 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
             frontend::ast::Declaration::Index{static_cast<u32>(method_id.index() + 1)}};
         key.owner_arguments = definition->template_arguments;
         key.definition_lookup = {method.span.file, method.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key));
+        const auto [request, inserted] = instantiator.request(std::move(key), span);
         Function::Instruction call{};
         call.kind = Function::Instruction::Kind::Call;
         call.type = builtin_type(frontend::Token::Kind::kw_void);
@@ -168,7 +170,7 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
             frontend::ast::Declaration::Index{static_cast<u32>(selected.index() + 1)}};
         key.owner_arguments = definition->template_arguments;
         key.definition_lookup = {method.span.file, method.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key));
+        const auto [request, inserted] = instantiator.request(std::move(key), span);
         Function::Instruction call{};
         call.kind = Function::Instruction::Kind::Call; call.type = builtin_type(frontend::Token::Kind::kw_void);
         call.span = span; call.callee = ensure_function_slot(request); call.arguments = {destination, source};

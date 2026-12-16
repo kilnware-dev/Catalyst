@@ -43,8 +43,13 @@ def load_suites(root):
             expectation = case[kind]
             if kind == "compile" and expectation is not True:
                 raise TestError(f"{label}: compile must be true")
-            if kind == "reject" and (not isinstance(expectation, str) or not expectation):
-                raise TestError(f"{label}: reject must be a diagnostic code")
+            if kind == "reject":
+                if isinstance(expectation, dict):
+                    if (set(expectation) != {"code", "message"} or
+                        any(not isinstance(value, str) or not value for value in expectation.values())):
+                        raise TestError(f"{label}: reject needs a code and message substring")
+                elif not isinstance(expectation, str) or not expectation:
+                    raise TestError(f"{label}: reject must be a diagnostic code")
             if kind == "run":
                 if (not isinstance(expectation, dict) or set(expectation) - {"exit", "stdout", "stderr"}
                     or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
@@ -81,9 +86,13 @@ def run_case(compiler, case, work, timeout):
     if kind == "reject":
         if result.returncode != 0 or b"Build failed" not in result.stdout:
             raise TestError(f"expected diagnostic failure from check\n{context}")
-        errors = re.findall(rb"error (CAT[0-9]+):", result.stdout)
-        if expected.encode() not in errors:
-            raise TestError(f"expected diagnostic {expected!r}; got {errors!r}\n{context}")
+        errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", result.stdout)
+        code = expected["code"] if isinstance(expected, dict) else expected
+        messages = [message for actual, message in errors if actual == code.encode()]
+        if not messages:
+            raise TestError(f"expected diagnostic {code!r}; got {errors!r}\n{context}")
+        if isinstance(expected, dict) and expected["message"].encode() not in result.stdout:
+            raise TestError(f"expected diagnostic message {expected['message']!r}\n{context}")
         return
     generations = output.parent / ".generations"
     products = list(generations.glob("artifact-*/" + output.name))

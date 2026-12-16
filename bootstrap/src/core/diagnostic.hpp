@@ -29,6 +29,7 @@ namespace core {
         SemanticError,
         UnsupportedFeature,
         AmbiguousSyntax,
+        ConceptNotSatisfied,
     };
     struct ErrorCodeDescriptor {
         ErrorCode code;
@@ -45,6 +46,7 @@ namespace core {
         ErrorCodeDescriptor{ErrorCode::SemanticError, "CAT1006", "Semantic error"},
         ErrorCodeDescriptor{ErrorCode::UnsupportedFeature, "CAT1007", "Unsupported feature"},
         ErrorCodeDescriptor{ErrorCode::AmbiguousSyntax, "CAT1008", "Ambiguous syntax"},
+        ErrorCodeDescriptor{ErrorCode::ConceptNotSatisfied, "CAT1009", "Concept not satisfied"},
     };
 
     inline constexpr const ErrorCodeDescriptor* find_error_code_descriptor(int value) noexcept {
@@ -187,7 +189,7 @@ namespace core {
                                         std::string_view failure_message = {});
 
     std::string render_diagnostics(std::string_view source, std::string_view filename, const Diagnostics& diagnostics, DiagnosticOptions options = {},
-                                   std::span<const SyntaxHighlight> highlights = {});
+                                   std::span<const SyntaxHighlight> highlights = {}, std::span<const DiagnosticSource> sources = {});
 
     std::string render_diagnostics(std::string_view source, const Diagnostics& diagnostics, DiagnosticOptions options = {});
     template <typename T>

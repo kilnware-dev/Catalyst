@@ -33,6 +33,8 @@ void While::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::statement(), {rule(language_rules::while_statement())}});
     grammar.add({language_rules::while_statement(), {token(kind::kw_while), token(kind::punc_lparen),
         rule(language_rules::expression()), token(kind::punc_rparen), rule(language_rules::block())}});
+    grammar.add({language_rules::while_statement(), {token(kind::kw_while), token(kind::punc_lparen),
+        rule(language_rules::expression()), token(kind::punc_rparen), rule(language_rules::expression_statement())}});
 }
 
 }

@@ -57,7 +57,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     class_key.declaration = {class_kind,
         frontend::ast::Declaration::Index{static_cast<u32>(selected_class.index() + 1)}};
     class_key.definition_lookup = {declaration.span.file, declaration.span.offset};
-    const auto [class_request, class_inserted] = instantiator.request(std::move(class_key));
+    const auto [class_request, class_inserted] = instantiator.request(std::move(class_key), span);
     static_cast<void>(class_inserted);
     const Class::ID class_id = ensure_class_slot(class_request);
     const Type object_type{class_id, 0};
@@ -130,7 +130,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
         frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
     function_key.owner_arguments = {};
     function_key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [function_request, function_inserted] = instantiator.request(std::move(function_key));
+    const auto [function_request, function_inserted] = instantiator.request(std::move(function_key), span);
     static_cast<void>(function_inserted);
 
     Function::Instruction call{};
@@ -234,7 +234,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
     key.owner_arguments = definition->template_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key));
+    const auto [request, inserted] = instantiator.request(std::move(key), span);
     static_cast<void>(inserted);
 
     Function::Instruction call{};
@@ -400,7 +400,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
     key.owner_arguments = definition->template_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key));
+    const auto [request, inserted] = instantiator.request(std::move(key), span);
     static_cast<void>(inserted);
 
     Function::Instruction call{};
@@ -589,28 +589,19 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         const std::string method_name{sources.identifier_table().find(call_expression.source_name)};
         std::string message = "no visible member function '" + class_name + "::" + method_name +
                               "' accepts " + std::to_string(call_arguments.size()) + " argument(s)";
-        if (!receiver_class->methods.empty()) {
-            message += "; available methods are ";
-            for (usize index = 0; index < receiver_class->methods.size(); ++index) {
-                if (index != 0) {
-                    message += ", ";
-                }
-                const frontend::ast::decl::Function& method = functions.at(receiver_class->methods[index].index());
-                message += sources.identifier_table().find(method.name);
-                message += "(";
-                message += std::to_string(context.parameter_lists.at(method.parameters.index()).types.size());
-                message += method.has_receiver ? ", receiver" : ", no receiver";
-                if (method.receiver_mutable) {
-                    message += ", mutable";
-                }
-                message += ")";
+        core::Error error{core::ErrorCode::SemanticError, span, std::move(message)};
+        if (!same_name_count) {
+            error.add_help("Declare an accessible member with this name, or check the receiver type and spelling.");
+        } else {
+            for (auto id : receiver_class->methods) {
+                const auto& method = functions.at(id.index());
+                if (sources.identifier_table().find(method.name) != class_name + "::" + method_name || method.private_member) continue;
+                error.add_label(method.span, "candidate takes " + std::to_string(context.parameter_lists.at(method.parameters.index()).types.size()) +
+                    " argument(s)" + (method.receiver_mutable ? " and requires a mutable receiver" : ""));
             }
+            error.add_help("Check the argument types, argument count and receiver mutability.");
         }
-        message += "; lookup matched " + std::to_string(same_name_count) + " name(s), " +
-                   std::to_string(receiver_method_count) + " receiver method(s), " +
-                   std::to_string(matching_arity_count) + " arity match(es), and rejected " +
-                   std::to_string(rejected_type_count) + " parameter type match(es)";
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, std::move(message)});
+        return std::unexpected(std::move(error));
     }
     if (candidates.size() != 1) {
         return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
@@ -644,7 +635,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     function_key.owner_arguments = receiver_class->template_arguments;
     function_key.mutabilities = selected.mutabilities;
     function_key.definition_lookup = {selected_method.span.file, selected_method.span.offset};
-    const auto [function_request, inserted] = instantiator.request(std::move(function_key));
+    const auto [function_request, inserted] = instantiator.request(std::move(function_key), span);
     static_cast<void>(inserted);
 
     auto result_type = resolve_function_result(selected_method,
@@ -872,7 +863,7 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
     key.owner_arguments = class_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key));
+    const auto [request, inserted] = instantiator.request(std::move(key), span);
     static_cast<void>(inserted);
     const Function::ID callee = ensure_function_slot(request);
     Function::Instruction call{};

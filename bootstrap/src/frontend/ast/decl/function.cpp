@@ -22,12 +22,15 @@ void TemplateParameterList::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::type())}});
     grammar.add({language_rules::template_parameter(), {rule(language_rules::type()), token(kind::identifier)}});
     grammar.add({language_rules::requires_clause(), {token(kind::kw_requires), token(kind::kw_concept), token(kind::punc_lbrace),
-        token(kind::kw_fn), rule(language_rules::qualified_name()), token(kind::punc_lparen), rule(language_rules::type()),
-        token(kind::identifier), token(kind::punc_rparen), token(kind::punc_arrow), rule(language_rules::type()),
-        rule(language_rules::constraint_type_tail()), token(kind::punc_semicolon), token(kind::punc_rbrace)}});
-    grammar.add({language_rules::constraint_type_tail(), {}});
-    grammar.add({language_rules::constraint_type_tail(), {token(kind::punc_pipe), rule(language_rules::type()),
-        rule(language_rules::constraint_type_tail())}});
+        rule(language_rules::concept_requirements()), token(kind::punc_rbrace)}});
+    grammar.add({language_rules::concept_requirements(), {}});
+    grammar.add({language_rules::concept_requirements(), {token(kind::kw_fn), rule(language_rules::qualified_name()),
+        token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::return_type()), token(kind::punc_semicolon), rule(language_rules::concept_requirements())}});
+    grammar.add({language_rules::concept_requirements(), {token(kind::kw_fn), rule(language_rules::qualified_name()),
+        token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::function_result_type()), rule(language_rules::function_failure()),
+        token(kind::punc_semicolon), rule(language_rules::concept_requirements())}});
 }
 
 }

@@ -45,6 +45,7 @@ private:
     std::vector<Function::ID> instance_to_function;
     ClassInstanceSlots instance_to_class;
 
+    std::string diagnostic_type(Type type) const;
     Function::ID ensure_function_slot(intermediate::instantiation::InstanceRequest::ID request);
     core::Result<void> lower_instance(intermediate::instantiation::InstanceRequest::ID request);
     core::Result<void> lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression);
@@ -97,6 +98,8 @@ private:
     core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
                                                                   const frontend::ast::expr::Call& call,
                                                                   std::span<const Type> argument_types, std::span<const CallArgument> designations);
+    core::Result<std::vector<core::SourceLabel>> unsatisfied_requirements(
+        const frontend::ast::decl::Function& declaration, TypeSubstitution substitution);
     const frontend::ast::TypeSyntax* type_syntax(frontend::ast::Type::ID type) const;
     core::Result<Type> resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
     core::Result<Value::ID> bind_reference(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target);

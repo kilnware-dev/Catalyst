@@ -285,3 +285,71 @@ run = { exit = 0, stdout = "0\n340282366920938463463374607431768211455\n-1701411
 [call_argument_tail]
 source = "formatting/arguments.cb"
 run = { exit = 0 }
+
+[concept_satisfied]
+source = "concepts/satisfied.cb"
+run = { exit = 0, stdout = "custom\n" }
+
+[concept_matching]
+source = "concepts/matching.cb"
+run = { exit = 0 }
+
+[concept_fallback]
+source = "concepts/fallback.cb"
+run = { exit = 0 }
+
+[concept_missing]
+source = "concepts/missing.cb"
+reject = { code = "CAT1009", message = "Foo::to_string(this)" }
+
+[concept_wrong_return]
+source = "concepts/wrong_return.cb"
+reject = { code = "CAT1009", message = "return form does not match" }
+
+[concept_mutable]
+source = "concepts/mutable.cb"
+reject = { code = "CAT1009", message = "receiver mutability does not match" }
+
+[concept_private]
+source = "concepts/private.cb"
+reject = { code = "CAT1009", message = "no accessible operation" }
+
+[concept_static]
+source = "concepts/static.cb"
+reject = { code = "CAT1009", message = "static/instance receiver does not match" }
+
+[concept_deleted]
+source = "concepts/deleted.cb"
+reject = { code = "CAT1009", message = "matching operation is deleted" }
+
+[concept_ambiguous]
+source = "concepts/ambiguous.cb"
+reject = { code = "CAT1009", message = "matching operations are ambiguous" }
+
+[discard_result_active_payload]
+source = "lifetime/discard_result.cb"
+run = { exit = 0, stdout = "first\nsecond\ndone\n" }
+
+[concept_static_primitive]
+source = "concepts/static_primitive.cb"
+run = { exit = 0 }
+
+[concept_definition_scope]
+source = "concepts/definition_scope/main.cb"
+reject = { code = "CAT1009", message = "no accessible operation" }
+
+[concept_wrong_parameter]
+source = "concepts/wrong_parameter.cb"
+reject = { code = "CAT1009", message = "ordinary parameter types do not match" }
+
+[concept_wrong_error]
+source = "concepts/wrong_error.cb"
+reject = { code = "CAT1009", message = "return form does not match" }
+
+[empty_statements]
+source = "diagnostics/empty.cb"
+run = { exit = 0 }
+
+[nested_template_diagnostic]
+source = "diagnostics/nested.cb"
+reject = { code = "CAT1006", message = "while instantiating outer<i32>" }

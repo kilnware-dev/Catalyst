@@ -251,7 +251,7 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                                                        "missing template argument for this class"});
                 }
             }
-            const auto [request, inserted] = instantiator.request(std::move(key));
+            const auto [request, inserted] = instantiator.request(std::move(key), use_span);
             static_cast<void>(inserted);
             const Class::ID class_instance = ensure_class_slot(request);
             const frontend::ast::Declaration::ID class_declaration{
@@ -465,6 +465,174 @@ bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declarat
     return false;
 }
 
+core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requirements(
+    const frontend::ast::decl::Function& declaration, TypeSubstitution substitution) {
+    std::vector<core::SourceLabel> failures;
+    const auto& interner = sources.identifier_table();
+    const auto type_list = [&](const std::vector<frontend::ast::Type::ID>& types, TypeSubstitution subst,
+                               SourceSpan span) -> core::Result<std::vector<Type>> {
+        std::vector<Type> result;
+        for (auto type : types) {
+            auto resolved = resolve_type(type, subst, span);
+            if (!resolved) return std::unexpected(resolved.error());
+            result.push_back(*resolved);
+        }
+        return result;
+    };
+    for (const auto& requirement : declaration.requirements) {
+        auto target = resolve_type(requirement.owner_type, substitution, declaration.span);
+        if (!target) return std::unexpected(target.error());
+        auto parameters = type_list(requirement.parameters, substitution, declaration.span);
+        if (!parameters) return std::unexpected(parameters.error());
+        auto results = type_list(requirement.results, substitution, declaration.span);
+        if (!results) return std::unexpected(results.error());
+        auto raised = type_list(requirement.failures, substitution, declaration.span);
+        if (!raised) return std::unexpected(raised.error());
+        if (results->empty()) results->push_back(builtin_type(frontend::Token::Kind::kw_void));
+
+        const auto* definition = program.find(target->class_type);
+        const std::string name{interner.find(requirement.name)};
+        const std::string target_name = definition ? std::string{interner.find(definition->name)} : "<unknown>";
+        std::vector<std::string> rejections;
+        const auto reject = [&](std::string reason) {
+            if (std::find(rejections.begin(), rejections.end(), reason) == rejections.end())
+                rejections.push_back(std::move(reason));
+        };
+        usize witnesses = 0;
+        bool deleted = false;
+        if (definition && !target->pointer_depth && !target->reference_access && !definition->result_type) {
+            const auto qualified = target_name + "::" + name;
+            auto operations = definition->methods;
+            // The bootstrap represents type-associated static functions as qualified
+            // namespace-scope functions (e.g. usize::to_string). They are visible
+            // only in the constrained declaration's definition environment.
+            if (!requirement.has_receiver) {
+                const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+                const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
+                for (usize index = 0; index < functions.size(); ++index) {
+                    const auto& operation = functions[index];
+                    if (operation.owner_class || operation.has_receiver || interner.find(operation.name) != qualified)
+                        continue;
+                    const frontend::ast::Declaration::ID id{kind,
+                        frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, operation.span};
+                    if (declaration_is_visible(id, declaration.span.file, declaration.span.offset))
+                        operations.push_back(operation.id);
+                }
+            }
+            for (auto id : operations) {
+                const auto& method = function(id);
+                if (interner.find(method.name) != qualified ||
+                    method.kind != frontend::ast::decl::Function::Kind::Ordinary ||
+                    (method.private_member && declaration.owner_class != method.owner_class)) continue;
+                if (method.has_receiver != requirement.has_receiver) {
+                    reject("static/instance receiver does not match");
+                    continue;
+                }
+                if (method.has_receiver && !method.receiver_deduced &&
+                    method.receiver_mutable != requirement.receiver_mutable) {
+                    reject("receiver mutability does not match");
+                    continue;
+                }
+                // This bootstrap does not yet instantiate member-function templates.
+                if (!context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) {
+                    reject("generic member witnesses are not supported");
+                    continue;
+                }
+                const auto& method_params = context.parameter_lists.at(method.parameters.index());
+                if (method_params.types.size() != parameters->size()) {
+                    reject("ordinary parameter count does not match");
+                    continue;
+                }
+                std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+                if (method.receiver_deduced)
+                    mutabilities.emplace_back(sources.identifier_table().intern("this"), requirement.receiver_mutable);
+                for (usize i = 0; i < method_params.types.size(); ++i) {
+                    const auto* syntax = type_syntax(method_params.types[i]);
+                    if (syntax && syntax->qualifier == frontend::Token::Kind::kw_auto &&
+                        syntax->qualifier_source == method_params.names[i])
+                        mutabilities.emplace_back(method_params.names[i], (*parameters)[i].reference_access == 2);
+                }
+                TypeSubstitution witness{{}, {}, {}, mutabilities};
+                if (method.owner_class) {
+                    const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(method.owner_class.index());
+                    const auto& owner_params = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
+                    witness = TypeSubstitution{definition->template_arguments, owner_params, owner.id, mutabilities};
+                }
+                auto actual_parameters = type_list(method_params.types, witness, method.span);
+                if (!actual_parameters || *actual_parameters != *parameters) {
+                    reject("ordinary parameter types do not match");
+                    continue;
+                }
+                auto actual_results = type_list(method.return_alternatives, witness, method.span);
+                auto actual_raised = type_list(method.failure_types, witness, method.span);
+                if (!actual_results || !actual_raised) {
+                    reject("operation return form could not be resolved");
+                    continue;
+                }
+                if (actual_results->empty()) actual_results->push_back(builtin_type(frontend::Token::Kind::kw_void));
+                if (*actual_results != *results || *actual_raised != *raised) {
+                    reject("return form does not match");
+                    continue;
+                }
+                // Do not request or lower the operation body during constraint checking.
+                if (!method.requirements.empty() || method.explicit_constraint) {
+                    reject("constrained member witnesses are not supported");
+                    continue;
+                }
+                ++witnesses;
+                deleted |= !method.body.kind && !method.external;
+            }
+        }
+        if (witnesses == 1 && !deleted) continue;
+        std::string cause;
+        if (witnesses > 1) cause = "matching operations are ambiguous";
+        else if (deleted) cause = "matching operation is deleted";
+        else if (rejections.empty()) cause = "no accessible operation with that name";
+        else {
+            for (const auto& rejection : rejections) {
+                if (!cause.empty()) cause += "; ";
+                cause += rejection;
+            }
+        }
+        std::string signature = target_name + "::" + name + "(";
+        if (requirement.has_receiver) signature += requirement.receiver_mutable ? "mut this" : "this";
+        const auto append_types = [&](const std::vector<Type>& types,
+                                      const std::vector<frontend::ast::Type::ID>& syntax_types,
+                                      std::string_view separator) {
+            for (usize index = 0; index < types.size(); ++index) {
+                if (index) signature += separator;
+                const auto type = types[index];
+                if (type.reference_access == 2) signature += "mut ";
+                const auto* cls = program.find(type.class_type);
+                const auto* syntax = index < syntax_types.size() ? type_syntax(syntax_types[index]) : nullptr;
+                // Prefer the required declaration's spelling (e.g. std::string) to an expanded alias.
+                if (syntax && syntax->kind == frontend::ast::TypeSyntax::Kind::Named &&
+                    syntax->name && syntax->template_arguments.empty())
+                    signature += interner.find(syntax->name);
+                else
+                    signature += cls ? interner.find(cls->name) : std::string_view{"<unknown>"};
+                for (u32 depth = type.reference_access ? 1 : 0; depth < type.pointer_depth; ++depth)
+                    signature += "*";
+                if (type.reference_access) signature += "&";
+            }
+        };
+        if (!parameters->empty()) {
+            if (requirement.has_receiver) signature += ", ";
+            append_types(*parameters, requirement.parameters, ", ");
+        }
+        signature += ") -> ";
+        append_types(*results, requirement.results, " | ");
+        if (!raised->empty()) {
+            signature += " ! ";
+            append_types(*raised, requirement.failures, " | ");
+        }
+        const auto* owner_syntax = type_syntax(requirement.owner_type);
+        failures.push_back({requirement.span, std::string{interner.find(declaration.name)} + " [" +
+            std::string{interner.find(owner_syntax->name)} + " = " + target_name + "]: required " + signature + ": " + cause});
+    }
+    return failures;
+}
+
 core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     frontend::ast::Expression::ID expression, const frontend::ast::expr::Call& call,
     std::span<const Type> argument_types, std::span<const CallArgument> designations) {
@@ -472,6 +640,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     const frontend::SourceFile::ID use_file = expression.span.file;
     const usize use_offset = expression.span.offset;
     std::vector<CandidateMatch> matches;
+    std::vector<core::SourceLabel> constraint_failures;
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
     const frontend::ast::Declaration::Kind declaration_kind = context.declarations.kind<frontend::ast::decl::Function>();
 
@@ -593,6 +762,14 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             }
         }
 
+        if (viable && !candidate.requirements.empty()) {
+            auto failures = unsatisfied_requirements(candidate, TypeSubstitution{arguments, template_parameters, {}, *mutabilities});
+            if (!failures) return std::unexpected(failures.error());
+            if (!failures->empty()) {
+                constraint_failures.insert(constraint_failures.end(), failures->begin(), failures->end());
+                viable = false;
+            }
+        }
         if (viable) {
             matches.push_back({frontend::ast::decl::Function::ID{static_cast<u32>(index + 1)}, std::move(arguments),
                                conversion_rank * 2 + (template_parameters.empty() ? 0u : 1u), std::move(*mutabilities)});
@@ -601,8 +778,26 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
 
     if (matches.empty()) {
         std::string name{interner.find(call.source_name)};
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
-                                           "no visible overload of '" + name + "' matches these arguments"});
+        if (!constraint_failures.empty()) {
+            core::Error error{core::ErrorCode::ConceptNotSatisfied, expression.span,
+                "concept constraints not satisfied for '" + name + "'"};
+            for (const auto& failure : constraint_failures) error.add_label(failure.span, failure.message);
+            error.add_help("Provide an accessible operation matching each required signature, or select a different overload.");
+            return std::unexpected(std::move(error));
+        }
+        core::Error error{core::ErrorCode::SemanticError, expression.span,
+            "no visible overload of '" + name + "' matches these arguments"};
+        std::string actual = "argument types: (";
+        for (usize i = 0; i < argument_types.size(); ++i) {
+            if (i) actual += ", ";
+            const auto type = argument_types[i];
+            const auto* cls = program.find(type.class_type);
+            actual += cls ? interner.find(cls->name) : std::string_view{"untyped literal"};
+            for (u32 depth = 0; depth < type.pointer_depth; ++depth) actual += "*";
+        }
+        error.add_note(actual + ")");
+        error.add_help("Check the argument types, parameter count and imports for the intended overload.");
+        return std::unexpected(std::move(error));
     }
     const usize best_rank = std::min_element(matches.begin(), matches.end(), [](const CandidateMatch& left, const CandidateMatch& right) {
         return left.rank < right.rank;

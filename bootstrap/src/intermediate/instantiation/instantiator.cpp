@@ -51,7 +51,7 @@ usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
     return result;
 }
 
-std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key) {
+std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key, SourceSpan use_span) {
     if (const auto found = by_key.find(key); found != by_key.end()) {
         return {found->second, false};
     }
@@ -60,7 +60,7 @@ std::pair<InstanceRequest::ID, bool> Instantiator::request(InstanceKey key) {
     }
 
     const InstanceRequest::ID id{static_cast<u32>(instances.size() + 1)};
-    instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued});
+    instances.push_back(InstanceRequest{id, std::move(key), InstanceRequest::State::Queued, active, use_span});
     by_key.emplace(instances.back().key, id);
     pending.push_back(id);
     return {id, true};
@@ -77,7 +77,9 @@ core::Result<void> Instantiator::run(std::span<const InstanceKey> roots, const P
         }
 
         instances.at(id.index()).state = InstanceRequest::State::Processing;
+        active = id;
         auto result = process(*this, id);
+        active = {};
         if (!result) {
             instances.at(id.index()).state = InstanceRequest::State::Failed;
             return std::unexpected(result.error());

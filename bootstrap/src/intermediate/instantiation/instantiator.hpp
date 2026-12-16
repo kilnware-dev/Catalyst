@@ -79,13 +79,15 @@ struct InstanceRequest {
     ID id;
     InstanceKey key;
     State state{State::Queued};
+    ID parent{};
+    SourceSpan use_span{};
 };
 
 class Instantiator {
 public:
     using Processor = std::function<core::Result<void>(Instantiator&, InstanceRequest::ID)>;
 
-    std::pair<InstanceRequest::ID, bool> request(InstanceKey key);
+    std::pair<InstanceRequest::ID, bool> request(InstanceKey key, SourceSpan use_span = {});
     core::Result<void> run(std::span<const InstanceKey> roots, const Processor& process);
     const InstanceRequest& get(InstanceRequest::ID id) const;
     const std::vector<InstanceRequest>& requests() const noexcept;
@@ -94,6 +96,7 @@ private:
     std::vector<InstanceRequest> instances;
     std::unordered_map<InstanceKey, InstanceRequest::ID, InstanceKey::Hash> by_key;
     std::deque<InstanceRequest::ID> pending;
+    InstanceRequest::ID active{};
 };
 
 } // namespace intermediate::instantiation

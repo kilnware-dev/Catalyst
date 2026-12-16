@@ -1,0 +1,14 @@
+class Foo {
+    fn test(this) -> i32 { return 1; }
+    fn test(this) -> i32 { return 2; }
+}
+
+template<typename T>
+requires concept { fn T::test(this) -> i32; }
+fn use(T& value) {}
+
+fn main() -> i32 {
+    Foo foo;
+    use(foo);
+    return 0;
+}

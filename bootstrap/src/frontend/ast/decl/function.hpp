@@ -70,6 +70,17 @@ struct Function {
         SourceSpan span;
     };
 
+    struct OperationRequirement {
+        Type::ID owner_type;
+        IdentifierTable::Symbol name;
+        std::vector<Type::ID> parameters;
+        std::vector<Type::ID> results;
+        std::vector<Type::ID> failures;
+        bool has_receiver{};
+        bool receiver_mutable{};
+        SourceSpan span;
+    };
+
     enum class Kind : u08 { Ordinary, Constructor, Destructor, Operator };
 
     ID id;
@@ -82,6 +93,8 @@ struct Function {
     std::vector<Type::ID> return_alternatives;
     std::vector<Type::ID> failure_types;
     Constraint::ID explicit_constraint;
+    std::vector<OperationRequirement> requirements;
+    bool private_member{};
     Statement::ID body;
     std::vector<ConstructorInitializer> constructor_initializers;
     bool has_receiver{};

@@ -213,6 +213,7 @@ namespace std {
 
     // Borrow objects; formatting must not copy or consume them.
     export template<typename obj_t>
+    requires concept { fn obj_t::to_string(this) -> string | allocation_failure | overflow; }
     fn to_string(obj_t& obj) -> string | allocation_failure | overflow {
         std::string result = obj.to_string() ?? std::string;
         return $result;

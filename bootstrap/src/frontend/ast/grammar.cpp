@@ -76,6 +76,7 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::yield_statement(), {token(kind::kw_yield), token(kind::punc_semicolon)}});
     grammar.add({language_rules::yield_statement(), {token(kind::kw_yield), rule(language_rules::expression()), token(kind::punc_semicolon)}});
     grammar.add({language_rules::expression_statement(), {rule(language_rules::expression()), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::expression_statement(), {token(kind::punc_semicolon)}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::integer())}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::boolean_literal())}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::null_literal())}});

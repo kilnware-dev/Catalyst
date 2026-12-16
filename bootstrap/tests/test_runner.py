@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import subprocess
 import sys
@@ -29,32 +28,39 @@ class RunnerTests(unittest.TestCase):
 
     def test_compile_requires_output(self):
         case = ("test", self.source, "compile", True)
-        result = subprocess.CompletedProcess([], 0, b"state=ready code=0", b"")
+        result = subprocess.CompletedProcess([], 0, b"Build succeeded", b"")
         with patch.object(run, "execute", return_value=result):
             with self.assertRaises(run.TestError):
                 run.run_case(Path("compiler"), case, self.root, 1)
-            (self.root / ".build/debug/program").mkdir(parents=True, exist_ok=True)
-            (self.root / ".build/debug/program" / ("program.exe" if sys.platform == "win32" else "program")).touch()
+            generation = self.root / ".build/debug/program/.generations/artifact-test"
+            generation.mkdir(parents=True, exist_ok=True)
+            (generation / ("program.exe" if sys.platform == "win32" else "program")).touch()
             run.run_case(Path("compiler"), case, self.root, 1)
 
-    def test_rejection_requires_expected_structured_error(self):
-        case = ("test", self.source, "reject", "E1")
-        def result(code, payload):
-            return subprocess.CompletedProcess([], 0 if code == 1 else code, b"state=ready code=1\n" + json.dumps(payload).encode(), b"")
-        good = {"diagnostics": [{"severity": "error", "code": "E1"}]}
-        for item in (result(2, good), result(1, {"diagnostics": [{"severity": "error", "code": "E2"}]}), result(1, {})):
+    def test_rejection_requires_expected_diagnostic(self):
+        case = ("test", self.source, "reject", "CAT1006")
+        good = subprocess.CompletedProcess([], 0, b"Build failed\nmain.cb(1,1): error CAT1006: concept constraints not satisfied", b"")
+        for item in (subprocess.CompletedProcess([], 2, good.stdout, b""),
+                     subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1001: syntax", b""),
+                     subprocess.CompletedProcess([], 0, b"Build failed", b"")):
             with self.subTest(item=item), patch.object(run, "execute", return_value=item), self.assertRaises(run.TestError):
                 run.run_case(Path("compiler"), case, self.root, 1)
-        with patch.object(run, "execute", return_value=result(1, good)):
+        with patch.object(run, "execute", return_value=good):
             run.run_case(Path("compiler"), case, self.root, 1)
+            run.run_case(Path("compiler"), ("test", self.source, "reject",
+                {"code": "CAT1006", "message": "concept constraints not satisfied"}), self.root, 1)
+            with self.assertRaises(run.TestError):
+                run.run_case(Path("compiler"), ("test", self.source, "reject",
+                    {"code": "CAT1006", "message": "unrelated error"}), self.root, 1)
 
     def test_run_checks_exit_and_output(self):
         case = ("test", self.source, "run", {"exit": 42, "stdout": "hello\n"})
         def execute(command, cwd, timeout, commands=None):
             if len(command) > 1:
-                (cwd / ".build/debug/program").mkdir(parents=True, exist_ok=True)
-                (cwd / ".build/debug/program" / ("program.exe" if sys.platform == "win32" else "program")).touch()
-                return subprocess.CompletedProcess(command, 0, b"state=ready code=0", b"")
+                generation = cwd / ".build/debug/program/.generations/artifact-test"
+                generation.mkdir(parents=True, exist_ok=True)
+                (generation / ("program.exe" if sys.platform == "win32" else "program")).touch()
+                return subprocess.CompletedProcess(command, 0, b"Build succeeded", b"")
             return subprocess.CompletedProcess(command, 42, b"hello\n", b"")
         with patch.object(run, "execute", side_effect=execute):
             run.run_case(Path("compiler"), case, self.root, 1)

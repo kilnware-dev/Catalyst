@@ -26,7 +26,7 @@ static std::string error_message(const Error& error) {
 }
 
 std::string render_diagnostics(std::string_view source, std::string_view filename, const Diagnostics& diagnostics, DiagnosticOptions options,
-                               std::span<const SyntaxHighlight>) {
+                               std::span<const SyntaxHighlight>, std::span<const DiagnosticSource> sources) {
     std::ostringstream output;
     const bool unicode = options.unicode;
     const std::string top = unicode ? "╮" : "+";
@@ -39,15 +39,20 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
     const std::string reset = color ? "\x1b[0m" : "";
 
     const auto render_one = [&](std::string_view heading, SourceSpan span, bool include_code) {
-        const usize start = std::min(span.offset, source.size());
-        const usize end = start + std::min(span.length, source.size() - start);
+        auto text_source = source;
+        auto text_filename = filename;
+        for (const auto& entry : sources) {
+            if (span.file && entry.id == span.file) { text_source = entry.contents; text_filename = entry.filename; break; }
+        }
+        const usize start = std::min(span.offset, text_source.size());
+        const usize end = start + std::min(span.length, text_source.size() - start);
         usize line_start = start;
-        while (line_start > 0 && source[line_start - 1] != '\n') --line_start;
+        while (line_start > 0 && text_source[line_start - 1] != '\n') --line_start;
         usize line_end = start;
-        while (line_end < source.size() && source[line_end] != '\n') ++line_end;
+        while (line_end < text_source.size() && text_source[line_end] != '\n') ++line_end;
         usize line_number = 1;
         for (usize index = 0; index < line_start; ++index) {
-            if (source[index] == '\n') {
+            if (text_source[index] == '\n') {
                 ++line_number;
             }
         }
@@ -55,23 +60,23 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
         usize first_line = line_number;
         for (int count = 0; count < 2 && first_line_start > 0; ++count) {
             --first_line_start;
-            if (source[first_line_start] == '\n') {
+            if (text_source[first_line_start] == '\n') {
                 if (first_line_start == 0) {
                     break;
                 }
             }
-            while (first_line_start > 0 && source[first_line_start - 1] != '\n') --first_line_start;
+            while (first_line_start > 0 && text_source[first_line_start - 1] != '\n') --first_line_start;
             if (first_line > 1) {
                 --first_line;
             }
         }
         usize last_line_end = line_end;
         usize last_line = line_number;
-        for (int count = 0; count < 2 && last_line_end < source.size(); ++count) {
-            if (source[last_line_end] == '\n') {
+        for (int count = 0; count < 2 && last_line_end < text_source.size(); ++count) {
+            if (text_source[last_line_end] == '\n') {
                 ++last_line_end;
             }
-            while (last_line_end < source.size() && source[last_line_end] != '\n') ++last_line_end;
+            while (last_line_end < text_source.size() && text_source[last_line_end] != '\n') ++last_line_end;
             if (last_line < std::numeric_limits<usize>::max()) {
                 ++last_line;
             }
@@ -79,7 +84,7 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
         const usize number_width = std::max<usize>(2, std::to_string(last_line).size());
         usize column_number = 1;
         for (usize index = line_start; index < start; ++index) {
-            if ((static_cast<unsigned char>(source[index]) & 0xC0) != 0x80) {
+            if ((static_cast<unsigned char>(text_source[index]) & 0xC0) != 0x80) {
                 ++column_number;
             }
         }
@@ -87,12 +92,12 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
             output << std::setw(static_cast<int>(number_width)) << number << "  " << vertical << " ";
         };
 
-        if (!filename.empty()) {
-            output << filename << '(' << line_number << ',' << column_number << "): " << heading << '\n';
+        if (!text_filename.empty()) {
+            output << text_filename << '(' << line_number << ',' << column_number << "): " << heading << '\n';
         } else {
             output << heading << '\n';
         }
-        if (!filename.empty()) {
+        if (!text_filename.empty()) {
             output << '\n';
         }
         if (!include_code) {
@@ -101,12 +106,12 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
         output << horizontal << horizontal << horizontal << horizontal << top << '\n';
         usize current = first_line_start;
         usize current_number = first_line;
-        while (current <= last_line_end && current < source.size()) {
+        while (current <= last_line_end && current < text_source.size()) {
             usize current_end = current;
-            while (current_end < source.size() && source[current_end] != '\n') ++current_end;
-            const usize display_end = current_end > current && source[current_end - 1] == '\r' ? current_end - 1 : current_end;
+            while (current_end < text_source.size() && text_source[current_end] != '\n') ++current_end;
+            const usize display_end = current_end > current && text_source[current_end - 1] == '\r' ? current_end - 1 : current_end;
             line_prefix(current_number);
-            output << source.substr(current, display_end - current) << '\n';
+            output << text_source.substr(current, display_end - current) << '\n';
             if (current_number == line_number) {
                 const usize column = start - line_start;
                 const usize span_end_on_line = std::clamp(end, line_start, current_end);
@@ -116,7 +121,7 @@ std::string render_diagnostics(std::string_view source, std::string_view filenam
                 for (usize index = 0; index < std::max<usize>(1, marked_end - column); ++index) output << overline;
                 output << reset << '\n';
             }
-            if (current_end == source.size()) {
+            if (current_end == text_source.size()) {
                 break;
             }
             current = current_end + 1;
@@ -194,6 +199,9 @@ std::string render_diagnostics_json(std::span<const DiagnosticSource> sources, c
     };
     for (const Error& error : diagnostics.errors) {
         emit("error", diagnostic_code(static_cast<ErrorCode>(error.code().value())), error_message(error), error.span());
+        for (const auto& label : error.labels()) emit(severity_name(label.style), "CAT3001", label.message, label.span);
+        for (const auto& note : error.notes()) emit("note", "CAT3001", note, error.span());
+        for (const auto& help : error.help()) emit("help", "CAT3001", help, error.span());
     }
     for (const Warning& warning : diagnostics.warnings) emit("warning", "CAT2001", warning.message, warning.span);
     for (const Information& information : diagnostics.information) emit("note", "CAT3001", information.message, information.span);

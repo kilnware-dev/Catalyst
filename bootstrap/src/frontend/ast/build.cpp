@@ -83,6 +83,17 @@ namespace frontend::ast {
         std::vector<planned_statement> alternate_children;
     };
 
+    struct planned_requirement {
+        planned_type owner_type;
+        IdentifierTable::Symbol name;
+        std::vector<planned_type> parameters;
+        std::vector<planned_type> results;
+        std::vector<planned_type> failures;
+        bool has_receiver{};
+        bool receiver_mutable{};
+        SourceSpan span;
+    };
+
     struct planned_function {
         SourceSpan span;
         SourceSpan body_span;
@@ -94,6 +105,8 @@ namespace frontend::ast {
         bool external{};
         bool discardable{};
         bool deleted{};
+        bool private_member{};
+        std::vector<planned_requirement> requirements;
         std::vector<planned_type> result_types;
         std::vector<planned_type> failure_types;
         std::vector<planned_template_parameter> template_parameters;
@@ -854,6 +867,12 @@ namespace frontend::ast {
 
         std::function<core::Result<std::vector<planned_statement>>(forest_node::ID)> plan_block;
         plan_block = [&](forest_node::ID block_id) -> core::Result<std::vector<planned_statement>> {
+            if (forest.get(block_id).rule == grammar::language_rules::expression_statement()) {
+                auto empty = selected(block_id);
+                if (!empty) return std::unexpected(empty.error());
+                if (empty->captures.size() == 1) return std::vector<planned_statement>{};
+                return unsupported(block_id, "expected a compound or empty statement");
+            }
             auto block = selected(block_id);
             if (!block) {
                 return std::unexpected(block.error());
@@ -943,7 +962,8 @@ namespace frontend::ast {
                             return std::unexpected(branch.error());
                         }
                         const forest_node::ID branch_item = branch->captures.at(0).node;
-                        if (forest.get(branch_item).rule != grammar::language_rules::block()) {
+                        if (forest.get(branch_item).rule != grammar::language_rules::block() &&
+                            forest.get(branch_item).rule != grammar::language_rules::expression_statement()) {
                             return unsupported(branch_item, "conditional branch must be a compound statement");
                         }
                         return plan_block(branch_item);
@@ -1006,10 +1026,14 @@ namespace frontend::ast {
                     if (!expression_statement) {
                         return std::unexpected(expression_statement.error());
                     }
-                    planned.kind = planned_statement::Kind::Expression;
-                    planned.expression = expression_statement->captures.at(0).node;
-                    if (auto valid = validate_expression(planned.expression); !valid) {
-                        return std::unexpected(valid.error());
+                    if (expression_statement->captures.size() == 1) {
+                        planned.kind = planned_statement::Kind::Block;
+                    } else {
+                        planned.kind = planned_statement::Kind::Expression;
+                        planned.expression = expression_statement->captures.at(0).node;
+                        if (auto valid = validate_expression(planned.expression); !valid) {
+                            return std::unexpected(valid.error());
+                        }
                     }
                 } else if (item_rule == grammar::language_rules::variable()) {
                     auto variable = selected(item);
@@ -1161,6 +1185,89 @@ namespace frontend::ast {
                 plan.template_parameters = std::move(*template_parameters);
                 plan.type_parameters.insert(plan.type_parameters.end(), plan.template_parameters.begin(),
                                             plan.template_parameters.end());
+            }
+
+            if (templated) {
+                auto head = selected(function->captures.front().node);
+                if (!head) return std::unexpected(head.error());
+                if (head->captures.size() == 5) {
+                    auto clause = selected(head->captures.at(4).node);
+                    if (!clause) return std::unexpected(clause.error());
+                    auto requirement_id = clause->captures.at(3).node;
+                    for (;;) {
+                        auto requirement = selected(requirement_id);
+                        if (!requirement) return std::unexpected(requirement.error());
+                        if (requirement->captures.empty()) break;
+                        planned_requirement req;
+                        req.span = span_of(requirement_id);
+                        const std::string name{sources.identifier_table().find(qualified_symbol(requirement->captures.at(1).node))};
+                        const auto separator = name.rfind("::");
+                        if (separator == std::string::npos)
+                            return unsupported(requirement_id, "only type-qualified inline concept operations are supported");
+                        req.owner_type.kind = Token::Kind::identifier;
+                        req.owner_type.name = sources.identifier_table().intern(name.substr(0, separator));
+                        req.owner_type.span = req.span;
+                        if (!is_type_parameter(req.owner_type.name, plan.type_parameters))
+                            return unsupported(requirement_id, "inline concept operation must currently qualify a type parameter");
+                        req.name = sources.identifier_table().intern(name.substr(separator + 2));
+                        auto params = selected(requirement->captures.at(3).node);
+                        if (!params) return std::unexpected(params.error());
+                        if (!params->captures.empty()) {
+                            auto item = params->captures.at(0).node;
+                            auto tail_id = params->captures.at(1).node;
+                            bool first = true;
+                            for (;;) {
+                                auto param = selected(item);
+                                if (!param) return std::unexpected(param.error());
+                                if (param->captures.front().kind == grammar::SymbolKind::Token) {
+                                    const auto kind = tokens[forest.position(param->captures.front().token_begin).token_index].kind;
+                                    if (!first || kind == Token::Kind::kw_auto)
+                                        return unsupported(item, "concept receiver must be first and use this or mut this");
+                                    req.has_receiver = true;
+                                    req.receiver_mutable = kind == Token::Kind::kw_mut;
+                                } else {
+                                    auto type = token_type(param->captures.front().node);
+                                    if (!type) return std::unexpected(type.error());
+                                    req.parameters.push_back(qualify_type(*type, namespace_prefix, plan.type_parameters));
+                                }
+                                first = false;
+                                auto tail = selected(tail_id);
+                                if (!tail) return std::unexpected(tail.error());
+                                if (tail->captures.empty()) break;
+                                item = tail->captures.at(1).node;
+                                tail_id = tail->captures.at(2).node;
+                            }
+                        }
+                        auto parse_types = [&](forest_node::ID id, std::vector<planned_type>& out) -> core::Result<void> {
+                            auto types = selected(id);
+                            if (!types) return std::unexpected(types.error());
+                            if (types->captures.empty()) return {};
+                            const usize first = types->captures.size() == 4 ? 2 : 1;
+                            auto type = token_type(types->captures.at(first).node);
+                            if (!type) return std::unexpected(type.error());
+                            out.push_back(qualify_type(*type, namespace_prefix, plan.type_parameters));
+                            auto tail_id = types->captures.at(first + 1).node;
+                            for (;;) {
+                                auto tail = selected(tail_id);
+                                if (!tail) return std::unexpected(tail.error());
+                                if (tail->captures.empty()) break;
+                                auto next = token_type(tail->captures.at(1).node);
+                                if (!next) return std::unexpected(next.error());
+                                out.push_back(qualify_type(*next, namespace_prefix, plan.type_parameters));
+                                tail_id = tail->captures.at(2).node;
+                            }
+                            return {};
+                        };
+                        if (auto result = parse_types(requirement->captures.at(5).node, req.results); !result)
+                            return std::unexpected(result.error());
+                        if (requirement->captures.size() == 9) {
+                            if (auto result = parse_types(requirement->captures.at(6).node, req.failures); !result)
+                                return std::unexpected(result.error());
+                        }
+                        plan.requirements.push_back(std::move(req));
+                        requirement_id = requirement->captures.back().node;
+                    }
+                }
             }
 
             auto parameters = selected(function->captures.at(parameters_capture).node);
@@ -1455,6 +1562,7 @@ namespace frontend::ast {
                     }
                     plan.template_parameters = std::move(*template_parameters);
                 }
+                bool private_member = false;
                 forest_node::ID fields_id = parsed_class->captures.at(fields_capture).node;
                 for (;;) {
                     auto fields = selected(fields_id);
@@ -1467,6 +1575,11 @@ namespace frontend::ast {
                     auto field = selected(fields->captures.at(0).node);
                     if (!field) {
                         return std::unexpected(field.error());
+                    }
+                    if (field->captures.size() == 2 && field->captures.front().kind == grammar::SymbolKind::Token) {
+                        const auto access = tokens[forest.position(field->captures.front().token_begin).token_index].kind;
+                        if (access == Token::Kind::kw_private || access == Token::Kind::kw_public)
+                            private_member = access == Token::Kind::kw_private;
                     }
                     if (field->captures.size() == 1 && field->captures.front().kind == grammar::SymbolKind::Rule &&
                         (forest.get(field->captures.front().node).rule == grammar::language_rules::function() ||
@@ -1504,6 +1617,7 @@ namespace frontend::ast {
                             }
                         }
 
+                        method->private_member = private_member;
                         plan.method_indices.push_back(functions.size());
                         functions.push_back(std::move(*method));
                         fields_id = fields->captures.at(1).node;
@@ -1661,6 +1775,22 @@ namespace frontend::ast {
             payload.failure_types.reserve(function.failure_types.size());
             for (const planned_type& failure_type : function.failure_types) {
                 payload.failure_types.push_back(materialize_type(failure_type, function.type_parameters));
+            }
+            payload.private_member = function.private_member;
+            for (const auto& requirement : function.requirements) {
+                decl::Function::OperationRequirement req;
+                req.owner_type = materialize_type(requirement.owner_type, function.type_parameters);
+                req.name = requirement.name;
+                req.has_receiver = requirement.has_receiver;
+                req.receiver_mutable = requirement.receiver_mutable;
+                req.span = requirement.span;
+                for (const auto& type : requirement.parameters)
+                    req.parameters.push_back(materialize_type(type, function.type_parameters));
+                for (const auto& type : requirement.results)
+                    req.results.push_back(materialize_type(type, function.type_parameters));
+                for (const auto& type : requirement.failures)
+                    req.failures.push_back(materialize_type(type, function.type_parameters));
+                payload.requirements.push_back(std::move(req));
             }
             payload.body = body;
             payload.constructor_initializers.reserve(function.constructor_initializers.size());

@@ -36,9 +36,13 @@ frontends:
   .cpp: clang++
 
 targets:
+  win32:
+    type: static
+    entry: libs/win32/main.cb
   std:
     type: static
-    entry: std/main.cb
+    entry: libs/std/main.cb
+
 
   crucible:
     type: executable

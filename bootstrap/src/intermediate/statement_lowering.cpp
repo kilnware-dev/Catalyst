@@ -195,7 +195,7 @@ core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast
 
     const Type returned_type = build.value_types.at(*value);
     if (returned_type != build.ordinary_return_type) {
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "returned value has the wrong type"});
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "returned value has the wrong type: expected " + diagnostic_type(build.ordinary_return_type) + ", got " + diagnostic_type(returned_type)});
     }
 
     return emit_return(build, *value, span);
@@ -335,7 +335,7 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         const Type value_type = build.value_types.at(*value);
 
         if (expected_type != Type{} && value_type != expected_type) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, variable.initializer.span, "initializer has the wrong type"});
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, variable.initializer.span, "initializer has the wrong type: expected " + diagnostic_type(expected_type) + ", got " + diagnostic_type(value_type)});
         }
 
         auto local = allocate_local(build, variable.name, value_type, *value, statement_id.span);

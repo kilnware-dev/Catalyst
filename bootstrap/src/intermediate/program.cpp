@@ -167,7 +167,53 @@ core::Result<Program> ast_lowerer::lower() {
     }
 
     const auto process = [this](Instantiator&, InstanceRequest::ID request) {
-        return lower_instance(request);
+        auto result = lower_instance(request);
+        if (result) return result;
+        auto error = std::move(result.error());
+        const auto& names = sources.identifier_table();
+        const auto describe = [&](auto&& self, const TemplateArgument& argument) -> std::string {
+            const auto* cls = program.find(argument.type.class_type);
+            std::string name = cls ? std::string(names.find(cls->name)) : "<unknown>";
+            if (cls && !cls->template_arguments.empty()) {
+                name += "<";
+                for (usize i = 0; i < cls->template_arguments.size(); ++i) {
+                    if (i) name += ", ";
+                    name += self(self, cls->template_arguments[i]);
+                }
+                name += ">";
+            }
+            for (u32 i = argument.type.reference_access ? 1 : 0; i < argument.type.pointer_depth; ++i) name += "*";
+            if (argument.type.reference_access) name += "&";
+            return name;
+        };
+        for (auto current = request; current; current = instantiator.get(current).parent) {
+            const auto& instance = instantiator.get(current);
+            const auto& key = instance.key;
+            if (key.template_arguments.empty() && key.owner_arguments.empty()) continue;
+            std::string message = "while instantiating ";
+            SourceSpan definition{};
+            if (key.declaration.kind == context.declarations.kind<frontend::ast::decl::Function>()) {
+                const auto& decl = context.declarations.pool<frontend::ast::decl::Function>().at(key.declaration.index.index());
+                message += names.find(decl.name);
+                definition = decl.span;
+            } else if (key.declaration.kind == context.declarations.kind<frontend::ast::decl::Class>()) {
+                const auto& decl = context.declarations.pool<frontend::ast::decl::Class>().at(key.declaration.index.index());
+                message += names.find(decl.name);
+                definition = decl.span;
+            }
+            message += "<";
+            bool first = true;
+            for (const auto* args : {&key.owner_arguments, &key.template_arguments}) {
+                for (const auto& arg : *args) {
+                    if (!first) message += ", ";
+                    first = false;
+                    message += describe(describe, arg);
+                }
+            }
+            message += ">";
+            error.add_label(instance.use_span.file ? instance.use_span : definition, std::move(message));
+        }
+        return core::Result<void>{std::unexpected(std::move(error))};
     };
     auto lowered = instantiator.run(roots, process);
     if (!lowered) {
@@ -175,6 +221,24 @@ core::Result<Program> ast_lowerer::lower() {
     }
 
     return std::move(program);
+}
+
+std::string ast_lowerer::diagnostic_type(Type type) const {
+    const auto* cls = program.find(type.class_type);
+    std::string name = cls ? std::string(sources.identifier_table().find(cls->name)) : "<unknown>";
+    if (cls && !cls->template_arguments.empty()) {
+        name += "<";
+        for (usize i = 0; i < cls->template_arguments.size(); ++i) {
+            if (i) name += ", ";
+            const auto& arg = cls->template_arguments[i].type;
+            name += diagnostic_type(Type{arg.class_type, arg.pointer_depth, arg.reference_access});
+        }
+        name += ">";
+    }
+    for (u32 i = type.reference_access ? 1 : 0; i < type.pointer_depth; ++i) name += "*";
+    if (type.reference_access) name += "&";
+    if (type.reference_access == 2) name = "mut " + name;
+    return name;
 }
 
 Function::ID ast_lowerer::ensure_function_slot(InstanceRequest::ID request) {

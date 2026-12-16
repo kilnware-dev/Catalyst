@@ -102,7 +102,30 @@ including for nested vectors. Allocation failures propagate through the result.
 
 The suite covers mixed integer widths, boundary values, empty containers,
 escaping, composition, and calls with more than two arguments. This is a
-printable representation, not a JSON serializer. Floating-point formatting,
-wide-to-narrow string conversion and a checked concept constraint remain
+printable representation, not a JSON serializer. Floating-point formatting
+and wide-to-narrow string conversion remain
 unsupported in this bootstrap. Numeric literals with multiple viable overloads
 require an explicit conversion or a typed variable.
+
+### Inline operation concepts and discarded results
+
+The borrowed generic formatter requires an accessible member with a non-mutable
+receiver, no ordinary parameters, and the specified string/error return form.
+Inline function concepts support multiple type-parameter-qualified requirements.
+Checking uses substituted parameter and return types and never requests a
+witness body. Unsatisfied candidates are removed before overload selection;
+rejection diagnostics identify the required operation at the call site.
+Static requirements can use the bootstrap's visible qualified static
+functions, but instance requirements cannot. Named/composed concepts,
+concepts on classes/aliases, and generic/constrained member witnesses are not
+implemented by this bootstrap update.
+
+Tests in `concepts/` exercise successful formatting, mutable and deduced
+receivers, private/deleted/ambiguous witnesses, static operations, definition
+scope, mismatched parameter and result types, and fallback to another overload.
+Rejection cases can require a diagnostic message substring using
+`reject = { code = "CAT1006", message = "..." }`.
+
+The `discard_result_active_payload` case discards void, different owning class
+alternatives, and standard library result unions. Its output requires exactly
+the active payload's destructor to run and execution to continue afterward.

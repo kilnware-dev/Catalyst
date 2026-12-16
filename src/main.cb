@@ -1,6 +1,9 @@
 include <std>;
 import <std>;
-
+class Foo {
+  public:
+    fn Foo(mut this) {}
+};
 fn exercise() -> void | std::allocation_failure | std::overflow {
     std::vector<std::string> strings;
 
@@ -12,9 +15,9 @@ fn exercise() -> void | std::allocation_failure | std::overflow {
     @world.assign("World", 5) ?? void;
     @strings.push_back($world) ?? void;
 
-    std::string text = strings.to_string() ?? std::string;    clib::puts(text.cstr());
+    std::string text = strings.to_string() ?? std::string;    
+    clib::puts(text.cstr());
 }
-
 fn main(i32 argc, char** argv) -> i32 {
     exercise() ?? {
         case void: return 0;
