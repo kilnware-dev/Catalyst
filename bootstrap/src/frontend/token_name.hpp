@@ -2,17 +2,10 @@
 
 #include "frontend/token.hpp"
 #include <string_view>
-#if __has_include(<magic_enum/magic_enum.hpp>)
-#include <magic_enum/magic_enum.hpp>
-#endif
 
 namespace frontend {
 // Names used in compiler diagnostics and qualified/builtin names.
 constexpr std::string_view token_name(Token::Kind kind) noexcept {
-#if __has_include(<magic_enum/magic_enum.hpp>)
-    // Preserve the installed project's enum reflection behavior.
-    return magic_enum::enum_name(kind);
-#else
     switch (kind) {
     case Token::Kind::none: return "none";
     case Token::Kind::illegal: return "illegal";
@@ -157,6 +150,5 @@ constexpr std::string_view token_name(Token::Kind kind) noexcept {
     case Token::Kind::punc_ellipsis: return "punc_ellipsis";
     }
     return {};
-#endif
 }
 } // namespace frontend

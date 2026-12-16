@@ -1,16 +1,11 @@
 namespace win32 {
-    export class HWND__;
-    export class HINSTANCE__;
-    export class HICON__;
-    export class HBRUSH__;
-    export class HMENU__;
     export using HWND = class HWND_t*;
-    export using HINSTANCE = HINSTANCE__*;
+    export using HINSTANCE = class HINSTANCE_t*;
     export using HMODULE = HINSTANCE;
-    export using HICON = HICON__*;
+    export using HICON = class HICON_t*;
     export using HCURSOR = HICON;
-    export using HBRUSH = HBRUSH__*;
-    export using HMENU = HMENU__*;
+    export using HBRUSH = class HBRUSH_t*;
+    export using HMENU = class HMENU_t*;
 
     export enum class BOOL : i32 { FALSE = 0, TRUE = 1 };
     export enum class DWORD : u32 {};

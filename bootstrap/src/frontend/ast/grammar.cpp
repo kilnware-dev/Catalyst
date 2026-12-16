@@ -33,6 +33,16 @@ grammar::Grammar make_grammar() {
     grammar::Grammar grammar;
     grammar.add({language_rules::translation_unit(), {rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {}});
+    grammar.add({language_rules::declarations(), {rule(language_rules::scoped_enum()), rule(language_rules::declarations())}});
+    grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::scoped_enum()), rule(language_rules::declarations())}});
+    grammar.add({language_rules::scoped_enum(), {token(kind::kw_enum), token(kind::kw_class), token(kind::identifier), token(kind::punc_colon), rule(language_rules::type()), token(kind::punc_lbrace), rule(language_rules::enumerators()), token(kind::punc_rbrace), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::enumerators(), {}});
+    grammar.add({language_rules::enumerators(), {rule(language_rules::enumerator()), rule(language_rules::enumerator_tail())}});
+    grammar.add({language_rules::enumerator_tail(), {}});
+    grammar.add({language_rules::enumerator_tail(), {token(kind::punc_comma), rule(language_rules::enumerators())}});
+    grammar.add({language_rules::enumerator(), {token(kind::identifier)}});
+    grammar.add({language_rules::enumerator(), {token(kind::identifier), token(kind::punc_equal), rule(language_rules::expression())}});
+
     grammar.add({language_rules::declarations(), {rule(language_rules::function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::fallible_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::foreign_function()), rule(language_rules::declarations())}});

@@ -25,6 +25,7 @@ struct Class {
     std::vector<Field> fields;
     std::vector<Function::ID> methods;
     bool exported{};
+    bool incomplete{};
     Token::Kind enum_base{Token::Kind::none};
     std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
     SourceSpan span;

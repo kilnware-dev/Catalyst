@@ -71,6 +71,8 @@ frontend::Token::Kind ast_lowerer::reference_kind(frontend::ast::Type::ID type) 
 
 core::Result<void> ast_lowerer::complete_class(Type type, SourceSpan span) {
     const auto* definition = program.find(type.class_type);
+    if (definition && definition->incomplete && !type.pointer_depth)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incomplete class has no object layout"});
     if (!definition || type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none ||
         definition->result_type || definition->layout_complete) return {};
     for (usize index = 0; index < instance_to_class.ids.size(); ++index) {
@@ -165,7 +167,7 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                 alias_match = &alias;
             }
             if (alias_match != nullptr) {
-                auto resolved = resolve_type(alias_match->target, substitution, use_span);
+                auto resolved = resolve_type(alias_match->target, substitution, alias_match->span);
                 if (!resolved) {
                     return std::unexpected(resolved.error());
                 }
@@ -201,6 +203,8 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
 
             const frontend::ast::decl::Class::ID declaration_id{static_cast<u32>(matches.front().index() + 1)};
             const auto& declaration = classes[declaration_id.index()];
+            if (declaration.incomplete && !syntax.pointer_depth)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "incomplete class requires a pointer"});
             const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
             std::vector<TemplateArgument> current_class_arguments;
             bool current_specialization = substitution.owner_class == declaration_id && syntax.template_arguments.empty();

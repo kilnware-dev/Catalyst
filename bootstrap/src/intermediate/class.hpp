@@ -31,6 +31,7 @@ struct ClassDefinition {
     std::vector<frontend::ast::decl::Function::ID> methods;
     SourceSpan span;
     bool exported{};
+    bool incomplete{};
     bool scoped_enum{};
     bool result_type{};
     bool layout_complete{};

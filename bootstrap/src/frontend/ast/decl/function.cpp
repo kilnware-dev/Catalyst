@@ -108,6 +108,7 @@ void Function::register_grammar(grammar::Grammar& grammar) {
         grammar.add({language_rules::type_atom(), {token(type)}});
         grammar.add({language_rules::qualified_name(), {token(type), rule(language_rules::qualified_name_tail())}});
     }
+    grammar.add({language_rules::type_atom(), {token(kind::kw_class), token(kind::identifier)}});
     grammar.add({language_rules::type_atom(), {rule(language_rules::qualified_type_name())}});
     grammar.add({language_rules::type_atom(), {rule(language_rules::template_type())}});
     grammar.add({language_rules::template_type(), {rule(language_rules::qualified_type_name()), token(kind::punc_lchevron),

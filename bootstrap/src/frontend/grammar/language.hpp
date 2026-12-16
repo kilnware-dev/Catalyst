@@ -5,6 +5,10 @@
 namespace frontend::grammar {
 
 struct language_rules {
+    static Rule::ID scoped_enum() { return Rule::ID{85}; }
+    static Rule::ID enumerators() { return Rule::ID{86}; }
+    static Rule::ID enumerator() { return Rule::ID{87}; }
+    static Rule::ID enumerator_tail() { return Rule::ID{88}; }
     static Rule::ID translation_unit() { return Rule::ID{1}; }
     static Rule::ID declarations() { return Rule::ID{2}; }
     static Rule::ID function() { return Rule::ID{3}; }

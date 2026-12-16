@@ -291,6 +291,7 @@ Class::ID ast_lowerer::ensure_class_slot(InstanceRequest::ID request) {
     definition.methods = declaration.methods;
     definition.span = declaration.span;
     definition.exported = declaration.exported;
+    definition.incomplete = declaration.incomplete;
     if (declaration.enum_base != frontend::Token::Kind::none) {
         definition.scoped_enum = true;
         definition.builtin_type = declaration.enum_base;

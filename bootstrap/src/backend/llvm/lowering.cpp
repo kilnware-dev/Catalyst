@@ -140,6 +140,7 @@ core::Result<void> llvm_lowerer::lower_classes() {
         if (definition.builtin_type != frontend::Token::Kind::none) {
             continue;
         }
+        if (definition.incomplete) continue;
         if (definition.result_type) {
             std::vector<llvm::Type*> fields;
             fields.reserve(definition.result_alternatives.size() + 1);
@@ -286,7 +287,7 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
     }
     if (instruction.kind == intermediate::Function::Instruction::Kind::String) {
         const std::string value = decode_string_literal(instruction.string_literal);
-        return builder.CreateGlobalStringPtr(value, "string", 0, &module);
+        return builder.CreateGlobalString(value, "string", 0, &module);
     }
 
     if (instruction.kind == intermediate::Function::Instruction::Kind::Parameter) {

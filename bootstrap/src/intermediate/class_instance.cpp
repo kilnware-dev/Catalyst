@@ -37,6 +37,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     definition.template_arguments = queued.key.template_arguments;
     definition.span = declaration.span;
     definition.exported = declaration.exported;
+    definition.incomplete = declaration.incomplete;
     if (declaration.enum_base != frontend::Token::Kind::none) {
         definition.scoped_enum = true;
         definition.builtin_type = declaration.enum_base;
@@ -56,7 +57,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
         definition.fields.push_back({field.name, *type, field.span});
     }
 
-    definition.layout_complete = true;
+    definition.layout_complete = !definition.incomplete;
     lowerer.program.classes.at(class_id.index()) = std::move(definition);
     return {};
 }

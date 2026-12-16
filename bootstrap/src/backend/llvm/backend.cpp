@@ -17,6 +17,7 @@ LLD_HAS_DRIVER(coff);
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Support/FileSystem.h>
 #include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
 #include <llvm/Support/Program.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -45,7 +46,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
 
     auto context = std::make_unique<llvm::LLVMContext>();
     auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
-    const std::string triple = llvm::sys::getDefaultTargetTriple();
+    const llvm::Triple triple{llvm::sys::getDefaultTargetTriple()};
     module->setTargetTriple(triple);
     std::string target_error;
     const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);
@@ -106,7 +107,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         if(auto ec=llvm::sys::fs::createTemporaryFile("crucible-foreign","obj",temporary_object))return fail(ec.message());
         auto object=std::filesystem::path(std::string(temporary_object.begin(),temporary_object.end()));foreign_cleanup.paths.push_back(object);
         {std::ofstream out(staged,std::ios::binary);out.write(source.contents.data(),static_cast<std::streamsize>(source.contents.size()));out.close();if(!out)return fail("cannot stage foreign source snapshot");}
-        std::vector<std::string> storage{*executable,"--target="+triple,"-c",program.optimization=="O2"?"-O2":"-O0","-iquote",source.path.parent_path().string(),staged.string(),"-o",object.string()};
+        std::vector<std::string> storage{*executable,"--target="+triple.str(),"-c",program.optimization=="O2"?"-O2":"-O0","-iquote",source.path.parent_path().string(),staged.string(),"-o",object.string()};
 #ifdef _MSC_VER
         storage.push_back("-fms-runtime-lib=static");
 #else

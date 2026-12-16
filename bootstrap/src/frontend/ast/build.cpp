@@ -38,6 +38,7 @@ namespace frontend::ast {
         Token::Kind qualifier{Token::Kind::none};
         IdentifierTable::Symbol qualifier_source;
         std::vector<planned_type> template_arguments;
+        bool inline_class{};
     };
 
     struct planned_template_parameter {
@@ -126,6 +127,7 @@ namespace frontend::ast {
         std::vector<planned_template_parameter> template_parameters;
         std::vector<planned_field> fields;
         std::vector<usize> method_indices;
+        bool incomplete{};
         Token::Kind enum_base{Token::Kind::none};
         std::vector<std::pair<IdentifierTable::Symbol, std::string>> enumerators;
     };
@@ -230,12 +232,19 @@ namespace frontend::ast {
                 forest.get(atom->captures.at(1).node).rule == grammar::language_rules::function_type()) {
                 return unsupported(node_id, "function pointers are parsed but semantic lowering is not implemented");
             }
-            if (!atom || atom->captures.size() != 1) {
+            const bool inline_class = atom && atom->captures.size() == 2 &&
+                atom->captures.front().kind == grammar::SymbolKind::Token &&
+                tokens[forest.position(atom->captures.front().token_begin).token_index].kind == Token::Kind::kw_class;
+            if (!atom || (atom->captures.size() != 1 && !inline_class)) {
                 return unsupported(node_id, "type name is not supported yet");
             }
             planned_type result{};
             const capture& atom_capture = atom->captures.front();
-            if (atom_capture.kind == grammar::SymbolKind::Rule) {
+            if (inline_class) {
+                result.kind = Token::Kind::identifier;
+                result.inline_class = true;
+                result.name = tokens[forest.position(atom->captures.at(1).token_begin).token_index].text;
+            } else if (atom_capture.kind == grammar::SymbolKind::Rule) {
                 result.kind = Token::Kind::identifier;
                 if (forest.get(atom_capture.node).rule == grammar::language_rules::template_type()) {
                     auto template_type = selected(atom_capture.node);
@@ -1612,8 +1621,19 @@ namespace frontend::ast {
                     return std::unexpected(target.error());
                 }
                 const usize name_index = forest.position(parsed_alias->captures.at(1).token_begin).token_index;
+                auto qualified = qualify_type(*target, namespace_prefix, {});
+                if (qualified.inline_class) {
+                    if (!qualified.pointer_depth || qualified.reference_kind != Token::Kind::none)
+                        return unsupported(declaration_node, "inline incomplete class requires a pointer");
+                    planned_class opaque{};
+                    opaque.name = qualified.name;
+                    opaque.span = span_of(declaration_node);
+                    opaque.incomplete = true;
+                    if (std::none_of(classes.begin(), classes.end(), [&](const auto& c) { return c.name == opaque.name; }))
+                        classes.push_back(std::move(opaque));
+                }
                 aliases.push_back({qualify_symbol(tokens[name_index].text, namespace_prefix),
-                                   qualify_type(*target, namespace_prefix, {}), span_of(declaration_node), exported_declaration});
+                                   qualified, span_of(declaration_node), exported_declaration});
                 continue;
             }
             if (declaration_rule == grammar::language_rules::class_declaration()) {
@@ -1907,6 +1927,7 @@ namespace frontend::ast {
             payload.fields = std::move(fields);
             payload.methods = std::move(methods);
             payload.exported = parsed_class.exported;
+            payload.incomplete = parsed_class.incomplete;
             payload.enum_base = parsed_class.enum_base;
             payload.enumerators = parsed_class.enumerators;
             payload.span = parsed_class.span;
