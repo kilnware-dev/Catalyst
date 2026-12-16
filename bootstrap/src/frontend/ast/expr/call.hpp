@@ -19,6 +19,8 @@ struct Call {
     std::vector<Expression::ID> arguments;
     Expression::ID receiver;
     bool mutable_receiver{};
+    Expression::ID callee_expression;
+    IdentifierTable::Symbol unqualified_name;
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
     static Expression::ID analyze(ast_builder& builder, const frontend::Match& match);

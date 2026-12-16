@@ -49,6 +49,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     build.function.span = declaration.span;
     build.function.exported = declaration.exported;
     build.function.external = declaration.external;
+    build.function.function_abi = declaration.function_abi;
     build.function.native_symbol = declaration.native_symbol;
     build.function.dynamic_import = declaration.dynamic_import;
     build.template_arguments = substitution_arguments;
@@ -77,6 +78,8 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
         return std::unexpected(result_type.error());
     }
 
+    if (const auto* def = program.find(result_type->class_type); def && def->incomplete && !result_type->pointer_depth)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "function result requires an object type"});
     build.ordinary_return_type = *result_type;
     auto transport = resolve_transport(declaration, *result_type,
         TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
@@ -134,6 +137,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             return std::unexpected(parameter_type.error());
         }
 
+        if (const auto* def = program.find(parameter_type->class_type); def && def->incomplete && !parameter_type->pointer_depth)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter requires an object type"});
+        if (is_void_type(*parameter_type))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "parameter cannot have void type"});
         const IdentifierTable::Symbol parameter_name = parameter_list.names[index];
         build.function.parameters.push_back({*parameter_type, parameter_name, declaration.span});
         if (!declaration.external) {

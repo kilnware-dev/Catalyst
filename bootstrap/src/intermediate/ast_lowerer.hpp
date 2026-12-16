@@ -91,6 +91,7 @@ private:
         frontend::ast::Expression::ID expression;
         LValue location;
         bool marked{};
+        IdentifierTable::Symbol function_name;
     };
     core::Result<CallArgument> inspect_argument(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> deduce_mutabilities(
@@ -101,6 +102,11 @@ private:
     core::Result<std::vector<core::SourceLabel>> unsatisfied_requirements(
         const frontend::ast::decl::Function& declaration, TypeSubstitution substitution);
     const frontend::ast::TypeSyntax* type_syntax(frontend::ast::Type::ID type) const;
+    Type intern_function_signature(std::string abi, std::vector<Type> signature, u32 pointers);
+    core::Result<std::pair<frontend::ast::Declaration::ID, Type>> select_function_address(IdentifierTable::Symbol name, Type expected, SourceSpan span);
+    core::Result<Value::ID> lower_indirect_call(FunctionBuild& build, Value::ID callee,
+        std::span<const frontend::ast::Expression::ID> arguments, SourceSpan span);
+    core::Result<Value::ID> lower_function_address(FunctionBuild& build, IdentifierTable::Symbol name, Type expected, SourceSpan span);
     core::Result<Type> resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
     core::Result<Value::ID> bind_reference(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target);
     core::Result<Value::ID> qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span);

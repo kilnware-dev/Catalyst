@@ -12,7 +12,7 @@ void Unary::register_grammar(grammar::Grammar& grammar) {
 
     for (kind operation : {kind::punc_dollar, kind::punc_star, kind::punc_ampersand, kind::punc_minus,
                            kind::punc_plusplus, kind::punc_minusminus}) {
-        grammar.add({language_rules::prefix_expression(), {token(operation), rule(language_rules::expression())}});
+        grammar.add({language_rules::prefix_expression(), {token(operation), rule(language_rules::primary_expression())}});
     }
 }
 

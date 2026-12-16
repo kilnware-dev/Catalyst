@@ -1,0 +1,11 @@
+include "clib.cb";
+include "bytes.cb";
+
+#ifdef WINDOWS
+include "windows/main.cb";
+#endif
+
+#ifdef LINUX
+include "linux/main.cb";
+#endif
+

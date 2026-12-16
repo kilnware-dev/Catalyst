@@ -33,6 +33,22 @@ grammar::Grammar make_grammar() {
     grammar::Grammar grammar;
     grammar.add({language_rules::translation_unit(), {rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {}});
+    for (auto declaration : {language_rules::named_concept(), language_rules::guarded_function()}) {
+        grammar.add({language_rules::declarations(), {rule(declaration), rule(language_rules::declarations())}});
+        grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(declaration), rule(language_rules::declarations())}});
+    }
+    grammar.add({language_rules::named_concept(), {token(kind::kw_concept), token(kind::identifier), token(kind::punc_lbrace), rule(language_rules::entity_requirements()), token(kind::punc_rbrace)}});
+    grammar.add({language_rules::entity_requirements(), {}});
+    grammar.add({language_rules::entity_requirements(), {rule(language_rules::qualified_name()), token(kind::punc_semicolon), rule(language_rules::entity_requirements())}});
+    for (auto function : {language_rules::function(), language_rules::fallible_function(), language_rules::foreign_function()})
+        grammar.add({language_rules::guarded_function(), {token(kind::kw_requires), rule(language_rules::guard_disjunction()), rule(function)}});
+    grammar.add({language_rules::guard_disjunction(), {rule(language_rules::guard_conjunction())}});
+    grammar.add({language_rules::guard_disjunction(), {rule(language_rules::guard_conjunction()), token(kind::punc_pipepipe), rule(language_rules::guard_disjunction())}});
+    grammar.add({language_rules::guard_conjunction(), {rule(language_rules::guard_primary())}});
+    grammar.add({language_rules::guard_conjunction(), {rule(language_rules::guard_primary()), token(kind::punc_ampersandampersand), rule(language_rules::guard_conjunction())}});
+    grammar.add({language_rules::guard_primary(), {rule(language_rules::qualified_name())}});
+    grammar.add({language_rules::guard_primary(), {token(kind::punc_exclamation), rule(language_rules::guard_primary())}});
+    grammar.add({language_rules::guard_primary(), {token(kind::punc_lparen), rule(language_rules::guard_disjunction()), token(kind::punc_rparen)}});
     grammar.add({language_rules::declarations(), {rule(language_rules::scoped_enum()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::scoped_enum()), rule(language_rules::declarations())}});
     grammar.add({language_rules::scoped_enum(), {token(kind::kw_enum), token(kind::kw_class), token(kind::identifier), token(kind::punc_colon), rule(language_rules::type()), token(kind::punc_lbrace), rule(language_rules::enumerators()), token(kind::punc_rbrace), token(kind::punc_semicolon)}});
@@ -96,7 +112,7 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::primary_expression(), {rule(language_rules::call())}});
     grammar.add({language_rules::primary_expression(), {token(kind::punc_lparen), rule(language_rules::expression()), token(kind::punc_rparen)}});
     grammar.add({language_rules::primary_expression(), {token(kind::punc_lparen), rule(language_rules::type()),
-        token(kind::punc_rparen), rule(language_rules::expression())}});
+        token(kind::punc_rparen), rule(language_rules::primary_expression())}});
     grammar.add({language_rules::result_dispatch(), {rule(language_rules::primary_expression()), token(kind::punc_questionquestion),
         rule(language_rules::type())}});
     grammar.add({language_rules::result_dispatch(), {rule(language_rules::primary_expression()), token(kind::punc_questionquestion),

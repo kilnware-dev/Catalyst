@@ -102,6 +102,7 @@ struct Function {
     bool receiver_deduced{};
     bool exported{};
     bool external{};
+    std::string function_abi;
     bool discardable{};
     std::string native_symbol;
     bool dynamic_import{};

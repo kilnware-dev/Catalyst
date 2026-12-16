@@ -329,8 +329,15 @@ Manifest read_manifest(const std::filesystem::path& file) {
                 auto [key,rest]=mapping(value);if(!platform_fields[platform].insert(key).second)throw std::runtime_error("duplicate platform field");
                 auto& definition=manifest.platforms.at(platform);sequence.clear();
                 if(key=="triple")definition.triple=scalar(rest);
+                else if(key=="defines"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected define sequence");if(rest.empty())sequence=key;}
+                else if(key=="sources"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected platform source sequence");if(rest.empty())sequence=key;}
                 else if(key=="providers"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected provider directory sequence");if(rest.empty())sequence=key;}
                 else throw std::runtime_error("unknown platform field");
+            } else if(indent==6&&section=="platforms"&&sequence=="defines"&&value.starts_with("- ")) {
+                auto name=scalar(value.substr(2));
+                if(!frontend::valid_define(name)||!manifest.platforms.at(platform).defines.insert(name).second)throw std::runtime_error("invalid or duplicate define: "+name);
+            } else if(indent==6&&section=="platforms"&&sequence=="sources"&&value.starts_with("- ")) {
+                manifest.platforms.at(platform).sources.push_back(resolved(parent,scalar(value.substr(2))));
             } else if(indent==6&&section=="platforms"&&sequence=="providers"&&value.starts_with("- ")) {
                 add_provider(manifest.platforms.at(platform).providers,value.substr(2),parent);
             } else if(indent==8&&section=="platforms"&&sequence=="providers") {
@@ -364,13 +371,14 @@ Manifest read_manifest(const std::filesystem::path& file) {
                 else if(key=="package")definition.package=scalar(rest);
                 else if(key=="native-library")definition.native_library=scalar(rest);
                 else if(key=="runtime-library")definition.runtime_library=scalar(rest);
-                else if(key=="source_paths"||key=="source-paths"||key=="library_paths"||key=="library-paths"||key=="sources"||key=="include-paths") {
+                else if(key=="link-targets"||key=="source_paths"||key=="source-paths"||key=="library_paths"||key=="library-paths"||key=="sources"||key=="include-paths") {
                     if(rest=="[]")continue;
                     if(!rest.empty())throw std::runtime_error("expected block sequence or []");
                     sequence=key;
                 }else throw std::runtime_error("unknown target field");
             } else if(indent==6&&section=="targets"&&!target.empty()&&!sequence.empty()&&value.starts_with("- ")) {
                 auto& definition=manifest.targets.at(target);
+                if(sequence=="link-targets"){definition.link_targets.push_back(scalar(value.substr(2)));continue;}
                 auto& paths=sequence=="sources"?definition.sources:sequence=="include-paths"?definition.include_paths:(sequence=="library_paths"||sequence=="library-paths")?definition.library_paths:definition.source_paths;
                 if(paths.size()>=1024)throw std::runtime_error("too many target paths");
                 paths.push_back(resolved(parent,scalar(value.substr(2))));
@@ -382,6 +390,10 @@ Manifest read_manifest(const std::filesystem::path& file) {
         throw std::runtime_error("project format version and targets are required");
     if(manifest.name.empty())manifest.name=manifest.file.parent_path().filename().string();
     for(auto& [name,target]:manifest.targets){
+        for(const auto& link:target.link_targets){
+            if(link==name||!manifest.targets.contains(link)||manifest.targets.at(link).kind!=backend::ArtifactKind::static_library)throw std::runtime_error("link-targets requires a distinct static library target: "+link);
+            if(target.kind!=backend::ArtifactKind::executable)throw std::runtime_error("link-targets currently requires an executable consumer");
+        }
         if(target.entry.empty())throw std::runtime_error("target "+name+" requires entry");
         if(target.kind!=backend::ArtifactKind::library_interface&&(!target.package.empty()||!target.native_library.empty()||!target.runtime_library.empty()))throw std::runtime_error("native package fields require a library-interface target");
     }
@@ -406,7 +418,7 @@ void select_platform(Manifest& manifest,const std::string& platform) {
     auto roots=found->second.providers;roots.insert(roots.end(),manifest.providers.begin(),manifest.providers.end());
     // Resolve in a copy so a failed selection leaves the current configuration intact.
     auto targets=manifest.targets;
-    for(auto& [name,target]:targets)if(target.kind==backend::ArtifactKind::library_interface)resolve_provider(roots,name,target);
+    for(auto& [name,target]:targets)if(target.kind==backend::ArtifactKind::library_interface&&(!target.package.empty()||!target.native_library.empty()||!target.runtime_library.empty()))resolve_provider(roots,name,target);
     manifest.targets=std::move(targets);
 }
 }

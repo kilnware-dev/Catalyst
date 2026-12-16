@@ -58,6 +58,7 @@ struct ProjectSettings {
     std::vector<std::filesystem::path> source_paths, sources, include_paths;
     std::string build_variant{"host-default"};
     TargetSettings target;
+    frontend::GlobalDefines defines = frontend::native_defines();
     std::size_t interner_byte_limit{32 * 1024 * 1024};
     std::size_t interner_symbol_limit{262144};
     std::vector<std::filesystem::path> library_paths;
@@ -67,6 +68,7 @@ struct ProjectSettings {
     std::map<std::string,std::string> frontends;
     bool external_frontends_authorized{};
     std::string library_name;
+    std::vector<std::filesystem::path> native_links;
     std::filesystem::path foreign_link;
     std::filesystem::path foreign_runtime;
     static constexpr unsigned grammar_schema = 1;

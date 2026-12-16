@@ -4,6 +4,7 @@
 
 #include "frontend/source_registration.hpp"
 #include "frontend/source.hpp"
+#include "frontend/ast/expr/nullptr.hpp"
 
 #include <algorithm>
 #include <string>
@@ -51,7 +52,9 @@ bool ast_lowerer::is_void_type(Type type) const {
 }
 
 bool ast_lowerer::converts_to_void_pointer(Type source, Type target) const {
-    return source.pointer_depth > 0 && target.pointer_depth == 1 &&
+    const auto* definition = program.find(source.class_type);
+    return !(definition && definition->function_signature && source.pointer_depth == 1) &&
+        source.pointer_depth > 0 && target.pointer_depth == 1 &&
         builtin_kind(target) == frontend::Token::Kind::kw_void && source != target;
 }
 
@@ -107,6 +110,23 @@ core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeS
     return resolved;
 }
 
+Type ast_lowerer::intern_function_signature(std::string abi, std::vector<Type> signature, u32 pointers) {
+    for (const auto& definition : program.classes) {
+        if (definition.function_signature && definition.function_abi == abi && definition.signature_types == signature)
+            return Type{definition.id, pointers};
+    }
+    ClassDefinition definition{};
+    definition.id = Class::ID{static_cast<u32>(program.classes.size() + 1)};
+    definition.name = sources.identifier_table().intern("$fn." + std::to_string(program.classes.size()));
+    definition.function_signature = true;
+    definition.incomplete = true;
+    definition.function_abi = abi;
+    definition.signature_types = std::move(signature);
+    const auto id = definition.id;
+    program.classes.push_back(std::move(definition));
+    return Type{id, pointers};
+}
+
 core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution,
                                               SourceSpan use_span) {
     const auto arguments = substitution.arguments;
@@ -122,6 +142,19 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
 
     if (record.kind == frontend::ast::TypeKind::Dependent) {
         const frontend::ast::TypeSyntax& syntax = context.type_syntax.get(context.types.dependent(type).syntax);
+        if (syntax.kind == frontend::ast::TypeSyntax::Kind::Function) {
+            std::vector<Type> signature;
+            for (auto part : syntax.template_arguments) {
+                auto resolved = resolve_type(part, substitution, use_span);
+                if (!resolved) return resolved;
+                const auto* def = program.find(resolved->class_type);
+                if ((!resolved->pointer_depth && def && def->incomplete) ||
+                    (!signature.empty() && is_void_type(*resolved)))
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "invalid function signature component"});
+                signature.push_back(*resolved);
+            }
+            return intern_function_signature(syntax.function_abi, std::move(signature), syntax.pointer_depth);
+        }
         if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named && syntax.name == IdentifierTable::Symbol{} &&
             syntax.builtin != frontend::Token::Kind::none) {
             return builtin_type(syntax.builtin, syntax.pointer_depth);
@@ -713,7 +746,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 continue;
             }
             const auto& syntax = context.type_syntax.get(context.types.dependent(parameter_type).syntax);
-            if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named) {
+            if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named || syntax.kind == frontend::ast::TypeSyntax::Kind::Function) {
                 auto resolved_alias = resolve_type(parameter_type, TypeSubstitution{{}, {}, {}, *mutabilities}, candidate.span);
                 if (!resolved_alias) {
                     viable = false;
@@ -725,7 +758,13 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                     designated.reference_access = 0;
                     if (designations[parameter_index].location.type != designated) viable = false;
                 } else if (argument_types[parameter_index] == Type{}) {
-                    if (!is_integer_type(*resolved_alias)) {
+                    if (designations[parameter_index].function_name) {
+                        const auto* def = program.find(resolved_alias->class_type);
+                        if (!def || !def->function_signature || resolved_alias->pointer_depth != 1 ||
+                            !select_function_address(designations[parameter_index].function_name, *resolved_alias, expression.span))
+                            viable = false;
+                    } else if (designations[parameter_index].expression.kind == context.expressions.kind<frontend::ast::expr::Nullptr>()
+                        ? !resolved_alias->pointer_depth : !is_integer_type(*resolved_alias)) {
                         viable = false;
                     }
                 } else if (*resolved_alias != argument_types[parameter_index]) {

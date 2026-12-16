@@ -20,6 +20,7 @@
 #include "frontend/ast/decl/variable.hpp"
 #include "frontend/ast/decl/class.hpp"
 #include "frontend/token_name.hpp"
+#include "frontend/source_registration.hpp"
 
 #include <functional>
 #include <algorithm>
@@ -39,6 +40,8 @@ namespace frontend::ast {
         IdentifierTable::Symbol qualifier_source;
         std::vector<planned_type> template_arguments;
         bool inline_class{};
+        bool function_type{};
+        std::string function_abi;
     };
 
     struct planned_template_parameter {
@@ -104,6 +107,7 @@ namespace frontend::ast {
         std::string namespace_prefix;
         bool exported{};
         bool external{};
+        std::string function_abi;
         bool discardable{};
         bool deleted{};
         bool private_member{};
@@ -138,6 +142,69 @@ namespace frontend::ast {
         SourceSpan span;
         bool exported{};
     };
+
+    core::Result<void> ast_builder::index_environment(const grammar::Grammar& grammar, const parse_forest& forest,
+                                                       forest_node::ID root, SourceFile::ID file) {
+        const auto& tokens = sources.get(file).tokens;
+        auto match = [&](forest_node::ID id) { return select_match(grammar, forest, id); };
+        auto spelling = [&](forest_node::ID id) {
+            std::string name;
+            const auto& node = forest.get(id);
+            for (auto i = forest.position(node.begin).token_index; i < forest.position(node.end).token_index; ++i)
+                name += tokens[i].kind == Token::Kind::punc_coloncolon ? "::" : std::string(sources.identifier_table().find(tokens[i].text));
+            return name;
+        };
+        auto failure = [&]() { return std::unexpected(core::Error{core::ErrorCode::SemanticError, SourceSpan{0,0,file}, "cannot index declaration environment"}); };
+        auto unit = match(root);
+        if (!unit) return failure();
+        std::vector<std::pair<forest_node::ID,std::string>> stack{{unit->captures.at(0).node, ""}};
+        using R = grammar::language_rules;
+        while (!stack.empty()) {
+            auto [id,prefix] = stack.back(); stack.pop_back();
+            auto seq = match(id);
+            if (!seq) return failure();
+            if (seq->captures.empty()) continue;
+            bool exported = seq->captures.front().kind == grammar::SymbolKind::Token;
+            auto node = seq->captures.at(exported ? 1 : 0).node;
+            stack.emplace_back(seq->captures.at(exported ? 2 : 1).node,prefix);
+            auto rule = forest.get(node).rule;
+            if (rule != R::namespace_declaration() && rule != R::module_declaration() && rule != R::named_concept() &&
+                rule != R::class_declaration() && rule != R::type_alias() && rule != R::scoped_enum() &&
+                rule != R::function() && rule != R::fallible_function() && rule != R::foreign_function()) continue;
+            auto parsed = match(node);
+            if (!parsed) return failure();
+            auto token_name_at = [&](usize capture) { return std::string(sources.identifier_table().find(tokens[forest.position(parsed->captures.at(capture).token_begin).token_index].text)); };
+            if (rule == R::namespace_declaration() || rule == R::module_declaration()) {
+                if (rule == R::namespace_declaration()) prefix += token_name_at(1) + "::";
+                stack.emplace_back(parsed->captures.at(3).node,prefix);
+                continue;
+            }
+            EnvironmentEntry entry;
+            entry.exported = exported;
+            entry.span = SourceSpan{tokens[forest.position(forest.get(node).begin).token_index].offset,0,file};
+            entry.concept_declaration = rule == R::named_concept();
+            if (rule == R::function() || rule == R::fallible_function()) {
+                auto name = spelling(parsed->captures.at(parsed->captures.front().kind == grammar::SymbolKind::Rule ? 2 : 1).node);
+                entry.name = name.find("::") == std::string::npos ? prefix + name : name;
+            } else {
+                usize capture = rule == R::scoped_enum() ? 2 : rule == R::foreign_function() ? 3 :
+                    rule == R::class_declaration() && parsed->captures.size() == 7 ? 2 : 1;
+                entry.name = prefix + token_name_at(capture);
+            }
+            if (entry.concept_declaration) {
+                auto requirements = parsed->captures.at(3).node;
+                for (;;) {
+                    auto req = match(requirements);
+                    if (!req) return failure();
+                    if (req->captures.empty()) break;
+                    entry.requirements.push_back(spelling(req->captures.at(0).node));
+                    requirements = req->captures.at(2).node;
+                }
+            }
+            environment.push_back(std::move(entry));
+        }
+        return {};
+    }
 
     core::Result<std::vector<Declaration::ID>> ast_builder::build(const grammar::Grammar& grammar, const parse_forest& forest, forest_node::ID root,
                                                                   SourceFile::ID source_id) {
@@ -220,27 +287,65 @@ namespace frontend::ast {
                     return inner;
                 }
             }
+            const auto parse_signature = [&](forest_node::ID id) -> core::Result<planned_type> {
+                auto signature = selected(id);
+                if (!signature) return std::unexpected(signature.error());
+                planned_type result{};
+                result.function_type = true;
+                result.span = span_of(id);
+                const bool foreign = signature->captures.size() == 8;
+                if (foreign) {
+                    result.function_abi = sources.identifier_table().find(tokens[forest.position(signature->captures.at(1).token_begin).token_index].text);
+                    if (result.function_abi != "\"C\"" && result.function_abi != "\"system\"")
+                        return unsupported(id, "unknown function ABI");
+                }
+                auto returned = token_type(signature->captures.back().node);
+                if (!returned) return std::unexpected(returned.error());
+                result.template_arguments.push_back(*returned);
+                auto params = selected(signature->captures.at(foreign ? 4 : 2).node);
+                if (!params) return std::unexpected(params.error());
+                if (!params->captures.empty()) {
+                    auto list = selected(params->captures.front().node);
+                    if (!list) return std::unexpected(list.error());
+                    auto first = token_type(list->captures.front().node);
+                    if (!first) return std::unexpected(first.error());
+                    result.template_arguments.push_back(*first);
+                    auto tail_id = list->captures.at(1).node;
+                    for (;;) {
+                        auto tail = selected(tail_id);
+                        if (!tail) return std::unexpected(tail.error());
+                        if (tail->captures.empty()) break;
+                        auto next = token_type(tail->captures.at(1).node);
+                        if (!next) return std::unexpected(next.error());
+                        result.template_arguments.push_back(*next);
+                        tail_id = tail->captures.at(2).node;
+                    }
+                }
+                return result;
+            };
             if (type->captures.size() == 1 && type->captures.front().kind == grammar::SymbolKind::Rule &&
                 forest.get(type->captures.front().node).rule == grammar::language_rules::function_type()) {
-                return unsupported(node_id, "function types are parsed but semantic lowering is not implemented");
+                return parse_signature(type->captures.front().node);
             }
             if (type->captures.size() != 2 || type->captures.front().kind != grammar::SymbolKind::Rule) {
                 return unsupported(node_id, "type syntax is not supported yet");
             }
             auto atom = selected(type->captures.front().node);
-            if (atom && atom->captures.size() == 3 && atom->captures.at(1).kind == grammar::SymbolKind::Rule &&
-                forest.get(atom->captures.at(1).node).rule == grammar::language_rules::function_type()) {
-                return unsupported(node_id, "function pointers are parsed but semantic lowering is not implemented");
-            }
+            const bool function_atom = atom && atom->captures.size() == 3 && atom->captures.at(1).kind == grammar::SymbolKind::Rule &&
+                forest.get(atom->captures.at(1).node).rule == grammar::language_rules::function_type();
             const bool inline_class = atom && atom->captures.size() == 2 &&
                 atom->captures.front().kind == grammar::SymbolKind::Token &&
                 tokens[forest.position(atom->captures.front().token_begin).token_index].kind == Token::Kind::kw_class;
-            if (!atom || (atom->captures.size() != 1 && !inline_class)) {
+            if (!atom || (atom->captures.size() != 1 && !inline_class && !function_atom)) {
                 return unsupported(node_id, "type name is not supported yet");
             }
             planned_type result{};
             const capture& atom_capture = atom->captures.front();
-            if (inline_class) {
+            if (function_atom) {
+                auto signature = parse_signature(atom->captures.at(1).node);
+                if (!signature) return std::unexpected(signature.error());
+                result = std::move(*signature);
+            } else if (inline_class) {
                 result.kind = Token::Kind::identifier;
                 result.inline_class = true;
                 result.name = tokens[forest.position(atom->captures.at(1).token_begin).token_index].text;
@@ -320,6 +425,8 @@ namespace frontend::ast {
 
             TypeSyntax syntax{};
             syntax.kind = is_type_parameter(type.name, parameters) ? TypeSyntax::Kind::TemplateParameter : TypeSyntax::Kind::Named;
+            if (type.function_type) syntax.kind = TypeSyntax::Kind::Function;
+            syntax.function_abi = type.function_abi;
             syntax.name = type.name;
             syntax.span = type.span;
             syntax.builtin = type.kind;
@@ -579,6 +686,12 @@ namespace frontend::ast {
                 return validate_expression(match->captures.at(2).node);
             }
             if (expression_rule == grammar::language_rules::call()) {
+                if (match->captures.size() == 6) {
+                    if (auto result = validate_expression(match->captures.at(1).node); !result) return result;
+                    return validate_expression(match->captures.at(4).node);
+                }
+                if (forest.get(match->captures.front().node).rule == grammar::language_rules::call())
+                    if (auto result = validate_expression(match->captures.front().node); !result) return result;
                 return validate_expression(match->captures.at(2).node);
             }
             if (expression_rule == grammar::language_rules::member_call()) {
@@ -851,6 +964,13 @@ namespace frontend::ast {
                 return {};
             }
             if (expression_rule == grammar::language_rules::call()) {
+                if (match->captures.size() == 6 || forest.get(match->captures.front().node).rule == grammar::language_rules::call()) {
+                    expr::Call call{};
+                    const bool parenthesized = match->captures.size() == 6;
+                    call.callee_expression = build_expression(match->captures.at(parenthesized ? 1 : 0).node);
+                    call.arguments = build_arguments(match->captures.at(parenthesized ? 4 : 2).node);
+                    return context.expressions.emplace<expr::Call>(span_of(node_id), std::move(call));
+                }
                 auto arguments = build_arguments(match->captures.at(2).node);
                 IdentifierTable::Symbol call_name = qualified_symbol(match->captures.at(0).node);
                 for (const planned_template_parameter& parameter : active_type_parameters) {
@@ -861,7 +981,7 @@ namespace frontend::ast {
                 }
                 return context.expressions.emplace<expr::Call>(span_of(node_id),
                     expr::Call{qualify_symbol(call_name, active_namespace_prefix), {},
-                               std::move(arguments)});
+                               std::move(arguments), {}, false, {}, call_name});
             }
             if (expression_rule == grammar::language_rules::member_call()) {
                 const bool mutable_call = match->captures.size() == 7;
@@ -1161,9 +1281,10 @@ namespace frontend::ast {
 
             if (external) {
                 const usize abi_index = forest.position(function->captures.at(1).token_begin).token_index;
-                if (sources.identifier_table().find(tokens[abi_index].text) != "\"C\"") {
-                    return std::unexpected(unsupported(function_node, "only the C foreign-function ABI is supported").error());
-                }
+                plan.function_abi = sources.identifier_table().find(tokens[abi_index].text);
+                if (plan.function_abi != "\"C\"" && plan.function_abi != "\"system\"")
+                    return unsupported(function_node, "unknown foreign-function ABI");
+                plan.external = function->captures.back().kind == grammar::SymbolKind::Token;
             }
 
             const bool templated = !external && !constructor && !fallible && !destructor &&
@@ -1479,8 +1600,8 @@ namespace frontend::ast {
                 }
             }
 
-            if (!external && !deleted) {
-                const forest_node::ID block_node = function->captures.at(body_capture).node;
+            if (!plan.external && !deleted) {
+                const forest_node::ID block_node = function->captures.at(external ? 8 : body_capture).node;
                 plan.body_span = span_of(block_node);
                 auto block = plan_block(block_node);
                 if (!block) {
@@ -1587,9 +1708,11 @@ namespace frontend::ast {
                     const auto& expr = forest.get(item->captures.at(2).node);
                     const auto begin = forest.position(expr.begin).token_index;
                     const auto end = forest.position(expr.end).token_index;
-                    if (end != begin + 1 || tokens[begin].kind != K::number_literal)
-                        return unsupported(declaration_node, "enumerator initializer must currently be a nonnegative integer literal");
-                    std::string digits{sources.identifier_table().find(tokens[begin].text)};
+                    const bool negative = end == begin + 2 && tokens[begin].kind == K::punc_minus;
+                    const usize literal = begin + (negative ? 1 : 0);
+                    if (end != literal + 1 || tokens[literal].kind != K::number_literal || (negative && !signed_base))
+                        return unsupported(declaration_node, "enumerator initializer must be an integer literal of its underlying type");
+                    std::string digits{sources.identifier_table().find(tokens[literal].text)};
                     digits.erase(std::remove(digits.begin(), digits.end(), '\''), digits.end());
                     try {
                         usize consumed = 0;
@@ -1597,9 +1720,10 @@ namespace frontend::ast {
                         if (binary) digits.erase(0, 2);
                         const auto value = std::stoull(digits, &consumed, binary ? 2 : 0);
                         const unsigned width = bits - (signed_base ? 1 : 0);
-                        if (consumed != digits.size() || (width < 64 && value >= (1ULL << width)))
+                        if (consumed != digits.size() || (width < 64 &&
+                            (negative ? value > (1ULL << width) : value >= (1ULL << width))))
                             return unsupported(declaration_node, "enumerator is outside its underlying type range");
-                        plan.enumerators.emplace_back(name, std::to_string(value));
+                        plan.enumerators.emplace_back(name, (negative ? "-" : "") + std::to_string(value));
                     } catch (const std::exception&) {
                         return unsupported(declaration_node, "invalid enumerator integer literal");
                     }
@@ -1735,9 +1859,58 @@ namespace frontend::ast {
                 classes.push_back(std::move(plan));
                 continue;
             }
-            const auto function_node = declaration_node;
-            const bool external = declaration_rule == grammar::language_rules::foreign_function();
-            if (declaration_rule != grammar::language_rules::function() && declaration_rule != grammar::language_rules::fallible_function() && !external) {
+            auto function_node = declaration_node;
+            auto function_rule = declaration_rule;
+            if (declaration_rule == grammar::language_rules::guarded_function()) {
+                auto guard = selected(declaration_node);
+                if (!guard) return std::unexpected(guard.error());
+                auto visible = [&](const EnvironmentEntry& entry, SourceSpan use) {
+                    if (entry.span.file == use.file) return entry.span.offset <= use.offset;
+                    if (!entry.exported) return false;
+                    auto files = frontend::visible_source_files_at(sources, use.file, use.offset);
+                    return std::find(files.begin(), files.end(), entry.span.file) != files.end();
+                };
+                std::function<core::Result<bool>(forest_node::ID)> evaluate;
+                evaluate = [&](forest_node::ID id) -> core::Result<bool> {
+                    auto expr = selected(id);
+                    if (!expr) return std::unexpected(expr.error());
+                    const auto& captures = expr->captures;
+                    if (forest.get(id).rule == grammar::language_rules::guard_primary()) {
+                        if (captures.size() == 2) { auto value = evaluate(captures.at(1).node); if (!value) return value; return !*value; }
+                        if (captures.size() == 3) return evaluate(captures.at(1).node);
+                        std::string name(sources.identifier_table().find(qualified_symbol(captures.at(0).node)));
+                        const EnvironmentEntry* concept_entry = nullptr;
+                        for (const auto& entry : environment) {
+                            if (!entry.concept_declaration || !visible(entry, span_of(id))) continue;
+                            if (entry.name != (name.find("::") == std::string::npos && !namespace_prefix.empty() ? namespace_prefix + name : name)) continue;
+                            if (concept_entry) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span_of(id), "ambiguous concept: " + name});
+                            concept_entry = &entry;
+                        }
+                        if (!concept_entry) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span_of(id), "unknown concept: " + name});
+                        auto prefix = concept_entry->name.substr(0, concept_entry->name.rfind("::") == std::string::npos ? 0 : concept_entry->name.rfind("::") + 2);
+                        for (const auto& requirement : concept_entry->requirements) {
+                            // Exported, unconditional declarations form the target-wide capability environment.
+                            if (std::none_of(environment.begin(), environment.end(), [&](const auto& entry) {
+                                return !entry.concept_declaration && ((entry.exported && requirement.find("::") != std::string::npos) || visible(entry, concept_entry->span)) &&
+                                    (entry.name == requirement || entry.name == prefix + requirement);
+                            })) return false;
+                        }
+                        return true;
+                    }
+                    auto lhs = evaluate(captures.at(0).node);
+                    if (!lhs || captures.size() == 1) return lhs;
+                    auto rhs = evaluate(captures.at(2).node);
+                    if (!rhs) return rhs;
+                    return forest.get(id).rule == grammar::language_rules::guard_conjunction() ? *lhs && *rhs : *lhs || *rhs;
+                };
+                auto enabled = evaluate(guard->captures.at(1).node);
+                if (!enabled) return std::unexpected(enabled.error());
+                if (!*enabled) continue;
+                function_node = guard->captures.at(2).node;
+                function_rule = forest.get(function_node).rule;
+            }
+            const bool external = function_rule == grammar::language_rules::foreign_function();
+            if (function_rule != grammar::language_rules::function() && function_rule != grammar::language_rules::fallible_function() && !external) {
                 continue;
             }
             auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});
@@ -1898,6 +2071,7 @@ namespace frontend::ast {
             payload.receiver_deduced = function.receiver_deduced;
             payload.exported = function.exported;
             payload.external = function.external;
+            payload.function_abi = function.function_abi;
             payload.discardable = function.discardable;
             payload.span = function.span;
             declarations_out.push_back(context.declarations.emplace<decl::Function>(function.span, std::move(payload)));

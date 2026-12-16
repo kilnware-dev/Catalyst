@@ -15,6 +15,7 @@ struct Function {
     Type result;
     std::vector<Type> parameters;
     bool discardable{};
+    std::string function_abi;
 };
 struct SourceRecord {
     std::string contents;
@@ -64,6 +65,7 @@ using Read=SourceFileTable::Reader;
 struct NativePackage {
     std::vector<std::filesystem::path> links,runtimes,include_paths;
 };
+std::vector<std::filesystem::path> msvc_library_paths();
 bool valid_native_package_name(std::string_view name);
 std::optional<NativePackage> find_native_package(const Search& search,const std::string& name,const Read& read);
 

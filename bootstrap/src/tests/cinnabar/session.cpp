@@ -276,3 +276,105 @@ class Example {
         REQUIRE(result.diagnostics.find("unused non-void result") != std::string::npos);
     }
 }
+
+TEST_CASE("Function pointers retain signatures through storage and indirect calls") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", R"cb(
+        using Signature = fn(i32) -> i32;
+        using Callback = Signature*;
+        using System = (extern "system" fn(i32) -> i32)*;
+        fn increment(i32 x) -> i32 { return x + 1; }
+        fn increment(i64 x) -> i64 { return x + 1; }
+        extern "system" fn sys(i32 x) -> i32 { return x; }
+        fn select() -> Callback { return &increment; }
+        fn apply(Callback cb, i32 x) -> i32 { return cb(x); }
+        class Holder { public: Callback cb; };
+        fn main() -> i32 {
+            Callback p = &increment;
+            System q = &sys;
+            Holder h;
+            h.cb = p;
+            i32 a = h.cb(1);
+            i32 b = apply(&increment, a);
+            i32 c = select()(b);
+            return q(c);
+        }
+    )cb");
+    CompilationSession session(&backend::compile);
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    REQUIRE(session.validate().status == CompilationStatus::success);
+    REQUIRE(session.request_artifact(backend::ArtifactKind::object, fixture.dir / "callbacks.obj").status ==
+            CompilationStatus::success);
+}
+
+TEST_CASE("Invalid function pointer and opaque handle operations are diagnosed") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb", "");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    for (const auto* body : {
+        "Callback p = &other;",
+        "Callback p = &f; p = p + 1;",
+        "Callback p = &f; ++p;",
+        "Callback p = &system_f;",
+        "Handle h; Other o = h;",
+        "Handle h; h = h + 1;",
+        "Status s = 1;",
+        "Status s = Status::GOOD; s = s + s;"
+    }) {
+        session.update_document(fixture.dir / "main.cb", std::string{
+            "using Callback = (fn(i32) -> i32)*; "
+            "using Handle = class Handle_t*; using Other = class Other_t*; "
+            "enum class Status : i32 { GOOD = 0 }; "
+            "fn f(i32 x) -> i32 { return x; } "
+            "fn other(i64 x) -> i64 { return x; } "
+            "extern \"system\" fn system_f(i32 x) -> i32 { return x; } "
+            "fn main() -> i32 { "} + body + " return 0; }");
+        REQUIRE(session.validate().status == CompilationStatus::diagnostics_error);
+    }
+}
+
+TEST_CASE("Wide strings lower to null-terminated UTF-16 data") {
+    using namespace driver;
+    TempProject fixture;
+    fixture.write("main.cb",
+        "extern \"C\" fn consume(wchar* text); "
+        "fn main() -> i32 { consume(L\"Hi\"); return 0; }");
+    CompilationSession session(&backend::compile);
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto ir = fixture.dir / "wide.ll";
+    REQUIRE(session.request_artifact(backend::ArtifactKind::llvm_ir, ir).status == CompilationStatus::success);
+    std::ifstream input(ir);
+    const std::string text{std::istreambuf_iterator<char>(input), {}};
+    REQUIRE(text.find("[3 x i16]") != std::string::npos);
+    REQUIRE(text.find("i16 72, i16 105, i16 0") != std::string::npos);
+}
+
+
+TEST_CASE("Conditional preprocessing selects source registration per build variant") {
+    TempProject fixture;
+    fixture.write("main.cb", "#ifdef SELECTED\ninclude \"selected.cb\";\n#else\ninclude \"missing.cb\";\n#endif\nfn main() -> i32 { return 0; }\n");
+    fixture.write("selected.cb", "#ifndef SELECTED\ninclude \"also-missing.cb\";\n#endif\n");
+    driver::CompilationSession session;
+    driver::ProjectSettings settings{.entry=fixture.dir / "main.cb"};
+    settings.defines={"SELECTED"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines.clear();
+    session.open_project(settings);
+    REQUIRE(session.check().status != driver::CompilationStatus::success);
+}
+
+TEST_CASE("Conditional preprocessing preserves offsets and rejects source defines") {
+    const std::string source="/*\n#ifdef NOT_A_DIRECTIVE\n*/\n#ifdef YES\r\nactive\r\n#else\r\ninvalid !@\r\n#endif\r\n";
+    auto result=frontend::preprocess(source,{"YES"});
+    REQUIRE(result.size()==source.size());
+    REQUIRE(result.find("active")==source.find("active"));
+    REQUIRE(result.find("invalid")==std::string::npos);
+    REQUIRE(result.find("#ifdef NOT_A_DIRECTIVE")!=std::string::npos);
+    REQUIRE_THROWS(frontend::preprocess("#define LOCAL\n",{}));
+    REQUIRE_THROWS(frontend::preprocess("#ifdef X\n",{}));
+    REQUIRE_THROWS(frontend::preprocess("#else\n",{}));
+}

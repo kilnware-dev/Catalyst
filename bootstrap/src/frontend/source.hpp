@@ -2,6 +2,7 @@
 
 #include "core/diagnostic.hpp"
 #include "frontend/lexer/lexer.hpp"
+#include "frontend/preprocessor.hpp"
 
 #include <deque>
 #include <chrono>
@@ -70,8 +71,8 @@ namespace frontend {
       public:
         // The interner owner must outlive this table and all token buffers it stores.
         using Reader = std::function<std::shared_ptr<const std::string>(const std::filesystem::path&)>;
-        explicit SourceFileTable(IdentifierTable& interner, Reader reader = {}, std::map<std::string,std::string> frontends = {})
-            : interner(interner), reader(std::move(reader)), frontends(std::move(frontends)) {}
+        explicit SourceFileTable(IdentifierTable& interner, Reader reader = {}, std::map<std::string,std::string> frontends = {}, GlobalDefines defines = native_defines())
+            : interner(interner), reader(std::move(reader)), defines(std::move(defines)), frontends(std::move(frontends)) {}
         bool has_foreign_frontend(const std::filesystem::path& path) const {return frontends.contains(path.extension().string());}
 
         static std::filesystem::path canonicalize(const std::filesystem::path& path) {
@@ -94,7 +95,7 @@ namespace frontend {
         SourceFileTable(SourceFileTable&&) = delete;
         SourceFileTable& operator=(SourceFileTable&&) = delete;
 
-        SourceFile::ID add(const std::filesystem::path& path, std::string contents) {
+        SourceFile::ID add(const std::filesystem::path& path, std::string contents, bool already_preprocessed = false) {
             std::error_code error;
             const std::filesystem::path absolute = std::filesystem::absolute(path, error);
             if (error) {
@@ -105,6 +106,10 @@ namespace frontend {
                 throw std::filesystem::filesystem_error("Could not canonicalize a source path", absolute, error);
             }
 
+            if (!already_preprocessed && !has_foreign_frontend(canonical)) {
+                try { contents = preprocess(contents, defines); }
+                catch (const std::exception& e) { throw std::runtime_error(canonical.string()+": "+e.what()); }
+            }
             if (const auto found = files_by_path.find(canonical); found != files_by_path.end()) {
                 SourceFile& existing = get(found->second);
                 if (existing.contents != contents) {
@@ -197,6 +202,7 @@ namespace frontend {
       private:
         IdentifierTable& interner;
         Reader reader;
+        const GlobalDefines defines;
         std::map<std::string,std::string> frontends;
         usize lexed_file_count{};
         usize lexed_token_count{};

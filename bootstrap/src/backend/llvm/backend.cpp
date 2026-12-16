@@ -242,8 +242,15 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     if (artifact != ArtifactKind::executable && artifact!=ArtifactKind::shared_library) return {};
 
 #if defined(_MSC_VER)
+    const char* machine = nullptr;
+    switch (triple.getArch()) {
+    case llvm::Triple::x86: machine = "/machine:x86"; break;
+    case llvm::Triple::x86_64: machine = "/machine:x64"; break;
+    case llvm::Triple::aarch64: machine = "/machine:arm64"; break;
+    default: return fail("unsupported Windows MSVC target architecture");
+    }
     std::vector<std::string> argument_storage{
-        "lld-link", "/nologo", "/subsystem:console", "/out:" + output.string(),
+        "lld-link", "/lldignoreenv", machine, "/nologo", "/subsystem:console", "/out:" + output.string(),
         "/defaultlib:libcmt", "/defaultlib:oldnames", object_path.string()};
     if(artifact==ArtifactKind::shared_library) {
         argument_storage.push_back("/dll");
@@ -253,21 +260,8 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     }
     for(const auto& object:foreign_objects)argument_storage.push_back(object.string());
     for(const auto& link:program.native_links)argument_storage.push_back(link.string());
-    std::string library_paths{CRUCIBLE_MSVC_LIBRARY_PATHS};
-    usize path_begin = 0;
-    while (path_begin < library_paths.size()) {
-        const usize path_end = library_paths.find('|', path_begin);
-        const usize path_length = (path_end == std::string::npos ? library_paths.size() : path_end) - path_begin;
-        if (path_length != 0) {
-            argument_storage.push_back("/libpath:" + library_paths.substr(path_begin, path_length));
-        }
-
-        if (path_end == std::string::npos) {
-            break;
-        }
-
-        path_begin = path_end + 1;
-    }
+    for (const auto& path : frontend::library::msvc_library_paths())
+        argument_storage.push_back("/libpath:" + path.string());
 
     llvm::SmallVector<const char*, 16> linker_arguments;
     for (const std::string& argument : argument_storage) {

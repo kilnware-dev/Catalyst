@@ -1,6 +1,9 @@
 #include "backend/llvm/lowering.hpp"
 
 #include <llvm/ADT/APInt.h>
+#include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ConvertUTF.h>
+#include <llvm/TargetParser/Triple.h>
 #include <llvm/ADT/StringRef.h>
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Constants.h>
@@ -24,6 +27,10 @@ frontend::Token::Kind llvm_lowerer::builtin_kind(const intermediate::Type& type)
 }
 
 llvm::Type* llvm_lowerer::lower_type(const intermediate::Type& type) const {
+    if (const auto* definition = program.find(type.class_type); definition && definition->function_signature) {
+        if (type.pointer_depth) return llvm::PointerType::get(context, 0);
+        return nullptr; // function signatures are not object types
+    }
     llvm::Type* lowered = nullptr;
     const frontend::Token::Kind builtin = builtin_kind(type);
     if (builtin == frontend::Token::Kind::none) {
@@ -123,7 +130,7 @@ std::string llvm_lowerer::decode_string_literal(std::string_view spelling) const
 
 core::Result<void> llvm_lowerer::declare_classes() {
     for (const intermediate::ClassDefinition& definition : program.classes) {
-        if (definition.builtin_type != frontend::Token::Kind::none) {
+        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature) {
             continue;
         }
         const std::string name = "cinnabar." + std::string{identifiers.find(definition.name)} + "." +
@@ -137,7 +144,7 @@ core::Result<void> llvm_lowerer::declare_classes() {
 
 core::Result<void> llvm_lowerer::lower_classes() {
     for (const intermediate::ClassDefinition& definition : program.classes) {
-        if (definition.builtin_type != frontend::Token::Kind::none) {
+        if (definition.builtin_type != frontend::Token::Kind::none || definition.function_signature) {
             continue;
         }
         if (definition.incomplete) continue;
@@ -177,10 +184,19 @@ core::Result<void> llvm_lowerer::lower_classes() {
     return {};
 }
 
+static llvm::CallingConv::ID calling_convention(const llvm::Module& module, std::string_view abi) {
+    if (abi == "\"system\"" && llvm::Triple(module.getTargetTriple()).isOSWindows()) {
+        const llvm::Triple triple(module.getTargetTriple());
+        if (triple.getArch() == llvm::Triple::x86) return llvm::CallingConv::X86_StdCall;
+        if (triple.getArch() == llvm::Triple::x86_64) return llvm::CallingConv::Win64;
+    }
+    return llvm::CallingConv::C;
+}
+
 std::string llvm_lowerer::function_name(const intermediate::Function& function) const {
     const std::string source_name{identifiers.find(function.name)};
     if(!function.native_symbol.empty())return function.native_symbol;
-    if (function.external) {
+    if (function.external || !function.function_abi.empty()) {
         const usize separator = source_name.rfind("::");
         return separator == std::string::npos ? source_name : source_name.substr(separator + 2);
     }
@@ -211,11 +227,11 @@ core::Result<void> llvm_lowerer::declare_functions() {
         }
 
         llvm::FunctionType* signature = llvm::FunctionType::get(result, parameters, false);
-        auto linkage=(!program.library_name.empty()&&!function.external&&function.native_symbol.empty())
+        auto linkage=(!program.library_name.empty()&&!function.external&&function.native_symbol.empty()&&function.function_abi.empty())
             ?llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
         const auto symbol=function_name(function);
         if(auto* existing=module.getFunction(symbol)) {
-            if(function.external&&existing->isDeclaration()&&existing->getFunctionType()==signature) {
+            if(function.external&&existing->isDeclaration()&&existing->getFunctionType()==signature&&existing->getCallingConv()==calling_convention(module,function.function_abi)) {
                 functions.emplace(function.id,existing);continue;
             }
             return std::unexpected(core::Error(core::ErrorCode::SemanticError,function.span,"duplicate native function symbol: "+symbol));
@@ -226,6 +242,7 @@ core::Result<void> llvm_lowerer::declare_functions() {
                                                "could not declare the LLVM function"});
         }
 
+        generated->setCallingConv(calling_convention(module, function.function_abi));
 #if defined(_WIN32)
         if(function.external&&function.dynamic_import)generated->setDLLStorageClass(llvm::GlobalValue::DLLImportStorageClass);
 #endif
@@ -287,6 +304,17 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
     }
     if (instruction.kind == intermediate::Function::Instruction::Kind::String) {
         const std::string value = decode_string_literal(instruction.string_literal);
+        if (builtin_kind(instruction.type) == frontend::Token::Kind::kw_wchar) {
+            llvm::SmallVector<llvm::UTF16, 32> utf16;
+            if (!llvm::convertUTF8ToUTF16String(value, utf16))
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid UTF-8 string literal"});
+            utf16.push_back(0);
+            auto* data = llvm::ConstantDataArray::get(context, llvm::ArrayRef<llvm::UTF16>(utf16));
+            auto* global = new llvm::GlobalVariable(module, data->getType(), true,
+                llvm::GlobalValue::PrivateLinkage, data, "wstring");
+            global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+            return global;
+        }
         return builder.CreateGlobalString(value, "string", 0, &module);
     }
 
@@ -621,6 +649,28 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
                                            "LLVM cannot lower this conversion category"});
     }
 
+    if (instruction.kind == intermediate::Function::Instruction::Kind::FunctionAddress) {
+        const auto callee = functions.find(instruction.callee);
+        if (callee == functions.end())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "unknown function address"});
+        return callee->second;
+    }
+    if (instruction.kind == intermediate::Function::Instruction::Kind::IndirectCall) {
+        const auto* definition = program.find(instruction.operand_type.class_type);
+        if (!definition || !definition->function_signature || definition->signature_types.empty())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span, "invalid indirect call signature"});
+        std::vector<llvm::Type*> parameters;
+        for (usize i = 1; i < definition->signature_types.size(); ++i)
+            parameters.push_back(lower_type(definition->signature_types[i]));
+        auto* signature = llvm::FunctionType::get(lower_type(definition->signature_types.front()), parameters, false);
+        std::vector<llvm::Value*> arguments;
+        for (usize i = 1; i < instruction.arguments.size(); ++i)
+            arguments.push_back(values.at(instruction.arguments[i]));
+        auto* call = builder.CreateCall(signature, values.at(instruction.arguments.front()), arguments,
+                                        signature->getReturnType()->isVoidTy() ? "" : "indirect.call");
+        call->setCallingConv(calling_convention(module, definition->function_abi));
+        return call;
+    }
     if (instruction.kind != intermediate::Function::Instruction::Kind::Call) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, instruction.span,
                                            "LLVM lowering does not support this IR instruction"});
@@ -643,7 +693,9 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
 
         arguments.push_back(value->second);
     }
-    return builder.CreateCall(callee->second, arguments, callee->second->getReturnType()->isVoidTy() ? "" : "call");
+    auto* call = builder.CreateCall(callee->second, arguments, callee->second->getReturnType()->isVoidTy() ? "" : "call");
+    call->setCallingConv(callee->second->getCallingConv());
+    return call;
 }
 
 core::Result<void> llvm_lowerer::lower_function(const intermediate::Function& function) {

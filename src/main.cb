@@ -1,5 +1,6 @@
 include <std>;
 import <std>;
+extern "C" fn puts(char* text) -> discard i32;
 class Foo {
   public:
     fn Foo(mut this) {}
@@ -16,7 +17,7 @@ fn exercise() -> void | std::allocation_failure | std::overflow {
     @strings.push_back($world) ?? void;
 
     std::string text = strings.to_string() ?? std::string;    
-    clib::puts(text.cstr());
+    puts(text.cstr());
 }
 fn main(i32 argc, char** argv) -> i32 {
     exercise() ?? {

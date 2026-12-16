@@ -1,5 +1,6 @@
 include "../../../std/main.cb";
 import <std>;
+extern "C" fn puts(char* text) -> discard i32;
 
 fn exercise() -> void | std::allocation_failure | std::overflow {
     std::vector<i32> items;
@@ -16,7 +17,7 @@ fn exercise() -> void | std::allocation_failure | std::overflow {
     @items.push_back(9) ?? void;
     values = items.data();
     if (values[0] != 9) { return; }
-    clib::puts("ok");
+    puts("ok");
 }
 
 fn main() -> i32 {

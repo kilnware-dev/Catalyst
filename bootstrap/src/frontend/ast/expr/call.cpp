@@ -11,6 +11,10 @@ void Call::register_grammar(grammar::Grammar& grammar) {
 
     grammar.add({language_rules::call(), {rule(language_rules::qualified_name()), token(kind::punc_lparen),
         rule(language_rules::arguments()), token(kind::punc_rparen)}});
+    grammar.add({language_rules::call(), {token(kind::punc_lparen), rule(language_rules::prefix_expression()),
+        token(kind::punc_rparen), token(kind::punc_lparen), rule(language_rules::arguments()), token(kind::punc_rparen)}});
+    grammar.add({language_rules::call(), {rule(language_rules::call()), token(kind::punc_lparen),
+        rule(language_rules::arguments()), token(kind::punc_rparen)}});
     grammar.add({language_rules::arguments(), {}});
     grammar.add({language_rules::arguments(), {rule(language_rules::expression()), rule(language_rules::argument_tail())}});
     grammar.add({language_rules::arguments(), {rule(language_rules::marked_argument()), rule(language_rules::argument_tail())}});

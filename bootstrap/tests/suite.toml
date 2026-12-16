@@ -353,3 +353,11 @@ run = { exit = 0 }
 [nested_template_diagnostic]
 source = "diagnostics/nested.cb"
 reject = { code = "CAT1006", message = "while instantiating outer<i32>" }
+
+[concept_environment]
+source = "concepts/environment.cb"
+run = { exit = 42 }
+
+[std_bytes]
+source = "containers/bytes.cb"
+run = { exit = 0, stdout = "ok\n" }

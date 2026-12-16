@@ -129,6 +129,99 @@ core::Result<Value::ID> ast_lowerer::lower_expression(FunctionBuild& build, fron
     return loaded;
 }
 
+core::Result<std::pair<frontend::ast::Declaration::ID, Type>> ast_lowerer::select_function_address(IdentifierTable::Symbol name,
+                                                            Type expected, SourceSpan span) {
+    const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
+    const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
+    const auto& names = sources.identifier_table();
+    IdentifierTable::Symbol qualified{};
+    if (names.find(name).find("::") == std::string_view::npos) {
+        for (const auto& enclosing : declarations) {
+            if (enclosing.span.file != span.file || span.offset < enclosing.span.offset ||
+                span.offset >= enclosing.span.offset + enclosing.span.length) continue;
+            const auto full = names.find(enclosing.name);
+            const auto separator = full.rfind("::");
+            if (separator != std::string_view::npos)
+                qualified = sources.identifier_table().intern(std::string(full.substr(0, separator + 2)) + std::string(names.find(name)));
+            break;
+        }
+    }
+    frontend::ast::Declaration::ID selected{};
+    Type selected_type{};
+    for (usize index = 0; index < declarations.size(); ++index) {
+        const auto& fn = declarations[index];
+        const frontend::ast::Declaration::ID id{kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, fn.span};
+        if ((fn.name != name && fn.name != qualified) || fn.owner_class || !fn.failure_types.empty() || fn.return_alternatives.size() > 1 ||
+            !context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty() ||
+            !declaration_is_visible(id, span.file, span.offset)) continue;
+        auto result = resolve_function_result(fn, {}, fn.span);
+        if (!result) return std::unexpected(result.error());
+        std::vector<Type> signature{*result};
+        for (auto parameter : context.parameter_lists.at(fn.parameters.index()).types) {
+            auto type = resolve_type(parameter, {}, fn.span);
+            if (!type) return std::unexpected(type.error());
+            signature.push_back(*type);
+        }
+        const Type pointer = intern_function_signature(fn.function_abi, std::move(signature), 1);
+        if (expected != Type{} && pointer != expected) continue;
+        if (selected.index)
+            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span, "ambiguous function address"});
+        selected = id;
+        selected_type = pointer;
+    }
+    if (!selected.index)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "no compatible visible function for address"});
+    return std::pair{selected, selected_type};
+}
+
+core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build, IdentifierTable::Symbol name, Type expected, SourceSpan span) {
+    auto match = select_function_address(name, expected, span);
+    if (!match) return std::unexpected(match.error());
+    const auto [selected, selected_type] = *match;
+    InstanceKey key{};
+    key.declaration = {selected.kind, selected.index};
+    key.definition_lookup = {selected.span.file, selected.span.offset};
+    const auto [request, inserted] = instantiator.request(std::move(key), span);
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::FunctionAddress;
+    instruction.callee = ensure_function_slot(request);
+    instruction.type = selected_type;
+    instruction.result = make_value(build, selected_type, span);
+    instruction.span = span;
+    const auto value = instruction.result;
+    append_instruction(build, std::move(instruction));
+    return value;
+}
+
+core::Result<Value::ID> ast_lowerer::lower_indirect_call(FunctionBuild& build, Value::ID callee,
+    std::span<const frontend::ast::Expression::ID> arguments, SourceSpan span) {
+    const auto pointer = build.value_types.at(callee);
+    const auto* def = program.find(pointer.class_type);
+    if (!def || !def->function_signature || pointer.pointer_depth != 1)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "called value is not a function pointer"});
+    const auto signature = def->signature_types;
+    if (signature.size() != arguments.size() + 1)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incorrect indirect call argument count"});
+    Function::Instruction instruction{};
+    instruction.kind = Function::Instruction::Kind::IndirectCall;
+    instruction.operand_type = pointer;
+    instruction.type = signature.front();
+    instruction.span = span;
+    instruction.arguments.push_back(callee);
+    for (usize i = 0; i < arguments.size(); ++i) {
+        auto argument = lower_expression(build, arguments[i], signature[i + 1]);
+        if (!argument) return argument;
+        if (!*argument || build.value_types.at(*argument) != signature[i + 1])
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incompatible indirect call argument"});
+        instruction.arguments.push_back(*argument);
+    }
+    if (!is_void_type(instruction.type))
+        instruction.result = make_value(build, instruction.type, span);
+    auto result = instruction.result;
+    append_instruction(build, std::move(instruction));
+    return result;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                                        Type expected) {
     const auto& interner = sources.identifier_table();
@@ -162,6 +255,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             return std::unexpected(operand_type.error());
         }
 
+        if (auto completed = complete_class(*operand_type, expression.span); !completed) return std::unexpected(completed.error());
         if (is_void_type(*operand_type))
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                                                "cannot measure void"});
@@ -188,6 +282,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(expression);
         if (unary.operation == frontend::Token::Kind::punc_ampersand) {
             auto location = lower_lvalue(build, unary.operand);
+            if (!location && unary.operand.kind == reference_kind)
+                return lower_function_address(build, context.expressions.get<frontend::ast::expr::Reference>(unary.operand).name, expected, expression.span);
             if (!location) return std::unexpected(location.error());
             return location->address;
         }
@@ -227,6 +323,9 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         const Type operand_type = build.value_types.at(*operand);
         if (const auto* def = program.find(operand_type.class_type); def && def->scoped_enum && !operand_type.pointer_depth)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "unary arithmetic on scoped enum is prohibited"});
+        if (operand_type.pointer_depth && (unary.operation == frontend::Token::Kind::punc_plusplus ||
+            unary.operation == frontend::Token::Kind::punc_minusminus || unary.operation == frontend::Token::Kind::punc_minus))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid unary pointer arithmetic"});
         if (unary.operation == frontend::Token::Kind::punc_plusplus ||
             unary.operation == frontend::Token::Kind::punc_minusminus) {
             if (unary.operand.kind != reference_kind) {
@@ -292,6 +391,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
 
             Type result_type = operand_type;
             --result_type.pointer_depth;
+            if (auto completed = complete_class(result_type, expression.span); !completed) return std::unexpected(completed.error());
             const Value::ID result = make_value(build, result_type, expression.span);
             Function::Instruction instruction{};
             instruction.kind = Function::Instruction::Kind::Load;
@@ -389,11 +489,13 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
     }
     if (expression.kind == string_kind) {
         const auto& string = context.expressions.get<frontend::ast::expr::String>(expression);
-        const Value::ID result = make_value(build, builtin_type(frontend::Token::Kind::kw_char, 1), expression.span);
+        const auto spelling = interner.find(string.value);
+        const auto type = builtin_type(spelling.starts_with("L\"") ? frontend::Token::Kind::kw_wchar : frontend::Token::Kind::kw_char, 1);
+        const Value::ID result = make_value(build, type, expression.span);
         Function::Instruction instruction{};
         instruction.kind = Function::Instruction::Kind::String;
         instruction.result = result;
-        instruction.type = builtin_type(frontend::Token::Kind::kw_char, 1);
+        instruction.type = type;
         instruction.span = expression.span;
         instruction.string_literal = std::string{interner.find(string.value)};
         append_instruction(build, std::move(instruction));
@@ -457,11 +559,30 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             }
         }
 
+        if (const auto* def = program.find(expected.class_type); def && def->function_signature && expected.pointer_depth == 1)
+            return lower_function_address(build, reference.name, expected, expression.span);
+
         const std::string_view qualified_name{interner.find(reference.name)};
         const usize separator = qualified_name.rfind("::");
         if (separator != std::string_view::npos) {
             const std::string_view class_name = qualified_name.substr(0, separator);
             const std::string_view constant_name = qualified_name.substr(separator + 2);
+            // An enum may first be used through a qualified enumerator, before
+            // any declaration has required its underlying nominal type.
+            const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
+            for (usize index = 0; index < declarations.size(); ++index) {
+                const auto& decl = declarations[index];
+                if (decl.enum_base == frontend::Token::Kind::none || interner.find(decl.name) != class_name) continue;
+                frontend::ast::Declaration::ID id{context.declarations.kind<frontend::ast::decl::Class>(),
+                    frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, decl.span};
+                if (!declaration_is_visible(id, expression.span.file, expression.span.offset)) continue;
+                InstanceKey key{};
+                key.declaration = {id.kind, id.index};
+                key.definition_lookup = {decl.span.file, decl.span.offset};
+                auto [request, inserted] = instantiator.request(std::move(key), expression.span);
+                ensure_class_slot(request);
+            }
+
             for (const ClassDefinition& definition : program.classes) {
                 if (interner.find(definition.name) != class_name) {
                     continue;
@@ -505,6 +626,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                 return std::unexpected(lvalue.error());
             }
             if (lvalue->readonly) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "assignment through immutable designation"});
+            if (auto completed = complete_class(lvalue->type, expression.span); !completed) return std::unexpected(completed.error());
             auto value = lower_expression(build, binary.right, lvalue->type);
             if (!value) {
                 return std::unexpected(value.error());
@@ -529,7 +651,15 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                                 binary.operation == frontend::Token::Kind::punc_rchevron ||
                                 binary.operation == frontend::Token::Kind::punc_lchevron_equal ||
                                 binary.operation == frontend::Token::Kind::punc_rchevron_equal;
-        auto left = lower_expression(build, binary.left, comparison ? Type{} : expected);
+        Value::ID contextual_right{};
+        Type contextual_left = comparison ? Type{} : expected;
+        if (comparison && binary.left.kind == nullptr_kind) {
+            auto right = lower_expression(build, binary.right);
+            if (!right) return right;
+            contextual_right = *right;
+            contextual_left = build.value_types.at(*right);
+        }
+        auto left = lower_expression(build, binary.left, contextual_left);
         if (!left) {
             return std::unexpected(left.error());
         }
@@ -538,7 +668,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         Type right_expected = comparison ? left_type : expected;
         if (binary.right.kind == integer_kind && !comparison)
             right_expected = left_type.pointer_depth ? builtin_type(frontend::Token::Kind::kw_usize) : left_type;
-        auto right = lower_expression(build, binary.right, right_expected);
+        auto right = contextual_right ? core::Result<Value::ID>{contextual_right} : lower_expression(build, binary.right, right_expected);
         if (!right) {
             return std::unexpected(right.error());
         }
@@ -552,8 +682,11 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
                                                    "pointer arithmetic result has the wrong type"});
             }
+            if (const auto* def = program.find(pointer_type.class_type); def && def->function_signature && pointer_type.pointer_depth == 1)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "function pointer arithmetic is invalid"});
             Type element_type = pointer_type;
             --element_type.pointer_depth;
+            if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
             const Value::ID result = make_value(build, pointer_type, expression.span);
             Function::Instruction offset{};
             offset.kind = Function::Instruction::Kind::PointerOffset;
@@ -570,6 +703,8 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         if (const auto* def = program.find(left_type.class_type); def && def->scoped_enum && !left_type.pointer_depth && !comparison)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "arithmetic on scoped enum is prohibited"});
         const bool pointer_comparison = comparison && left_type.pointer_depth > 0 && left_type == right_type;
+        if ((left_type.pointer_depth || right_type.pointer_depth) && !pointer_comparison)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "invalid pointer operation"});
         if (left_type != right_type || (builtin_kind(left_type) == frontend::Token::Kind::none && !pointer_comparison) ||
             (builtin_kind(left_type) == frontend::Token::Kind::kw_void && !pointer_comparison)) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
@@ -639,6 +774,13 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         }
         const Type target_type = conversion.kind == frontend::ast::expr::ConversionKind::Explicit
             ? *explicit_target : (expected == Type{} ? source_type : expected);
+        const auto* source_def = program.find(source_type.class_type);
+        const auto* target_def = program.find(target_type.class_type);
+        const bool source_enum = source_def && source_def->scoped_enum && !source_type.pointer_depth;
+        const bool target_enum = target_def && target_def->scoped_enum && !target_type.pointer_depth;
+        if (source_type != target_type &&
+            ((source_enum && !is_integer_type(target_type)) || (target_enum && !is_integer_type(source_type))))
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "scoped enum conversion requires an integer type"});
         if (!(source_type.pointer_depth && target_type.pointer_depth) &&
             (builtin_kind(source_type) == frontend::Token::Kind::none || builtin_kind(target_type) == frontend::Token::Kind::none)) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span,
@@ -670,7 +812,71 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
 
     if (expression.kind == call_kind) {
         const auto& call = context.expressions.get<frontend::ast::expr::Call>(expression);
+        if (call.callee_expression.index) {
+            auto designator = call.callee_expression;
+            if (designator.kind == unary_kind) {
+                const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(designator);
+                if (unary.operation == frontend::Token::Kind::punc_star) {
+                    auto operand = lower_expression(build, unary.operand);
+                    if (!operand) return operand;
+                    const auto type = build.value_types.at(*operand);
+                    if (const auto* def = program.find(type.class_type); def && def->function_signature) {
+                        if (type.pointer_depth == 1)
+                            return lower_indirect_call(build, *operand, call.arguments, expression.span);
+                        if (type.pointer_depth == 2) {
+                            Type loaded_type{type.class_type, 1};
+                            const auto loaded = make_value(build, loaded_type, expression.span);
+                            Function::Instruction load{};
+                            load.kind = Function::Instruction::Kind::Load;
+                            load.type = loaded_type;
+                            load.result = loaded;
+                            load.span = expression.span;
+                            load.arguments = {*operand};
+                            append_instruction(build, std::move(load));
+                            return lower_indirect_call(build, loaded, call.arguments, expression.span);
+                        }
+                    }
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "indirect callee must designate a function pointer"});
+                }
+            }
+            auto callee = lower_expression(build, designator);
+            if (!callee) return callee;
+            return lower_indirect_call(build, *callee, call.arguments, expression.span);
+        }
+        if (!call.receiver.index) {
+            bool local = false;
+            const auto local_name = call.unqualified_name ? call.unqualified_name : call.source_name;
+            for (const auto& scope : build.scopes)
+                for (const auto& binding : scope)
+                    if (binding.name == local_name) local = true;
+            if (local) {
+                auto reference = context.expressions.emplace<frontend::ast::expr::Reference>(
+                    expression.span, frontend::ast::expr::Reference{local_name});
+                auto callee = lower_expression(build, reference);
+                if (!callee) return callee;
+                return lower_indirect_call(build, *callee, call.arguments, expression.span);
+            }
+        }
         if (call.receiver.kind && call.receiver.index) {
+            // A field holding a callable pointer uses the same indirect-call
+            // operation as a local pointer, rather than member overload lookup.
+            auto member = context.expressions.emplace<frontend::ast::expr::MemberAccess>(expression.span,
+                frontend::ast::expr::MemberAccess{call.receiver, call.source_name});
+            auto field = lower_lvalue(build, member);
+            if (field) {
+                if (const auto* def = program.find(field->type.class_type);
+                    def && def->function_signature && field->type.pointer_depth == 1) {
+                    auto callee = make_value(build, field->type, expression.span);
+                    Function::Instruction load{};
+                    load.kind = Function::Instruction::Kind::Load;
+                    load.type = field->type;
+                    load.result = callee;
+                    load.span = expression.span;
+                    load.arguments = {field->address};
+                    append_instruction(build, std::move(load));
+                    return lower_indirect_call(build, callee, call.arguments, expression.span);
+                }
+            }
             return lower_member_call(build, call, expression.span);
         }
 
@@ -721,9 +927,32 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         for (usize index = 0; index < call.arguments.size(); ++index) {
             auto info = inspect_argument(build, call.arguments[index]);
             if (!info) return std::unexpected(info.error());
-            designations.push_back(*info);
             const auto argument = info->expression;
-            if (argument.kind == integer_kind) {
+            auto designator = argument;
+            if (argument.kind == unary_kind) {
+                const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(argument);
+                if (unary.operation == frontend::Token::Kind::punc_ampersand) designator = unary.operand;
+            }
+            if (designator.kind == reference_kind && !info->location.address) {
+                const auto name = context.expressions.get<frontend::ast::expr::Reference>(designator).name;
+                bool local = false;
+                for (const auto& scope : build.scopes)
+                    for (const auto& binding : scope) if (binding.name == name) local = true;
+                if (!local) {
+                    const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+                    for (usize i = 0; i < functions.size(); ++i) {
+                        const auto& fn = functions[i];
+                        frontend::ast::Declaration::ID id{context.declarations.kind<frontend::ast::decl::Function>(),
+                            frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, fn.span};
+                        if (fn.name == name && declaration_is_visible(id, expression.span.file, expression.span.offset)) {
+                            info->function_name = name;
+                            break;
+                        }
+                    }
+                }
+            }
+            designations.push_back(*info);
+            if (argument.kind == integer_kind || argument.kind == nullptr_kind || info->function_name) {
                 argument_types.push_back(Type{});
                 continue;
             }
@@ -751,7 +980,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;
         const TypeSubstitution substitution{selected.arguments, selected_template_parameters, {}, selected.mutabilities};
         for (usize index = 0; index < call.arguments.size(); ++index) {
-            auto parameter_type = resolve_type(selected_parameters.types[index], substitution, expression.span);
+            auto parameter_type = resolve_type(selected_parameters.types[index], substitution, selected_function.span);
             if (!parameter_type) {
                 return std::unexpected(parameter_type.error());
             }
@@ -795,12 +1024,12 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         const auto [request, inserted] = instantiator.request(std::move(key), expression.span);
         static_cast<void>(inserted);
         const Function::ID callee = ensure_function_slot(request);
-        auto return_type = resolve_function_result(selected_function, substitution, expression.span);
+        auto return_type = resolve_function_result(selected_function, substitution, selected_function.span);
         if (!return_type) {
             return std::unexpected(return_type.error());
         }
 
-        auto transport = resolve_transport(selected_function, *return_type, substitution, expression.span);
+        auto transport = resolve_transport(selected_function, *return_type, substitution, selected_function.span);
         if (!transport) return std::unexpected(transport.error());
         const Value::ID result = is_void_type(*transport)
             ? Value::ID{} : make_value(build, *transport, expression.span);

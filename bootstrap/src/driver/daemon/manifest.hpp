@@ -2,6 +2,7 @@
 #include "backend/llvm/backend.hpp"
 #include "frontend/library/interface.hpp"
 #include <map>
+#include "frontend/preprocessor.hpp"
 #include <string>
 #include <vector>
 
@@ -12,11 +13,14 @@ struct ManifestTarget {
     std::vector<std::filesystem::path> source_paths, sources, include_paths;
     std::vector<std::filesystem::path> library_paths;
     std::string package, native_library, runtime_library;
+    std::vector<std::string> link_targets;
     std::filesystem::path foreign_link, foreign_runtime;
 };
 struct ManifestPlatform {
     std::string triple;
     std::vector<frontend::library::Provider> providers;
+    std::vector<std::filesystem::path> sources;
+    frontend::GlobalDefines defines;
 };
 struct Manifest {
     std::filesystem::path file, output_directory;

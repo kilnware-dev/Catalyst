@@ -153,6 +153,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
 
         Type element_type = object_type;
         --element_type.pointer_depth;
+        if (auto completed = complete_class(element_type, expression.span); !completed) return std::unexpected(completed.error());
         const Value::ID address = make_value(build, object_type, expression.span);
         Function::Instruction instruction{};
         instruction.kind = Function::Instruction::Kind::PointerOffset;

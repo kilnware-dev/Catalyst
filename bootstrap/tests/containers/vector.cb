@@ -1,14 +1,15 @@
 include "../../../std/main.cb";
 import <std>;
+extern "C" fn puts(char* text) -> discard i32;
 
 class Tracked {
     fn Tracked(mut this) { this.value = 1; }
     fn Tracked(mut this, Tracked$ source) {
         this.value = source.value + 1;
-        clib::puts("move");
+        puts("move");
     }
     fn ~Tracked(this) {
-        clib::puts("destroy");
+        puts("destroy");
     }
     i32 value;
 }
@@ -23,7 +24,7 @@ fn exercise() -> void | std::allocation_failure | std::overflow {
     @items.clear();
     @items.clear();
     discard @items.emplace_back() ?? (mut Tracked&);
-    clib::puts("done");
+    puts("done");
 }
 
 fn main() -> i32 {

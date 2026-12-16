@@ -16,6 +16,14 @@ defaults:
 platforms:
   host:
     triple: host
+  windows:
+    triple: x86_64-pc-windows-msvc
+    defines:
+      - WINDOWS
+  linux:
+    triple: x86_64-unknown-linux-gnu
+    defines:
+      - LINUX
 
 profiles:
   debug:
@@ -40,14 +48,21 @@ targets:
     type: static
     entry: libs/windows/main.cb
   std:
-    type: static
+    type: library-interface
     entry: libs/std/main.cb
+  runtime:
+    type: static
+    entry: libs/runtime/main.cb
 
 
   crucible:
     type: executable
     entry: src/main.cb
+    link-targets:
+      - runtime
 
   window_example:
     type: executable
     entry: examples/window/main.cb
+    link-targets:
+      - runtime

@@ -17,7 +17,7 @@ struct Function {
     };
 
     struct Instruction {
-        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, Call, Binary, Conversion,
+        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, FunctionAddress, IndirectCall, Call, Binary, Conversion,
                                 Allocate, Load, Store, FieldAddress, PointerOffset, MakeResult,
                                 ResultAlternativeCheck, ResultPayload };
         enum class ConversionKind : u08 { Identity, NumericPromotion, Explicit };
@@ -68,6 +68,7 @@ struct Function {
     bool has_return{};
     bool exported{};
     bool external{};
+    std::string function_abi;
     std::string native_symbol;
     bool dynamic_import{};
 };

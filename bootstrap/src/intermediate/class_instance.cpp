@@ -54,6 +54,8 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
             return std::unexpected(type.error());
         }
 
+        if (const auto* field_type = lowerer.program.find(type->class_type); field_type && field_type->incomplete && !type->pointer_depth)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, field.span, "field requires an object type"});
         definition.fields.push_back({field.name, *type, field.span});
     }
 

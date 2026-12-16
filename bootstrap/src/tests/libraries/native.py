@@ -54,3 +54,22 @@ with tempfile.TemporaryDirectory(prefix="crucible-native-mixed-") as name:
     result=subprocess.run([str(exe)],cwd=root,input="trust frontends\nbuild mixed\nbuild app\nrun app\nexit\n",capture_output=True,text=True,timeout=120)
     assert result.returncode==0 and "process exited 8" in result.stdout,(result.stdout,result.stderr)
     print("PASS native C/C++ sources in static Cinnabar library, consumed by CBI")
+
+# The standard library must be consumed through its generated CBI and archive.
+if sys.platform.startswith("linux") or os.name == "nt":
+    import shutil
+    with tempfile.TemporaryDirectory(prefix="crucible-native-std-") as name:
+        root = pathlib.Path(name)
+        repo = pathlib.Path(__file__).resolve().parents[4]
+        shutil.copytree(repo / "libs/std", root / "std")
+        shutil.copytree(repo / "libs/runtime", root / "runtime")
+        source = (repo / "bootstrap/tests/containers/bytes.cb").read_text()
+        (root / "app.cb").write_text(source.replace('include "../../../libs/std/main.cb";', 'include <std>;'))
+        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  std:\n    type: library-interface\n    entry: std/main.cb\n  runtime:\n    type: static\n    entry: runtime/main.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
+        result = subprocess.run([str(exe)], cwd=root, input="build runtime\nbuild std\nbuild app\nrun app\nexit\n", capture_output=True, text=True, timeout=120)
+        assert result.returncode == 0 and "process exited 0" in result.stdout and "ok" in result.stdout.splitlines(), (result.stdout, result.stderr)
+        output = root / ".build/debug/std"
+        assert (output / "std.cbi").is_file()
+        assert not any(p.suffix in (".lib", ".a") for p in output.iterdir())
+        assert any(p.suffix in (".lib", ".a") for p in (root / ".build/debug/runtime").iterdir())
+        print("PASS independent std interface and runtime archive")

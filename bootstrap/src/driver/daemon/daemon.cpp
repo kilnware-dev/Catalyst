@@ -285,10 +285,15 @@ public:
                     if(i+2>=f.size())throw std::runtime_error("missing project library name/path");
                     auto library=f[++i];if(!settings.project_libraries.emplace(library,path_field(f[++i])).second)throw std::runtime_error("duplicate project library");continue;
                 }
+                if(f[i]=="--define"){
+                    if(++i>=f.size()||!frontend::valid_define(f[i]))throw std::runtime_error("invalid global define");
+                    settings.defines.insert(f[i]);continue;
+                }
                 if(f[i]=="--profile"){
                     if(i+2>=f.size())throw std::runtime_error("missing profile settings");
                     settings.build_variant=f[++i];settings.target.optimization=f[++i];continue;
                 }
+                if(f[i]=="--native-link"){if(++i>=f.size())throw std::runtime_error("missing native link path");settings.native_links.push_back(path_field(f[i]));continue;}
                 if(f[i]=="--foreign-link"||f[i]=="--foreign-runtime") {
                     const bool link=f[i]=="--foreign-link";
                     if(++i>=f.size())throw std::runtime_error("missing foreign artifact path");
@@ -494,7 +499,10 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
     auto manifest=read_manifest(file);
     std::string profile=manifest.default_profile, platform=manifest.default_platform;
     bool trusted_frontends=false;
-    const auto build_root=[&]{return manifest.output_directory/profile;};
+    const auto build_root=[&]{
+        auto root=manifest.output_directory/profile;
+        return platform=="host" ? root : root/platform;
+    };
     const auto safe_output=[&](const std::filesystem::path& path){
         const auto candidate=std::filesystem::weakly_canonical(path);
         const auto root=std::filesystem::weakly_canonical(manifest.output_directory);
@@ -528,6 +536,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         std::vector<std::string> fields{"open-target",name,artifact_kind_name(target.kind),path_text(target.entry)};
         for(const auto& path:target.source_paths)fields.push_back(path_text(path));
         for(const auto& path:target.sources){fields.push_back("--source");fields.push_back(path_text(path));}
+        for(const auto& path:manifest.platforms.at(platform).sources){fields.push_back("--source");fields.push_back(path_text(path));}
         for(const auto& path:target.include_paths){fields.push_back("--include-path");fields.push_back(path_text(path));}
         fields.push_back("--library-paths");
         // Current project outputs are discovered automatically.
@@ -539,7 +548,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         for(const auto& provider:manifest.providers)add_provider(provider);
         for(const auto& [extension,compiler]:manifest.frontends){fields.push_back("--frontend");fields.push_back(extension);fields.push_back(compiler);}
         if(trusted_frontends)fields.push_back("--trusted-frontends");
+        for(const auto& define:manifest.platforms.at(platform).defines){fields.push_back("--define");fields.push_back(define);}
         fields.push_back("--profile");fields.push_back(profile+"/"+platform);fields.push_back(manifest.profiles.at(profile));
+        for(const auto& link:target.link_targets){fields.push_back("--native-link");fields.push_back(path_text(build_root()/link/(link+artifact_extension(manifest.targets.at(link).kind))));}
         if(!target.foreign_link.empty()){fields.push_back("--foreign-link");fields.push_back(path_text(target.foreign_link));}
         if(!target.foreign_runtime.empty()){fields.push_back("--foreign-runtime");fields.push_back(path_text(target.foreign_runtime));}
         request(std::move(fields));active.emplace(name,"");
@@ -620,10 +631,15 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         auto read=[](const std::filesystem::path& path)->std::shared_ptr<const std::string>{auto bytes=read_disk(path);return bytes?std::make_shared<const std::string>(std::move(*bytes)):nullptr;};
         for(const auto& [name,target]:manifest.targets)if(library_target(name)){
             auto& dependencies=edges[name];IdentifierTable identifiers;
-            frontend::SourceFileTable files{identifiers,read,manifest.frontends};core::Diagnostics diagnostics;
+            auto defines=frontend::native_defines();
+            const auto& extra=manifest.platforms.at(platform).defines;defines.insert(extra.begin(),extra.end());
+            frontend::SourceFileTable files{identifiers,read,manifest.frontends,std::move(defines)};core::Diagnostics diagnostics;
             if(!files.source_exists(target.entry))continue;
             auto entry=files.load(target.entry);
-            for(const auto& path:target.sources){
+            auto selected_sources=target.sources;
+            const auto& platform_sources=manifest.platforms.at(platform).sources;
+            selected_sources.insert(selected_sources.end(),platform_sources.begin(),platform_sources.end());
+            for(const auto& path:selected_sources){
                 if(path.extension()==".cb"&&files.source_exists(path))files.load(path);
                 else if(std::filesystem::is_directory(path))for(auto it=std::filesystem::recursive_directory_iterator(path);it!=std::filesystem::recursive_directory_iterator();++it){
                     if(it->is_directory()&&(it->is_symlink()||it->path().filename().string().starts_with('.'))){it.disable_recursion_pending();continue;}

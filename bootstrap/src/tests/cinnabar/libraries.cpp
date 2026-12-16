@@ -255,3 +255,47 @@ TEST_CASE("Discard marker survives a compact library interface") {
     REQUIRE(rejected.status==CompilationStatus::diagnostics_error);
     REQUIRE(rejected.diagnostics.find("unused non-void result")!=std::string::npos);
 }
+
+TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system callbacks") {
+    using namespace driver;
+    Fixture f;
+    f.write("entry.cb", "include \"api.cb\"; module native_api { import \"api.cb\"; }");
+    f.write("api.cb", R"cb(
+        export using Handle = class Handle_t*;
+        export using Alias = Handle;
+        export using Other = class Other_t*;
+        export enum class Message : u32 { CLOSE = 16 };
+        export enum class Flags : u32 {};
+        export using Callback = (extern "system" fn(Handle, Message) -> i32)*;
+        export class Window { public: Callback callback; Handle handle; };
+        export extern "system" fn invoke(Callback callback, Alias handle, Flags flags) -> i32;
+        export fn get_handle() -> Alias { return nullptr; }
+        export extern "system" fn default_callback(Handle handle, Message message) -> i32 { return (i32)message; }
+    )cb");
+    CompilationSession library(&observer);
+    ProjectSettings settings{.entry=f.root/"entry.cb"};
+    settings.library_name="native_api";
+    library.open_project(settings);
+    REQUIRE(library.request_artifact(backend::ArtifactKind::static_library, f.root/"native_api.lib").status ==
+            CompilationStatus::success);
+    f.write("consumer.cb", R"cb(
+        include <native_api>; import <native_api>;
+        extern "system" fn callback(Handle handle, Message message) -> i32 { return (i32)message; }
+        fn main() -> i32 {
+            Window w;
+            w.callback = &default_callback;
+            w.handle = get_handle();
+            i32 value = w.callback(w.handle, Message::CLOSE);
+            return invoke(&callback, w.handle, (Flags)value);
+        }
+    )cb");
+    CompilationSession consumer(&observer);
+    ProjectSettings imported{.entry=f.root/"consumer.cb"};
+    imported.provider_paths={f.root};
+    consumer.open_project(imported);
+    REQUIRE(consumer.request_artifact(backend::ArtifactKind::executable, f.root/"app.exe").status ==
+            CompilationStatus::success);
+    consumer.update_document(f.root/"consumer.cb",
+        "include <native_api>; import <native_api>; fn main() -> i32 { Handle h; Other o = h; return 0; }");
+    REQUIRE(consumer.validate().status == CompilationStatus::diagnostics_error);
+}

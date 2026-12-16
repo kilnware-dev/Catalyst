@@ -20,8 +20,7 @@ fn main() -> i32 {
     wc.hInstance = instance;
     wc.lpszClassName = name;
     if ((u16)win32::RegisterClassW(&wc) == 0) { return 2; }
-    win32::HWND window = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE,
-        name, L"Cinnabar", win32::WindowStyle::OVERLAPPEDWINDOW,
+    win32::HWND window = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, name, L"Cinnabar", win32::WindowStyle::OVERLAPPEDWINDOW,
         100, 100, 800, 600, nullptr, nullptr, instance, nullptr);
     if (window == nullptr) {
         discard win32::UnregisterClassW(name, instance);

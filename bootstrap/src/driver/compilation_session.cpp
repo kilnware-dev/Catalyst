@@ -199,7 +199,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.input_read += std::chrono::steady_clock::now() - started;
         return contents;
     };
-    frontend::SourceFileTable sources{interner,reader,project->frontends};
+    frontend::SourceFileTable sources{interner,reader,project->frontends,project->defines};
     const auto finish = [&](CompilationStatus status) -> CompilationResult {
         result.status = status;
         phase_timings.files_lexed = sources.lexed_files();
@@ -230,7 +230,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             return finish(CompilationStatus::input_error);
         }
         source_id = sources.load(project->entry);
-    } catch (const std::filesystem::filesystem_error& error) {
+    } catch (const std::exception& error) {
         result.message = error.what();
         return finish(CompilationStatus::input_error);
     }
@@ -260,9 +260,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         for(const auto& path:project->sources)collect(collect,path,false);
         for(const auto& path:project->include_paths)collect(collect,path,true);
     }catch(const std::exception& e){result.message=e.what();return finish(CompilationStatus::input_error);}
-    frontend::register_source_closure(sources, source_id, project->source_paths, diagnostics);
     frontend::library::Search search{project->library_paths,project->provider_paths,project->providers,project->project_libraries};
+    try {
+    frontend::register_source_closure(sources, source_id, project->source_paths, diagnostics);
     if(!diagnostics.has_errors()){auto discovered=frontend::library::discover_sources(search,reader,sources,source_id,project->source_paths,diagnostics);if(!discovered)diagnostics.errors.push_back(discovered.error());}
+    } catch (const std::exception& e) { result.message=e.what(); return finish(CompilationStatus::input_error); }
     phase_timings.source_registration = std::chrono::steady_clock::now() - registration_started
         - (sources.lexing_duration() - pre_registration_lex) - (phase_timings.input_read - pre_registration_input);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
@@ -279,6 +281,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     auto libraries=frontend::library::load(search,reader,sources,context,intermediate_program);
     if(!libraries){diagnostics.errors.push_back(libraries.error());return finish(CompilationStatus::diagnostics_error);}
     frontend::ast::ast_builder builder(context, sources, diagnostics);
+    std::vector<std::pair<frontend::SourceFile::ID, frontend::parse_result>> parsed_files;
     for (const auto& file_entry : sources.all()) {
         if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
         if(file_entry->interface_only||file_entry->foreign_source)continue;
@@ -424,9 +427,16 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             continue;
         }
         if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
+        auto indexed = builder.index_environment(grammar, parsed.forest, parsed.roots.front(), source_file.id);
+        if (!indexed) diagnostics.errors.push_back(indexed.error());
+        parsed_files.emplace_back(source_file.id, std::move(parsed));
+    }
+    if (diagnostics.has_errors()) return finish(CompilationStatus::diagnostics_error);
+    for (auto& [file, parsed] : parsed_files) {
+        if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
         ++phase_timings.ast_files_built;
         const auto ast_started = std::chrono::steady_clock::now();
-        auto built = builder.build(grammar, parsed.forest, parsed.roots.front(), source_file.id);
+        auto built = builder.build(grammar, parsed.forest, parsed.roots.front(), file);
         phase_timings.ast_construction += std::chrono::steady_clock::now() - ast_started;
         if (!built) {
             diagnostics.errors.push_back(built.error());
@@ -441,6 +451,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         const auto& source=sources.get(fn.span.file);
         if(!source.imported_library_source)continue;
         if(auto symbol=source.library_symbols.find(ordinal);symbol!=source.library_symbols.end()){
+            if (!symbol->second.starts_with("cb2_")) {
+                const auto name = interner.find(fn.name);
+                const auto separator = name.rfind("::");
+                const auto native = separator == std::string_view::npos ? name : name.substr(separator + 2);
+                if (fn.function_abi.empty() || native != symbol->second) {
+                    diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span, "CBI foreign symbol does not match declaration");
+                    continue;
+                }
+            }
             fn.external=true;fn.native_symbol=symbol->second;fn.dynamic_import=source.library_dynamic;
         }
     }
@@ -477,6 +496,10 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     for(const auto& file:sources.all())if(file->foreign_source){
         if(request.artifact&&!project->external_frontends_authorized){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{0,0,file->id},"external frontend not authorized; use trust frontends in the live shell");return finish(CompilationStatus::diagnostics_error);}
         program->foreign_sources.push_back({file->canonical_path,file->contents,project->frontends.at(file->canonical_path.extension().string())});
+    }
+    for(const auto& link:project->native_links){
+        if(!reader(link)){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{},"explicit native link file not found: "+link.string());return finish(CompilationStatus::diagnostics_error);}
+        program->native_links.push_back(link);
     }
     if (!request.artifact) return finish(CompilationStatus::success);
 
@@ -527,9 +550,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         interface=std::move(*built);
         if(kind==backend::ArtifactKind::library_interface) {
             try{
-                auto native=reader(project->foreign_link);
-                if(!native)throw std::runtime_error("native link file not found");
-                interface->link_fingerprint=frontend::library::artifact_fingerprint(*native);
+                if(!project->foreign_link.empty()){
+                    auto native=reader(project->foreign_link);
+                    if(!native)throw std::runtime_error("native link file not found");
+                    interface->link_fingerprint=frontend::library::artifact_fingerprint(*native);
+                }
                 if(!project->foreign_runtime.empty()){
                     auto runtime=reader(project->foreign_runtime);
                     if(!runtime)throw std::runtime_error("native runtime file not found");

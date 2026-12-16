@@ -32,6 +32,9 @@ struct ClassDefinition {
     SourceSpan span;
     bool exported{};
     bool incomplete{};
+    bool function_signature{};
+    std::string function_abi;
+    std::vector<Type> signature_types; // result followed by parameters
     bool scoped_enum{};
     bool result_type{};
     bool layout_complete{};

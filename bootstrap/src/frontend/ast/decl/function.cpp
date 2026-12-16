@@ -57,6 +57,9 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::foreign_function(), {token(kind::kw_extern), token(kind::string_literal), token(kind::kw_fn),
         token(kind::identifier), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
         rule(language_rules::foreign_return_type()), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::foreign_function(), {token(kind::kw_extern), token(kind::string_literal), token(kind::kw_fn),
+        token(kind::identifier), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::foreign_return_type()), rule(language_rules::block())}});
     grammar.add({language_rules::foreign_return_type(), {}});
     grammar.add({language_rules::foreign_return_type(), {token(kind::punc_arrow), rule(language_rules::type()),
         rule(language_rules::return_type_tail())}});

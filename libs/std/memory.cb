@@ -1,20 +1,16 @@
-import "clib.cb";
-import "error.cb";
+import <std>;
 
 namespace std {
-    export fn malloc(usize bytes, usize alignment) -> mut void* | std::allocation_failure {
-        mut void* storage = clib::malloc(bytes);
+    extern "C" fn cinnabar_runtime_malloc(usize bytes, usize alignment) -> mut void*;
+    extern "C" fn cinnabar_runtime_free(void* storage);
 
-        if (storage == nullptr) {
-            return allocation_failure(bytes, alignment);
-        }
-
+    export fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure {
+        mut void* storage = cinnabar_runtime_malloc(bytes, alignment);
+        if (storage == nullptr) { return allocation_failure(bytes, alignment); }
         return storage;
     }
 
-    export fn free(void* storage) {
-        clib::free(storage);
-    }
+    export fn free(void* storage) { cinnabar_runtime_free(storage); }
 
     export template<typename ptr_t>
     class default_deleter {

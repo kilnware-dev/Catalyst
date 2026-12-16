@@ -165,7 +165,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
     }
 
     const ClassDefinition* definition = program.find(type.class_type);
-    if (definition == nullptr || definition->result_type || is_void_type(type)) {
+    if (definition == nullptr || definition->incomplete || definition->result_type || is_void_type(type)) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                            "type cannot be value-initialized"});
     }
@@ -685,8 +685,14 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         allocation.operand_type = type;
         allocation.span = span;
         append_instruction(build, std::move(allocation));
-        auto initial = lower_value_initialization(build, type, span);
+        if (constructor_arguments.size() > 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "pointer initialization accepts at most one argument"});
+        auto initial = constructor_arguments.empty()
+            ? lower_value_initialization(build, type, span)
+            : lower_expression(build, constructor_arguments.front(), type);
         if (!initial) return std::unexpected(initial.error());
+        if (!*initial || build.value_types.at(*initial) != type)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "pointer initializer has the wrong type"});
         Function::Instruction store{};
         store.kind = Function::Instruction::Kind::Store;
         store.type = type; store.span = span; store.arguments = {address, *initial};

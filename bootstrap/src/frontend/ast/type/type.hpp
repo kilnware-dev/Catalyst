@@ -8,6 +8,7 @@
 #include "frontend/token.hpp"
 
 #include <vector>
+#include <string>
 
 namespace frontend::ast {
 
@@ -61,6 +62,7 @@ struct TypeSyntax {
     Token::Kind reference_kind{Token::Kind::none};
     Token::Kind qualifier{Token::Kind::none};
     IdentifierTable::Symbol qualifier_source;
+    std::string function_abi;
 };
 
 class TypeStorage {

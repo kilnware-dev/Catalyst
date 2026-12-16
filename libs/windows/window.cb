@@ -1,7 +1,6 @@
 import "types.cb";
 
 namespace win32 {
-    // Initial target: Windows x86-64, where C and system calling conventions agree.
     export enum class WindowStyle : u32 { OVERLAPPEDWINDOW = 0x00CF0000 };
     export enum class ExtendedWindowStyle : u32 { NONE = 0 };
     export enum class ClassStyle : u32 { NONE = 0 };
@@ -38,17 +37,17 @@ namespace win32 {
         LPCWSTR lpszClassName;
     };
 
-    export extern "C" fn GetModuleHandleW(LPCWSTR name) -> HMODULE;
-    export extern "C" fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM;
-    export extern "C" fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL;
-    export extern "C" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className,
+    export extern "system" fn GetModuleHandleW(LPCWSTR name) -> HMODULE;
+    export extern "system" fn RegisterClassW(WNDCLASSW* windowClass) -> ATOM;
+    export extern "system" fn UnregisterClassW(LPCWSTR name, HINSTANCE instance) -> BOOL;
+    export extern "system" fn CreateWindowExW(ExtendedWindowStyle exStyle, LPCWSTR className,
         LPCWSTR title, WindowStyle style, i32 x, i32 y, i32 width, i32 height,
         HWND parent, HMENU menu, HINSTANCE instance, mut void* parameter) -> HWND;
-    export extern "C" fn ShowWindow(HWND window, ShowCommand command) -> discard BOOL;
-    export extern "C" fn DestroyWindow(HWND window) -> BOOL;
-    export extern "C" fn DefWindowProcW(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
-    export extern "C" fn GetMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum) -> BOOL;
-    export extern "C" fn TranslateMessage(MSG* message) -> discard BOOL;
-    export extern "C" fn DispatchMessageW(MSG* message) -> discard LRESULT;
-    export extern "C" fn PostQuitMessage(i32 exitCode);
+    export extern "system" fn ShowWindow(HWND window, ShowCommand command) -> discard BOOL;
+    export extern "system" fn DestroyWindow(HWND window) -> BOOL;
+    export extern "system" fn DefWindowProcW(HWND window, WindowMessage message, WPARAM wParam, LPARAM lParam) -> LRESULT;
+    export extern "system" fn GetMessageW(mut MSG* message, HWND window, UINT minimum, UINT maximum) -> BOOL;
+    export extern "system" fn TranslateMessage(MSG* message) -> discard BOOL;
+    export extern "system" fn DispatchMessageW(MSG* message) -> discard LRESULT;
+    export extern "system" fn PostQuitMessage(i32 exitCode);
 }
