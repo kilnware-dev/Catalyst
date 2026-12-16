@@ -1,5 +1,7 @@
 #include "intermediate/function_instance.hpp"
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/reference.hpp"
+#include "frontend/ast/expr/member_access.hpp"
 
 #include <utility>
 
@@ -52,6 +54,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     build.template_arguments = substitution_arguments;
     build.template_parameters = substitution_parameters;
     build.owner_class = declaration.owner_class;
+    build.mutabilities = queued.key.mutabilities;
+    if (declaration.receiver_deduced) {
+        auto it = std::find_if(build.mutabilities.begin(), build.mutabilities.end(), [&](const auto& entry) {
+            return entry.first == sources.identifier_table().intern("this");
+        });
+        if (it == build.mutabilities.end()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "missing receiver mutability"});
+        build.readonly_receiver = !it->second;
+    }
     if (!declaration.external) {
         build.function.blocks.push_back(Function::BasicBlock{.id = Function::BasicBlock::ID{1}});
         build.current_block = Function::BasicBlock::ID{1};
@@ -62,12 +72,20 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     }
 
     auto result_type = resolve_function_result(declaration,
-        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class}, declaration.span);
+        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
     if (!result_type) {
         return std::unexpected(result_type.error());
     }
 
-    build.function.return_type = *result_type;
+    build.ordinary_return_type = *result_type;
+    auto transport = resolve_transport(declaration, *result_type,
+        TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
+    if (!transport) return std::unexpected(transport.error());
+    build.function.return_type = *transport;
+    if (!declaration.failure_types.empty()) {
+        const auto& alternatives = program.find(transport->class_type)->result_alternatives;
+        build.failure_types.assign(alternatives.begin() + 1, alternatives.end());
+    }
     build.function.parameters.reserve(parameter_list.types.size());
 
     usize parameter_offset = 0;
@@ -111,7 +129,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     for (usize index = 0; index < parameter_list.types.size(); ++index) {
         auto parameter_type = resolve_type(parameter_list.types[index],
-                                           TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class}, declaration.span);
+                                           TypeSubstitution{build.template_arguments, build.template_parameters, declaration.owner_class, build.mutabilities}, declaration.span);
         if (!parameter_type) {
             return std::unexpected(parameter_type.error());
         }
@@ -127,9 +145,14 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             instruction.span = declaration.span;
             instruction.parameter_index = index + parameter_offset;
             append_instruction(build, std::move(instruction));
-            auto local = allocate_local(build, parameter_name, *parameter_type, value, declaration.span);
-            if (!local) {
-                return std::unexpected(local.error());
+            if (reference_kind(parameter_list.types[index]) != frontend::Token::Kind::none) {
+                Type designated = *parameter_type;
+                --designated.pointer_depth;
+                designated.reference_access = 0;
+                build.scopes.back().push_back(LocalBinding{parameter_name, {}, value, designated, false, true, parameter_type->reference_access == 1});
+            } else {
+                auto local = allocate_local(build, parameter_name, *parameter_type, value, declaration.span);
+                if (!local) return std::unexpected(local.error());
             }
         }
     }
@@ -139,6 +162,36 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
         return {};
     }
 
+    if (declaration.kind == frontend::ast::decl::Function::Kind::Constructor && declaration.has_receiver) {
+        auto receiver = build.function.parameters.front().type;
+        --receiver.pointer_depth;
+        auto completed = complete_class(receiver, declaration.span);
+        if (!completed) return completed;
+        const auto fields = program.find(receiver.class_type)->fields;
+        auto self = context.expressions.emplace<frontend::ast::expr::Reference>(declaration.span,
+            frontend::ast::expr::Reference{sources.identifier_table().intern("this")});
+        for (const auto& field : fields) {
+            auto member = context.expressions.emplace<frontend::ast::expr::MemberAccess>(field.span,
+                frontend::ast::expr::MemberAccess{self, field.name});
+            auto location = lower_lvalue(build, member);
+            if (!location) return std::unexpected(location.error());
+            auto initializer = std::find_if(declaration.constructor_initializers.begin(), declaration.constructor_initializers.end(),
+                [&](const auto& entry) { return entry.member == field.name; });
+            auto value = initializer == declaration.constructor_initializers.end()
+                ? lower_value_initialization(build, field.type, field.span)
+                : lower_expression(build, initializer->expression, field.type);
+            if (!value) return std::unexpected(value.error());
+            if (!*value || build.value_types.at(*value) != field.type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, field.span, "invalid field initializer"});
+            Function::Instruction store{};
+            store.kind = Function::Instruction::Kind::Store;
+            store.type = field.type;
+            store.span = field.span;
+            store.arguments = {location->address, *value};
+            append_instruction(build, std::move(store));
+        }
+    }
+
     auto body = lower_statement(build, declaration.body);
     if (!body) {
         return body;
@@ -146,38 +199,11 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
 
     auto& exit_block = build.function.blocks.at(build.current_block.index());
     if (exit_block.terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
-        if (is_void_type(build.function.return_type)) {
-            exit_block.terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-            exit_block.terminator.span = declaration.span;
-            build.function.has_return = true;
-        } else {
-            const ClassDefinition* result_definition = program.find(build.function.return_type.class_type);
-            usize void_alternative = 0;
-            if (result_definition != nullptr && result_definition->result_type) {
-                while (void_alternative < result_definition->result_alternatives.size() &&
-                       !is_void_type(result_definition->result_alternatives[void_alternative])) {
-                    ++void_alternative;
-                }
-            }
-            if (result_definition == nullptr || !result_definition->result_type ||
-                void_alternative == result_definition->result_alternatives.size()) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
-                                                   "non-void function does not return a value"});
-            }
+        // A fall-through is an ordinary void return, including void union alternatives.
+        build.scopes.clear();
+        auto returned = lower_return(build, {}, declaration.span);
+        if (!returned) return returned;
 
-            const Value::ID result = make_value(build, build.function.return_type, declaration.span);
-            Function::Instruction instruction{};
-            instruction.kind = Function::Instruction::Kind::MakeResult;
-            instruction.result = result;
-            instruction.type = build.function.return_type;
-            instruction.result_alternative_index = void_alternative;
-            instruction.span = declaration.span;
-            append_instruction(build, std::move(instruction));
-            exit_block.terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-            exit_block.terminator.value = result;
-            exit_block.terminator.span = declaration.span;
-            build.function.has_return = true;
-        }
     }
 
 

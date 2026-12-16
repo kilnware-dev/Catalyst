@@ -13,6 +13,9 @@ void Call::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::arguments()), token(kind::punc_rparen)}});
     grammar.add({language_rules::arguments(), {}});
     grammar.add({language_rules::arguments(), {rule(language_rules::expression()), rule(language_rules::argument_tail())}});
+    grammar.add({language_rules::arguments(), {rule(language_rules::marked_argument()), rule(language_rules::argument_tail())}});
+    grammar.add({language_rules::marked_argument(), {token(kind::punc_at), rule(language_rules::reference())}});
+    grammar.add({language_rules::argument_tail(), {token(kind::punc_comma), rule(language_rules::marked_argument()), rule(language_rules::argument_tail())}});
     grammar.add({language_rules::argument_tail(), {}});
     grammar.add({language_rules::argument_tail(), {token(kind::punc_comma), rule(language_rules::expression()),
         rule(language_rules::argument_tail())}});

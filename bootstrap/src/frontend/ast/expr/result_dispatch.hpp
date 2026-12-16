@@ -10,7 +10,7 @@ namespace frontend::ast::expr {
 
 struct ResultDispatch {
     enum Kind : u08 { Alternative, Branches };
-    enum Action : u08 { Yield, Raise };
+    enum Action : u08 { Yield, Raise, Return };
 
     struct Branch {
         Type::ID type;

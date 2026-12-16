@@ -6,6 +6,7 @@
 #include "intermediate/statement_lowering.hpp"
 
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace intermediate {
@@ -18,11 +19,18 @@ struct FunctionBuild {
     };
 
     Function function;
+    Type ordinary_return_type;
+    std::vector<Type> failure_types;
+    SourceSpan failure_capture{};
+    std::unordered_set<Value::ID, Value::ID::Hash> raised_outcomes;
     std::vector<std::vector<LocalBinding>> scopes;
     std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;
     std::vector<frontend::ast::TemplateParameterList::Parameter> template_parameters;
     std::vector<instantiation::TemplateArgument> template_arguments;
     frontend::ast::decl::Class::ID owner_class;
+    std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
+    bool readonly_receiver{};
+    std::unordered_set<Value::ID, Value::ID::Hash> discardable_calls;
     u32 next_value{1};
     Function::BasicBlock::ID current_block;
     std::vector<LoopTargets> loop_targets;

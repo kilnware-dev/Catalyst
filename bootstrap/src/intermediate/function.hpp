@@ -17,7 +17,7 @@ struct Function {
     };
 
     struct Instruction {
-        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, Parameter, Call, Binary, Conversion,
+        enum class Kind : u08 { Integer, Boolean, NullPointer, String, ZeroInitialize, SizeOf, AlignOf, Parameter, Call, Binary, Conversion,
                                 Allocate, Load, Store, FieldAddress, PointerOffset, MakeResult,
                                 ResultAlternativeCheck, ResultPayload };
         enum class ConversionKind : u08 { Identity, NumericPromotion, Explicit };

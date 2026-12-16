@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -78,28 +79,17 @@ def run_case(compiler, case, work, timeout):
     result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
     context = f"command: {command!r}\n{details(result)}"
     if kind == "reject":
-        if result.returncode != 0 or b"state=ready code=1" not in result.stdout:
+        if result.returncode != 0 or b"Build failed" not in result.stdout:
             raise TestError(f"expected diagnostic failure from check\n{context}")
-        try:
-            text = result.stdout.decode("utf-8")
-            documents = []
-            for index, ch in enumerate(text):
-                if ch != "{": continue
-                try:
-                    obj, _ = json.JSONDecoder().raw_decode(text[index:])
-                    if isinstance(obj, dict) and isinstance(obj.get("diagnostics"), list): documents.append(obj)
-                except ValueError: pass
-            diagnostics = [d for obj in documents for d in obj["diagnostics"]]
-            if not all(isinstance(d, dict) and isinstance(d.get("severity"), str) and isinstance(d.get("code"), str) for d in diagnostics):
-                raise ValueError("invalid diagnostics array")
-        except (ValueError, KeyError, TypeError) as exc:
-            raise TestError(f"invalid structured diagnostics: {exc}\n{context}") from exc
-        errors = [d["code"] for d in diagnostics if d["severity"] == "error"]
-        if expected not in errors:
+        errors = re.findall(rb"error (CAT[0-9]+):", result.stdout)
+        if expected.encode() not in errors:
             raise TestError(f"expected diagnostic {expected!r}; got {errors!r}\n{context}")
         return
-    if result.returncode != 0 or b"state=ready code=0" not in result.stdout or not output.is_file():
+    generations = output.parent / ".generations"
+    products = list(generations.glob("artifact-*/" + output.name))
+    if result.returncode != 0 or b"Build succeeded" not in result.stdout or not products:
         raise TestError(f"compilation failed or produced no executable\n{context}")
+    output = max(products, key=lambda path: path.stat().st_mtime_ns)
     if kind == "run":
         result = execute([str(output)], work, timeout)
         context = f"command: {[str(output)]!r}\n{details(result)}"

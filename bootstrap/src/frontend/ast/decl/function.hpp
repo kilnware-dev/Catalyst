@@ -86,8 +86,10 @@ struct Function {
     std::vector<ConstructorInitializer> constructor_initializers;
     bool has_receiver{};
     bool receiver_mutable{};
+    bool receiver_deduced{};
     bool exported{};
     bool external{};
+    bool discardable{};
     std::string native_symbol;
     bool dynamic_import{};
     SourceSpan span;

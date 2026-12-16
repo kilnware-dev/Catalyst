@@ -1,7 +1,7 @@
-include "../../compiler/std/std.cb";
+include "../../../../std/main.cb";
 import <std>;
 
 fn main() -> i32 {
-    usize::to_string(123);
+    discard usize::to_string(123);
     return 0;
 }

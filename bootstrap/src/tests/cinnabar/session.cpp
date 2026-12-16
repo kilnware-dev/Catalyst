@@ -232,3 +232,47 @@ TEST_CASE("Compilation session lowers current revision before artifact request")
     REQUIRE(observed_ir == revised_ir);
     REQUIRE(!std::filesystem::exists(output));
 }
+
+TEST_CASE("Non-void results require explicit discard unless the outer expression permits it") {
+    using namespace driver;
+    TempProject fixture;
+    auto entry = fixture.dir / "main.cb";
+    const std::string declarations = R"(
+fn required() -> i32 { return 7; }
+fn optional() -> discard i32 { return 8; }
+fn nothing() {}
+extern "C" fn puts(char* text) -> discard i32;
+class Example {
+    fn required(this) -> i32 { return 1; }
+    fn optional(this) -> discard i32 { return 2; }
+}
+)";
+    fixture.write("main.cb", declarations + "fn main() -> i32 { return 0; }");
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = entry});
+    for (const std::string body : {
+        "discard required(); optional(); (optional()); nothing(); puts(\"ok\");",
+        "i32 x = 0; x = required(); ++x; for (x = 0; x < 2; ++x) {}",
+        "Example x; x.optional(); discard x.required();",
+        "for (optional(); false; optional()) {}"
+    }) {
+        INFO(body);
+        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        auto result = session.validate(json_diagnostics());
+        INFO(result.diagnostics);
+        REQUIRE(result.status == CompilationStatus::success);
+    }
+    for (const std::string body : {
+        "required();", "7;", "i32 x = 1; x;", "optional() + 1;",
+        "i32 x = 1; (x = 2) + 1;", "Example x; x.required();",
+        "for (required(); false; optional()) {}",
+        "for (i32 i = 0; i < 1; required()) {}"
+    }) {
+        INFO(body);
+        session.update_document(entry, declarations + "fn main() -> i32 { " + body + " return 0; }");
+        auto result = session.validate(json_diagnostics());
+        INFO(result.diagnostics);
+        REQUIRE(result.status == CompilationStatus::diagnostics_error);
+        REQUIRE(result.diagnostics.find("unused non-void result") != std::string::npos);
+    }
+}

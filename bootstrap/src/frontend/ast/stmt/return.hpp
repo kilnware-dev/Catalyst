@@ -13,6 +13,7 @@ namespace frontend::ast::stmt {
 
 struct Return {
     frontend::ast::Expression::ID expression;
+    bool raised{};
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
     static Statement::ID analyze(ast_builder& builder, const frontend::Match& match);

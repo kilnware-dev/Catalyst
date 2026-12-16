@@ -2,6 +2,8 @@
 #include "intermediate/ast_lowerer.hpp"
 
 #include "frontend/ast/decl/variable.hpp"
+#include "frontend/ast/expr/binary.hpp"
+#include "frontend/ast/expr/unary.hpp"
 #include "frontend/ast/stmt/block.hpp"
 #include "frontend/ast/stmt/declaration.hpp"
 #include "frontend/ast/stmt/return.hpp"
@@ -12,6 +14,192 @@
 #include "frontend/ast/stmt/loop_control.hpp"
 
 namespace intermediate {
+
+// Only the outermost expression grants implicit discard permission. The AST
+// already removes grouping parentheses; a nested marked call grants nothing.
+core::Result<void> ast_lowerer::lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression) {
+    auto value = lower_expression(build, expression);
+    if (!value) return std::unexpected(value.error());
+    if (!*value || is_void_type(build.value_types.at(*value))) return {};
+
+    using K = frontend::Token::Kind;
+    using namespace frontend::ast;
+    if (expression.kind == context.expressions.kind<expr::New>()) return {};
+    if (expression.kind == context.expressions.kind<expr::Call>() &&
+        build.discardable_calls.contains(*value)) return destroy_unused_value(build, *value, expression.span);
+    if (expression.kind == context.expressions.kind<expr::Unary>()) {
+        const auto op = context.expressions.get<expr::Unary>(expression).operation;
+        if (op == K::punc_plusplus || op == K::punc_minusminus) return {};
+    }
+    if (expression.kind == context.expressions.kind<expr::Binary>()) {
+        const auto op = context.expressions.get<expr::Binary>(expression).operation;
+        switch (op) {
+        case K::punc_equal: case K::punc_plusequal: case K::punc_minusequal:
+        case K::punc_starequal: case K::punc_slashequal: case K::punc_percentequal:
+        case K::punc_ampersandequal: case K::punc_pipeequal: case K::punc_caretequal:
+        case K::punc_lchevron_lchevron_equal: case K::punc_rchevron_rchevron_equal:
+            return {};
+        default: break;
+        }
+    }
+    return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
+        "unused non-void result; use 'discard' to explicitly ignore it"});
+}
+
+core::Result<void> ast_lowerer::emit_return(FunctionBuild& build, Value::ID value, SourceSpan span, usize failure_index) {
+    if (!build.failure_types.empty()) {
+        const auto wrapped = make_value(build, build.function.return_type, span);
+        Function::Instruction construct{};
+        construct.kind = Function::Instruction::Kind::MakeResult;
+        construct.result = wrapped;
+        construct.type = build.function.return_type;
+        construct.result_alternative_index = failure_index;
+        construct.span = span;
+        if (value) construct.arguments.push_back(value);
+        append_instruction(build, std::move(construct));
+        value = wrapped;
+    }
+    auto cleanup = lower_scope_destruction(build, 0, span);
+    if (!cleanup) return cleanup;
+    auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
+    terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
+    terminator.value = value;
+    terminator.span = span;
+    build.function.has_return = true;
+    return {};
+}
+
+core::Result<void> ast_lowerer::lower_raise(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    auto value = lower_expression(build, expression);
+    if (!value) return std::unexpected(value.error());
+    if (!*value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raise requires a payload"});
+    const auto type = build.value_types.at(*value);
+    const auto it = std::find(build.failure_types.begin(), build.failure_types.end(), type);
+    if (it == build.failure_types.end())
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "raised payload is not in the enclosing function failure set"});
+    return emit_return(build, *value, span, static_cast<usize>(it - build.failure_types.begin()) + 1);
+}
+
+core::Result<void> ast_lowerer::lower_return(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span) {
+    const ClassDefinition* result_definition = program.find(build.ordinary_return_type.class_type);
+    if (result_definition != nullptr && result_definition->result_type) {
+        const std::vector<Type> result_alternatives = result_definition->result_alternatives;
+        usize alternative_index = result_alternatives.size();
+        Value::ID operand{};
+
+        if (expression.kind && expression.index) {
+            // Prefer a reference alternative only for a matching designation. The
+            // ordinary value alternative is still selected by its semantic type.
+            Type reference_target{};
+            LValue designation{};
+            const bool has_reference_alternative = std::any_of(result_alternatives.begin(), result_alternatives.end(), [](Type type) { return type.reference_access != 0; });
+            if (has_reference_alternative && expression.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+                auto info = inspect_argument(build, expression);
+                if (!info) return std::unexpected(info.error());
+                designation = info->location;
+            } else if (has_reference_alternative && (expression.kind == context.expressions.kind<frontend::ast::expr::Subscript>() ||
+                       expression.kind == context.expressions.kind<frontend::ast::expr::MemberAccess>())) {
+                auto location = lower_lvalue(build, expression);
+                if (!location) return std::unexpected(location.error());
+                designation = *location;
+            }
+            if (designation.address) {
+                for (Type candidate : result_alternatives) {
+                    if (!candidate.reference_access) continue;
+                    Type designated = candidate;
+                    --designated.pointer_depth;
+                    designated.reference_access = 0;
+                    if (designated != designation.type || (designation.readonly && candidate.reference_access == 2)) continue;
+                    if (reference_target.reference_access)
+                        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, expression.span, "designation matches multiple reference result alternatives"});
+                    reference_target = candidate;
+                }
+            }
+            core::Result<Value::ID> value;
+            if (reference_target.reference_access) {
+                value = qualify_reference(build, designation.address, reference_target, expression.span);
+            } else if (designation.address) {
+                // A designation already evaluated above must not be evaluated again.
+                const auto loaded = make_value(build, designation.type, expression.span);
+                Function::Instruction load{};
+                load.kind = Function::Instruction::Kind::Load;
+                load.type = designation.type; load.result = loaded;
+                load.arguments = {designation.address}; load.span = expression.span;
+                append_instruction(build, std::move(load));
+                value = loaded;
+            } else {
+                value = lower_expression(build, expression);
+            }
+            if (!value) {
+                return std::unexpected(value.error());
+            }
+
+            const Type value_type = build.value_types.at(*value);
+            for (usize index = 0; index < result_alternatives.size(); ++index) {
+                if (result_alternatives[index] == value_type) {
+                    if (alternative_index != result_alternatives.size()) {
+                        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax,
+                            expression.span, "returned value matches multiple result alternatives"});
+                    }
+                    alternative_index = index;
+                }
+            }
+            operand = *value;
+        } else {
+            for (usize index = 0; index < result_alternatives.size(); ++index) {
+                if (is_void_type(result_alternatives[index])) {
+                    if (alternative_index != result_alternatives.size()) {
+                        return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
+                                                           "void matches multiple result alternatives"});
+                    }
+                    alternative_index = index;
+                }
+            }
+        }
+
+        if (alternative_index == result_alternatives.size()) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+                "returned value does not select an alternative of the function result type"});
+        }
+
+        const Value::ID result = make_value(build, build.ordinary_return_type, span);
+        Function::Instruction construct{};
+        construct.kind = Function::Instruction::Kind::MakeResult;
+        construct.result = result;
+        construct.type = build.ordinary_return_type;
+        construct.span = span;
+        construct.result_alternative_index = alternative_index;
+        if (operand) {
+            construct.arguments.push_back(operand);
+        }
+        append_instruction(build, std::move(construct));
+
+        return emit_return(build, result, span);
+    }
+
+    if (!expression.kind || !expression.index) {
+        if (!is_void_type(build.ordinary_return_type)) {
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "return value required here"});
+        }
+
+        return emit_return(build, {}, span);
+    }
+    if (is_void_type(build.ordinary_return_type)) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "void function cannot return a value"});
+    }
+
+    auto value = lower_expression(build, expression, build.ordinary_return_type);
+    if (!value) {
+        return std::unexpected(value.error());
+    }
+
+    const Type returned_type = build.value_types.at(*value);
+    if (returned_type != build.ordinary_return_type) {
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "returned value has the wrong type"});
+    }
+
+    return emit_return(build, *value, span);
+}
 
 core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::ast::Statement::ID statement_id) {
     const auto block_kind = context.statements.kind<frontend::ast::stmt::Block>();
@@ -36,11 +224,11 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
                                                "loop control statement is not inside a loop"});
         }
 
-        auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
         auto cleanup = lower_scope_destruction(build, build.loop_targets.back().scope_depth, statement_id.span);
         if (!cleanup) {
             return cleanup;
         }
+        auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
         terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
         terminator.target = statement_id.kind == break_kind
             ? build.loop_targets.back().break_target : build.loop_targets.back().continue_target;
@@ -84,111 +272,7 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
     }
     if (statement_id.kind == return_kind) {
         const auto& returned = context.statements.get<frontend::ast::stmt::Return>(statement_id);
-        const ClassDefinition* result_definition = program.find(build.function.return_type.class_type);
-        if (result_definition != nullptr && result_definition->result_type) {
-            const std::vector<Type> result_alternatives = result_definition->result_alternatives;
-            usize alternative_index = result_alternatives.size();
-            Value::ID operand{};
-
-            if (returned.expression.kind && returned.expression.index) {
-                auto value = lower_expression(build, returned.expression);
-                if (!value) {
-                    return std::unexpected(value.error());
-                }
-
-                const Type value_type = build.value_types.at(*value);
-                for (usize index = 0; index < result_alternatives.size(); ++index) {
-                    if (result_alternatives[index] == value_type) {
-                        if (alternative_index != result_alternatives.size()) {
-                            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax,
-                                returned.expression.span, "returned value matches multiple result alternatives"});
-                        }
-                        alternative_index = index;
-                    }
-                }
-                operand = *value;
-            } else {
-                for (usize index = 0; index < result_alternatives.size(); ++index) {
-                    if (is_void_type(result_alternatives[index])) {
-                        if (alternative_index != result_alternatives.size()) {
-                            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, statement_id.span,
-                                                               "void matches multiple result alternatives"});
-                        }
-                        alternative_index = index;
-                    }
-                }
-            }
-
-            if (alternative_index == result_alternatives.size()) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span,
-                    "returned value does not select an alternative of the function result type"});
-            }
-
-            const Value::ID result = make_value(build, build.function.return_type, statement_id.span);
-            Function::Instruction construct{};
-            construct.kind = Function::Instruction::Kind::MakeResult;
-            construct.result = result;
-            construct.type = build.function.return_type;
-            construct.span = statement_id.span;
-            construct.result_alternative_index = alternative_index;
-            if (operand) {
-                construct.arguments.push_back(operand);
-            }
-            append_instruction(build, std::move(construct));
-
-            auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
-            if (!cleanup) {
-                return cleanup;
-            }
-
-            build.function.has_return = true;
-            auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-            terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-            terminator.value = result;
-            terminator.span = statement_id.span;
-            return {};
-        }
-
-        if (!returned.expression.kind || !returned.expression.index) {
-            if (!is_void_type(build.function.return_type)) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span, "return value required here"});
-            }
-
-            auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
-            if (!cleanup) {
-                return cleanup;
-            }
-            build.function.has_return = true;
-            auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-            terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-            terminator.span = statement_id.span;
-            return {};
-        }
-        if (is_void_type(build.function.return_type)) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span, "void function cannot return a value"});
-        }
-
-        auto value = lower_expression(build, returned.expression, build.function.return_type);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-
-        const Type returned_type = build.value_types.at(*value);
-        if (returned_type != build.function.return_type) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, returned.expression.span, "returned value has the wrong type"});
-        }
-
-        auto cleanup = lower_scope_destruction(build, 0, statement_id.span);
-        if (!cleanup) {
-            return cleanup;
-        }
-
-        build.function.has_return = true;
-        auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-        terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-        terminator.value = *value;
-        terminator.span = statement_id.span;
-        return {};
+        return returned.raised ? lower_raise(build, returned.expression, statement_id.span) : lower_return(build, returned.expression, statement_id.span);
     }
     if (statement_id.kind == declaration_kind) {
         const auto& statement = context.statements.get<frontend::ast::stmt::Declaration>(statement_id);
@@ -207,18 +291,39 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
 
             expected_type = *resolved;
         }
+        if (expected_type.reference_access) {
+            if (!variable.initializer.kind || !variable.initializer.index || variable.has_constructor_initializer)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span, "reference requires an initializer"});
+            auto address = bind_reference(build, variable.initializer, expected_type);
+            if (!address) return std::unexpected(address.error());
+            Type designated = expected_type;
+            designated.reference_access = 0;
+            --designated.pointer_depth;
+            build.scopes.back().push_back(LocalBinding{variable.name, {}, *address, designated, false, true, expected_type.reference_access == 1});
+            return {};
+        }
         if (variable.has_constructor_initializer || !variable.initializer.kind || !variable.initializer.index) {
             if (expected_type == Type{}) {
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement_id.span,
                                                    "construction requires an explicit type"});
             }
-            return lower_object_construction(build, variable, expected_type, statement_id.span);
+            auto constructed = lower_object_construction(build, variable, expected_type, statement_id.span);
+            if (constructed && variable.type) {
+                if (const auto* syntax = type_syntax(variable.type); syntax && syntax->qualifier == frontend::Token::Kind::kw_const)
+                    build.scopes.back().back().readonly = true;
+            }
+            return constructed;
         }
 
         if (expected_type != Type{}) {
             const ClassDefinition* definition = program.find(expected_type.class_type);
-            if (definition != nullptr && definition->builtin_type == frontend::Token::Kind::none) {
-                return lower_object_construction(build, variable, expected_type, statement_id.span);
+            if (expected_type.pointer_depth == 0 && definition != nullptr && definition->builtin_type == frontend::Token::Kind::none) {
+                auto constructed = lower_object_construction(build, variable, expected_type, statement_id.span);
+            if (constructed && variable.type) {
+                if (const auto* syntax = type_syntax(variable.type); syntax && syntax->qualifier == frontend::Token::Kind::kw_const)
+                    build.scopes.back().back().readonly = true;
+            }
+            return constructed;
             }
         }
 
@@ -237,24 +342,31 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
         if (!local) {
             return std::unexpected(local.error());
         }
+        if (const auto* syntax = type_syntax(variable.type); syntax && syntax->qualifier == frontend::Token::Kind::kw_const)
+            build.scopes.back().back().readonly = true;
         return {};
     }
     if (statement_id.kind == expression_kind) {
         const auto& statement = context.statements.get<frontend::ast::stmt::Expression>(statement_id);
-        auto value = lower_expression(build, statement.expression);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-
-        return {};
+        return lower_unused_expression(build, statement.expression);
     }
     if (statement_id.kind == discard_kind) {
         const auto& statement = context.statements.get<frontend::ast::stmt::Discard>(statement_id);
+        if (statement.expression.kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+            const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(statement.expression);
+            if (unary.operation == frontend::Token::Kind::punc_dollar) {
+                auto source = relocate_location(build, unary.operand);
+                if (!source) return std::unexpected(source.error());
+                return destroy_object(build, source->type, source->address, statement.expression.span);
+            }
+        }
         auto value = lower_expression(build, statement.expression);
         if (!value) {
             return std::unexpected(value.error());
         }
-
+        if (statement.expression.kind == context.expressions.kind<frontend::ast::expr::Call>() ||
+            statement.expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>())
+            return destroy_unused_value(build, *value, statement.expression.span);
         return {};
     }
     if (statement_id.kind == conditional_kind) {

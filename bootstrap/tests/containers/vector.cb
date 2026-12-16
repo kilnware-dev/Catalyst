@@ -1,0 +1,32 @@
+include "../../../std/main.cb";
+import <std>;
+
+class Tracked {
+    fn Tracked(mut this) { this.value = 1; }
+    fn Tracked(mut this, Tracked$ source) {
+        this.value = source.value + 1;
+        clib::puts("move");
+    }
+    fn ~Tracked(this) {
+        clib::puts("destroy");
+    }
+    i32 value;
+}
+
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::vector<Tracked> items;
+    @items.reserve(1) ?? void;
+    discard @items.emplace_back() ?? (mut Tracked&);
+    @items.reserve(2) ?? void;
+    discard @items.emplace_back() ?? (mut Tracked&);
+    @items.pop_back();
+    @items.clear();
+    @items.clear();
+    discard @items.emplace_back() ?? (mut Tracked&);
+    clib::puts("done");
+}
+
+fn main() -> i32 {
+    discard exercise();
+    return 0;
+}

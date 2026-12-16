@@ -1,14 +1,23 @@
 include <std>;
-
 import <std>;
 
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::vector<std::string> strings;
+
+    std::string hello;
+    @hello.assign("Hello", 5) ?? void;
+    @strings.push_back($hello) ?? void;
+
+    std::string world;
+    @world.assign("World", 5) ?? void;
+    @strings.push_back($world) ?? void;
+
+    std::string text = strings.to_string() ?? std::string;    clib::puts(text.cstr());
+}
 
 fn main(i32 argc, char** argv) -> i32 {
-	clib::puts("input something");
-
-	i32 key = clib::getchar();
-
-	clib::putchar(key);
-	clib::puts("\n")
-	return 1;
+    exercise() ?? {
+        case void: return 0;
+        default: return 1;
+    };
 }

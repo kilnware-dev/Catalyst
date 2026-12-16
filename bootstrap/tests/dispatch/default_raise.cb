@@ -1,0 +1,18 @@
+fn operation(i32 which) ! i32 | bool {
+    if (which == 0) { return; }
+    if (which == 1) { raise 5; }
+    raise true;
+}
+fn forward(i32 which) ! i32 | bool {
+    operation(which) ?? { default err: raise err; };
+}
+fn check(i32 which) -> i32 {
+    forward(which) ?? { default err: return 1; };
+    return 0;
+}
+fn main() -> i32 {
+    if (check(0) != 0) { return 1; }
+    if (check(1) != 1) { return 2; }
+    if (check(2) != 1) { return 3; }
+    return 0;
+}

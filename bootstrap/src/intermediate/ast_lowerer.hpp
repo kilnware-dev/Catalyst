@@ -14,6 +14,7 @@
 #include "intermediate/type_resolution.hpp"
 
 #include <span>
+#include <optional>
 #include <vector>
 
 namespace intermediate {
@@ -46,6 +47,13 @@ private:
 
     Function::ID ensure_function_slot(intermediate::instantiation::InstanceRequest::ID request);
     core::Result<void> lower_instance(intermediate::instantiation::InstanceRequest::ID request);
+    core::Result<void> lower_unused_expression(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    core::Result<void> emit_return(FunctionBuild& build, Value::ID value, SourceSpan span, usize failure_index = 0);
+    core::Result<void> lower_raise(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);
+    core::Result<Type> resolve_transport(const frontend::ast::decl::Function& declaration, Type ordinary,
+        TypeSubstitution substitution, SourceSpan span);
+    core::Result<Value::ID> finish_call(FunctionBuild& build, Value::ID value, Type transport, Type ordinary, SourceSpan span);
+    core::Result<void> lower_return(FunctionBuild& build, frontend::ast::Expression::ID expression, SourceSpan span);
     core::Result<void> lower_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_for_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_while_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
@@ -62,17 +70,37 @@ private:
         const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span);
     core::Result<Value::ID> lower_result_payload(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
+    frontend::Token::Kind reference_kind(frontend::ast::Type::ID type) const;
+    core::Result<void> destroy_unused_value(FunctionBuild& build, Value::ID value, SourceSpan span);
+    core::Result<void> destroy_object(FunctionBuild& build, Type type, Value::ID address, SourceSpan span);
+    core::Result<void> move_object(FunctionBuild& build, Type type, Value::ID destination, Value::ID source, SourceSpan span);
+    core::Result<LValue> relocate_location(FunctionBuild& build, frontend::ast::Expression::ID operand);
+    core::Result<void> complete_class(Type type, SourceSpan span);
     core::Result<void> lower_scope_destruction(FunctionBuild& build, usize first_scope, SourceSpan span);
     core::Result<void> propagate_result_alternative(FunctionBuild& build, Value::ID result,
         Type result_type, usize alternative_index, SourceSpan span);
+    core::Result<Value::ID> lower_expression_raw(FunctionBuild& build, frontend::ast::Expression::ID expression, Type expected);
     core::Result<Value::ID> lower_expression(FunctionBuild& build, frontend::ast::Expression::ID expression,
                                              Type expected = Type{});
+    core::Result<std::optional<Value::ID>> lower_class_subscript(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<LValue> lower_lvalue(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<Value::ID> allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                            Value::ID initial_value, SourceSpan span);
+    struct CallArgument {
+        frontend::ast::Expression::ID expression;
+        LValue location;
+        bool marked{};
+    };
+    core::Result<CallArgument> inspect_argument(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    core::Result<std::vector<std::pair<IdentifierTable::Symbol, bool>>> deduce_mutabilities(
+        const frontend::ast::decl::Function& declaration, std::span<const CallArgument> arguments, bool mutable_receiver);
     core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
                                                                   const frontend::ast::expr::Call& call,
-                                                                  std::span<const Type> argument_types);
+                                                                  std::span<const Type> argument_types, std::span<const CallArgument> designations);
+    const frontend::ast::TypeSyntax* type_syntax(frontend::ast::Type::ID type) const;
+    core::Result<Type> resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
+    core::Result<Value::ID> bind_reference(FunctionBuild& build, frontend::ast::Expression::ID expression, Type target);
+    core::Result<Value::ID> qualify_reference(FunctionBuild& build, Value::ID value, Type target, SourceSpan span);
     core::Result<Type> resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan use_span);
     core::Result<Type> resolve_function_result(const frontend::ast::decl::Function& declaration,
         TypeSubstitution substitution, SourceSpan use_span);

@@ -58,6 +58,9 @@ struct TypeSyntax {
     Token::Kind builtin{Token::Kind::none};
     u32 pointer_depth{};
     std::vector<Type::ID> template_arguments;
+    Token::Kind reference_kind{Token::Kind::none};
+    Token::Kind qualifier{Token::Kind::none};
+    IdentifierTable::Symbol qualifier_source;
 };
 
 class TypeStorage {

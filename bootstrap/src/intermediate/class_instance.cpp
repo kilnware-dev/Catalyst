@@ -49,6 +49,7 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
         definition.fields.push_back({field.name, *type, field.span});
     }
 
+    definition.layout_complete = true;
     lowerer.program.classes.at(class_id.index()) = std::move(definition);
     return {};
 }

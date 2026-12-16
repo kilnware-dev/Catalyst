@@ -1,0 +1,8 @@
+fn operation() -> i32 | bool { return true; }
+fn forward() -> i32 {
+    operation() ?? {
+        case i32 value: return value;
+        default err: return err;
+    };
+}
+fn main() -> i32 { return forward(); }

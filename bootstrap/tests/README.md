@@ -30,3 +30,79 @@ reject = "CAT1000"
 The runner creates a separate `cinnabar.yaml` in each temporary working directory and starts `COMPILER MANIFEST`. It submits `build program` for positive cases or `check program` for rejection cases, then exits the live shell. Native outputs must appear in `.build/debug/program/`. Rejections require a ready diagnostic-error status and the expected structured diagnostic code. Diagnostic code stability remains a compatibility concern.
 
 The 25 cases under `simple/`, the template and import cases, and the existing hello-world case are provisional Crucible regression tests, not yet a normative Cinnabar conformance suite. The current specification leaves integer-literal type selection, executable entry-point behavior, and function-parameter scope open. Rejection codes are compatibility expectations taken from the archived compiler; the fresh compiler must adopt a stable diagnostic contract before these are portable across implementations. The hello-world case also uses C interoperability, which remains open in the specification. See [simple-test-plan.md](simple-test-plan.md) for the simple cases and [template-import-test-plan.md](template-import-test-plan.md) for template and source visibility coverage.
+
+### Container and discard regressions
+
+Apply compiler patches in numerical order, including 005 before 006.
+The root CMake project continues to configure the C++ bootstrap.
+
+Run the C++ session tests through CTest and the executable suite with:
+
+```text
+python bootstrap/tests/run.py --compiler <path-to-crucible>
+python bootstrap/tests/run.py --compiler <path-to-crucible> --test stdlib_vector_lifetime
+```
+
+The runner recognizes the console diagnostics and immutable executable
+generations introduced by patches 002 and 004.
+
+The new containers use ordinary tagged result alternatives for allocation
+failure and overflow. Callers must consume the result (e.g. `?? void` in a
+function that returns the matching error alternatives), or explicitly discard
+it. The empty string has a live zero code unit, and vector spare capacity does
+not contain live elements. Pointers returned by `data`, `cstr` and `at` are
+non-owning and can be invalidated by storage growth.
+
+**Bootstrap scope:** this is not full reference/lifetime conformance yet.
+In particular, function parameter packs are open in the normative specification,
+so `emplace_back` currently default-constructs and returns a mutable reference.
+`push_back` accepts an owning value and move-constructs directly. General
+variadic emplacement and constructors which raise failures are not supplied
+by these patches. The string uses default construction followed by fallible
+`assign`/`append` (or `clone`/`concat`), rather than the previous fallible
+constructors. Named `at` replaces reliance on the bootstrap's unimplemented
+overloaded subscript lowering. There is no implicit shallow copy operation.
+Allocator alignment still follows the underlying C allocator and supported
+host ABI; explicitly over-aligned types are outside the bootstrap subset.
+
+### Mutability and result dispatch (008)
+
+The bootstrap now distinguishes ordinary immutable and mutable references from
+raw pointers in its semantic IR. `auto this` and independently deduced reference
+parameters specialize on the call's requested access; dependent qualifiers are
+substituted before checking the body. `at` returns a borrowed reference or an
+ordinary `out_of_range` alternative; overloaded subscripting instead raises
+`out_of_range`. A raised call transports its normal result separately from its
+failure alternatives, and compound dispatch handles those failures only.
+
+The new cases cover independent and dependent qualifiers, immutable writes and
+upgrades, default instantiation and coverage, normal/raised returns, container
+reference aliasing and checked subscripting, and the parenthesized abbreviated
+dispatch syntax introduced by the normative specification.
+
+Bootstrap restrictions remain: marked ordinary arguments and overloaded
+subscript receivers currently require named local designations. Pointer
+qualification and general reference escape/lifetime checking are incomplete.
+Dispatch supports direct return, raise and valueless yield branches, not general
+branch blocks or value-yield merges. Constructor failure cleanup and inferred
+effective failure sets are not implemented here; raised failures propagate
+through explicitly declared ordinary function failure sets.
+
+### Standard library formatting (009)
+
+`std::to_string` accepts typed integer values, booleans, and addressable objects
+with a suitable immutable `to_string()` member returning `std::string` plus the
+allocation/overflow alternatives. The generic adapter borrows its argument.
+`usize::to_string` remains available. The decimal formatter handles zero and
+signed minima without signed overflow; it visits decimal places without a
+runtime 128-bit division. Strings are quoted and escape quotes, backslashes,
+NUL, backspace, tab, newline, form feed, and carriage return. Vectors delimit
+their elements with comma-space and recursively invoke the same formatter,
+including for nested vectors. Allocation failures propagate through the result.
+
+The suite covers mixed integer widths, boundary values, empty containers,
+escaping, composition, and calls with more than two arguments. This is a
+printable representation, not a JSON serializer. Floating-point formatting,
+wide-to-narrow string conversion and a checked concept constraint remain
+unsupported in this bootstrap. Numeric literals with multiple viable overloads
+require an explicit conversion or a typed variable.

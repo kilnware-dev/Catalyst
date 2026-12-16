@@ -1,4 +1,5 @@
 #include "intermediate/ast_lowerer.hpp"
+#include "frontend/ast/expr/unary.hpp"
 
 #include "frontend/ast/decl/class.hpp"
 #include "frontend/ast/decl/function.hpp"
@@ -87,6 +88,8 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     }
 
     const auto& constructor = functions.at(constructors.front().index());
+    if (!constructor.body.kind)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
     const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
     if (!constructor_parameters.empty()) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
@@ -213,6 +216,8 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
 
     const frontend::ast::decl::Function::ID constructor_id = constructors.front();
     const frontend::ast::decl::Function& constructor = functions.at(constructor_id.index());
+    if (!constructor.body.kind)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
     Type address_type = type;
     ++address_type.pointer_depth;
     const Value::ID address = make_value(build, address_type, span);
@@ -280,7 +285,20 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
                                            "placement construction requires an object type"});
     }
 
-    if (definition->builtin_type != frontend::Token::Kind::none) {
+    if (construction.arguments.size() == 1 &&
+        construction.arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+        const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(construction.arguments.front());
+        if (unary.operation == frontend::Token::Kind::punc_dollar) {
+            auto source = relocate_location(build, unary.operand);
+            if (!source) return std::unexpected(source.error());
+            if (source->type != *type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "relocation requires matching object types"});
+            auto moved = move_object(build, *type, *storage, source->address, span);
+            if (!moved) return std::unexpected(moved.error());
+            return *storage;
+        }
+    }
+    if (type->pointer_depth || definition->builtin_type != frontend::Token::Kind::none) {
         if (construction.arguments.size() > 1) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                                "built-in value construction accepts at most one argument"});
@@ -342,6 +360,11 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
 
     const frontend::ast::decl::Function::ID constructor_id = constructors.front();
     const frontend::ast::decl::Function& constructor = functions.at(constructor_id.index());
+    if (!constructor.body.kind)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
+    if (!constructor.failure_types.empty() || constructor.return_alternatives.size() > 1)
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                                           "fallible placement construction is not implemented yet"});
     const usize class_index = definition->declaration.index.index();
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     const frontend::ast::decl::Class& owner = classes.at(class_index);
@@ -392,6 +415,12 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
 
 core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     const frontend::ast::expr::Call& call_expression, SourceSpan span) {
+    auto receiver_info = inspect_argument(build, call_expression.receiver);
+    if (!receiver_info) return std::unexpected(receiver_info.error());
+    if (call_expression.mutable_receiver && (receiver_info->location.readonly ||
+        (build.readonly_receiver && call_expression.receiver.kind == context.expressions.kind<frontend::ast::expr::Reference>() &&
+         sources.identifier_table().find(context.expressions.get<frontend::ast::expr::Reference>(call_expression.receiver).name) == "this")))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "mutable call on immutable receiver"});
     auto receiver_value = lower_expression(build, call_expression.receiver);
     if (!receiver_value) {
         return std::unexpected(receiver_value.error());
@@ -452,18 +481,30 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     struct MethodCandidate {
         frontend::ast::decl::Function::ID declaration;
         std::vector<Type> parameter_types;
+        std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
     };
 
     std::vector<Value::ID> argument_values(call_arguments.size());
     std::vector<Type> argument_types(call_arguments.size());
+    std::vector<Value::ID> argument_addresses(call_arguments.size());
+    std::vector<CallArgument> designations;
     std::vector<bool> deferred_arguments(call_arguments.size());
     for (usize index = 0; index < call_arguments.size(); ++index) {
-        const auto argument = call_arguments[index];
+        auto info = inspect_argument(build, call_arguments[index]);
+        if (!info) return std::unexpected(info.error());
+        designations.push_back(*info);
+        const auto argument = info->expression;
         if (argument.kind == integer_kind || argument.kind == nullptr_kind) {
             deferred_arguments[index] = true;
             continue;
         }
 
+        if (argument.kind == context.expressions.kind<frontend::ast::expr::Reference>()) {
+            const auto& ref = context.expressions.get<frontend::ast::expr::Reference>(argument);
+            for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() && !argument_addresses[index]; ++scope)
+                for (auto& binding : *scope)
+                    if (binding.name == ref.name) { argument_addresses[index] = binding.address; break; }
+        }
         auto value = lower_expression(build, argument);
         if (!value) {
             return std::unexpected(value.error());
@@ -490,7 +531,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         if (!method.has_receiver ||
             method.kind == frontend::ast::decl::Function::Kind::Constructor ||
             method.kind == frontend::ast::decl::Function::Kind::Destructor ||
-            (method.receiver_mutable && !call_expression.mutable_receiver)) {
+            (!method.receiver_deduced && method.receiver_mutable != call_expression.mutable_receiver)) {
             continue;
         }
         ++receiver_method_count;
@@ -508,9 +549,14 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
 
         MethodCandidate candidate{};
         candidate.declaration = method_id;
+        auto mutabilities = deduce_mutabilities(method, designations, call_expression.mutable_receiver);
+        if (!mutabilities) continue;
+        candidate.mutabilities = std::move(*mutabilities);
+        auto substitution = owner_substitution;
+        substitution.mutabilities = candidate.mutabilities;
         bool matches = true;
         for (usize index = 0; index < parameters.types.size(); ++index) {
-            auto parameter_type = resolve_type(parameters.types[index], owner_substitution, method.span);
+            auto parameter_type = resolve_type(parameters.types[index], substitution, method.span);
             if (!parameter_type) {
                 return std::unexpected(parameter_type.error());
             }
@@ -521,6 +567,11 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
                 if (call_arguments[index].kind == nullptr_kind && parameter_type->pointer_depth == 0) {
                     matches = false;
                 }
+            } else if (reference_kind(parameters.types[index]) == frontend::Token::Kind::punc_ampersand) {
+                Type address_type = argument_types[index];
+                ++address_type.pointer_depth;
+                address_type.reference_access = parameter_type->reference_access;
+                if (!argument_addresses[index] || address_type != *parameter_type) matches = false;
             } else if (argument_types[index] != *parameter_type) {
                 matches = false;
             }
@@ -567,6 +618,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     }
 
     MethodCandidate selected = std::move(candidates.front());
+    const auto& selected_types = context.parameter_lists.at(function(selected.declaration).parameters.index()).types;
     for (usize index = 0; index < call_arguments.size(); ++index) {
         if (deferred_arguments[index]) {
             auto value = lower_expression(build, call_arguments[index], selected.parameter_types[index]);
@@ -574,6 +626,10 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
                 return std::unexpected(value.error());
             }
             argument_values[index] = *value;
+        } else if (reference_kind(selected_types[index]) == frontend::Token::Kind::punc_ampersand) {
+            auto reference = qualify_reference(build, argument_addresses[index], selected.parameter_types[index], call_arguments[index].span);
+            if (!reference) return reference;
+            argument_values[index] = *reference;
         }
     }
 
@@ -586,29 +642,34 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     function_key.declaration = {context.declarations.kind<frontend::ast::decl::Function>(),
         frontend::ast::Declaration::Index{static_cast<u32>(selected.declaration.index() + 1)}};
     function_key.owner_arguments = receiver_class->template_arguments;
+    function_key.mutabilities = selected.mutabilities;
     function_key.definition_lookup = {selected_method.span.file, selected_method.span.offset};
     const auto [function_request, inserted] = instantiator.request(std::move(function_key));
     static_cast<void>(inserted);
 
     auto result_type = resolve_function_result(selected_method,
-        TypeSubstitution{result_arguments, result_parameters, owner.id}, selected_method.span);
+        TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, selected_method.span);
     if (!result_type) {
         return std::unexpected(result_type.error());
     }
 
-    const Value::ID result = is_void_type(*result_type)
-        ? Value::ID{} : make_value(build, *result_type, span);
+    auto transport = resolve_transport(selected_method, *result_type,
+        TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, span);
+    if (!transport) return std::unexpected(transport.error());
+    const Value::ID result = is_void_type(*transport)
+        ? Value::ID{} : make_value(build, *transport, span);
     Function::Instruction instruction{};
     instruction.kind = Function::Instruction::Kind::Call;
     instruction.result = result;
-    instruction.type = *result_type;
+    instruction.type = *transport;
     instruction.span = span;
     instruction.callee = ensure_function_slot(function_request);
+    if (result && selected_method.discardable) build.discardable_calls.insert(result);
     instruction.arguments.reserve(argument_values.size() + 1);
     instruction.arguments.push_back(receiver_argument);
     instruction.arguments.insert(instruction.arguments.end(), argument_values.begin(), argument_values.end());
     append_instruction(build, std::move(instruction));
-    return result;
+    return finish_call(build, result, *transport, *result_type, span);
 }
 
 core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
@@ -633,6 +694,12 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         allocation.operand_type = type;
         allocation.span = span;
         append_instruction(build, std::move(allocation));
+        auto initial = lower_value_initialization(build, type, span);
+        if (!initial) return std::unexpected(initial.error());
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = type; store.span = span; store.arguments = {address, *initial};
+        append_instruction(build, std::move(store));
         build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
         return {};
     }
@@ -658,6 +725,12 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         allocation.operand_type = type;
         allocation.span = span;
         append_instruction(build, std::move(allocation));
+        auto initial = lower_value_initialization(build, type, span);
+        if (!initial) return std::unexpected(initial.error());
+        Function::Instruction store{};
+        store.kind = Function::Instruction::Kind::Store;
+        store.type = type; store.span = span; store.arguments = {address, *initial};
+        append_instruction(build, std::move(store));
         build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
         return {};
     }
@@ -674,9 +747,23 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     }
     const auto& declaration = class_declarations[class_index];
 
+    if (constructor_arguments.size() == 1 &&
+        constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::Unary>()) {
+        const auto& unary = context.expressions.get<frontend::ast::expr::Unary>(constructor_arguments.front());
+        if (unary.operation == frontend::Token::Kind::punc_dollar) {
+            auto value = lower_expression(build, constructor_arguments.front(), type);
+            if (!value) return std::unexpected(value.error());
+            if (build.value_types.at(*value) != type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "moved initializer has wrong type"});
+            auto local = allocate_local(build, variable.name, type, *value, span);
+            if (!local) return std::unexpected(local.error());
+            return {};
+        }
+    }
     Value::ID elided_value{};
     const auto call_kind = context.expressions.kind<frontend::ast::expr::Call>();
-    if (constructor_arguments.size() == 1 && constructor_arguments.front().kind == call_kind) {
+    if (constructor_arguments.size() == 1 && (constructor_arguments.front().kind == call_kind ||
+         constructor_arguments.front().kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>())) {
         auto value = lower_expression(build, constructor_arguments.front());
         if (!value) {
             return std::unexpected(value.error());
@@ -724,6 +811,8 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     }
 
     const auto& constructor = functions.at(constructors.front().index());
+    if (!constructor.body.kind)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
     const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
     if (!constructor_parameters.empty()) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,

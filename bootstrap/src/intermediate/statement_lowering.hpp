@@ -11,6 +11,8 @@ struct LocalBinding {
     Value::ID address;
     Type type;
     bool relocated{};
+    bool borrowed{};
+    bool readonly{};
 };
 
 } // namespace intermediate

@@ -11,6 +11,7 @@ struct TypeSubstitution {
     std::span<const instantiation::TemplateArgument> arguments;
     std::span<const frontend::ast::TemplateParameterList::Parameter> parameters;
     frontend::ast::decl::Class::ID owner_class;
+    std::span<const std::pair<IdentifierTable::Symbol, bool>> mutabilities;
 };
 
 } // namespace intermediate

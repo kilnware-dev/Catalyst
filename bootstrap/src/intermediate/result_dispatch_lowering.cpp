@@ -33,7 +33,7 @@ core::Result<Value::ID> ast_lowerer::lower_result_payload(FunctionBuild& build, 
 core::Result<void> ast_lowerer::propagate_result_alternative(FunctionBuild& build, Value::ID result,
     Type result_type, usize alternative_index, SourceSpan span) {
     const ClassDefinition* source_definition = program.find(result_type.class_type);
-    const ClassDefinition* function_result = program.find(build.function.return_type.class_type);
+    const ClassDefinition* function_result = program.find(build.ordinary_return_type.class_type);
     if (source_definition == nullptr || function_result == nullptr || !source_definition->result_type ||
         !function_result->result_type || alternative_index >= source_definition->result_alternatives.size()) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
@@ -62,11 +62,11 @@ core::Result<void> ast_lowerer::propagate_result_alternative(FunctionBuild& buil
         return std::unexpected(payload.error());
     }
 
-    const Value::ID wrapped = make_value(build, build.function.return_type, span);
+    const Value::ID wrapped = make_value(build, build.ordinary_return_type, span);
     Function::Instruction construct{};
     construct.kind = Function::Instruction::Kind::MakeResult;
     construct.result = wrapped;
-    construct.type = build.function.return_type;
+    construct.type = build.ordinary_return_type;
     construct.result_alternative_index = destination_index;
     construct.span = span;
     if (*payload) {
@@ -74,21 +74,68 @@ core::Result<void> ast_lowerer::propagate_result_alternative(FunctionBuild& buil
     }
     append_instruction(build, std::move(construct));
 
-    Function::BasicBlock::Terminator& terminator = build.function.blocks.at(build.current_block.index()).terminator;
-    terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-    terminator.value = wrapped;
-    terminator.span = span;
-    build.function.has_return = true;
-    return {};
+    return emit_return(build, wrapped, span);
+}
+
+
+core::Result<Value::ID> ast_lowerer::finish_call(FunctionBuild& build, Value::ID value, Type transport, Type ordinary, SourceSpan span) {
+    if (transport == ordinary) return value;
+    if (build.failure_capture.file == span.file && build.failure_capture.offset == span.offset &&
+        build.failure_capture.length == span.length) {
+        build.raised_outcomes.insert(value);
+        return value;
+    }
+    const auto alternatives = program.find(transport.class_type)->result_alternatives;
+    for (usize index = 1; index < alternatives.size(); ++index) {
+        if (std::find(build.failure_types.begin(), build.failure_types.end(), alternatives[index]) == build.failure_types.end())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "unhandled raised failure requires compound dispatch or a declared failure type"});
+    }
+    const auto origin = build.current_block;
+    const auto success = add_block(build);
+    build.current_block = origin;
+    for (usize index = 1; index < alternatives.size(); ++index) {
+        const auto test = build.current_block;
+        const auto matched = add_block(build);
+        const auto next = index + 1 == alternatives.size() ? success : add_block(build);
+        build.current_block = test;
+        const auto condition = make_value(build, builtin_type(frontend::Token::Kind::kw_bool), span);
+        Function::Instruction check{};
+        check.kind = Function::Instruction::Kind::ResultAlternativeCheck;
+        check.result = condition;
+        check.type = builtin_type(frontend::Token::Kind::kw_bool);
+        check.operand_type = transport;
+        check.result_alternative_index = index;
+        check.arguments = {value};
+        check.span = span;
+        append_instruction(build, std::move(check));
+        build.function.blocks.at(test.index()).terminator = Function::BasicBlock::Terminator{
+            .kind = Function::BasicBlock::Terminator::Kind::ConditionalBranch, .condition = condition,
+            .target = matched, .alternate_target = next, .span = span};
+        build.current_block = matched;
+        auto payload = lower_result_payload(build, value, transport, index, span);
+        if (!payload) return payload;
+        auto dest = std::find(build.failure_types.begin(), build.failure_types.end(), alternatives[index]);
+        auto propagated = emit_return(build, *payload, span, static_cast<usize>(dest - build.failure_types.begin()) + 1);
+        if (!propagated) return std::unexpected(propagated.error());
+        build.current_block = next;
+    }
+    build.current_block = success;
+    build.function.has_return = false;
+    return lower_result_payload(build, value, transport, 0, span);
 }
 
 core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
     const frontend::ast::expr::ResultDispatch& dispatch, SourceSpan span) {
+    const auto saved_capture = build.failure_capture;
+    build.failure_capture = dispatch.operand.span;
     auto result = lower_expression(build, dispatch.operand);
+    build.failure_capture = saved_capture;
     if (!result) {
         return std::unexpected(result.error());
     }
 
+    if (!*result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "dispatch operand has no result"});
+    const bool failure = build.raised_outcomes.erase(*result) != 0;
     const Type source_type = build.value_types.at(*result);
     const ClassDefinition* source_definition = program.find(source_type.class_type);
     if (source_type.pointer_depth != 0 || source_definition == nullptr || !source_definition->result_type) {
@@ -107,6 +154,7 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
     build.current_block = origin;
 
     if (dispatch.kind == frontend::ast::expr::ResultDispatch::Alternative) {
+        if (failure) return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "raised failures require compound dispatch"});
         auto target = resolve_type(dispatch.target,
             TypeSubstitution{build.template_arguments, build.template_parameters, build.owner_class}, span);
         if (!target) {
@@ -182,16 +230,22 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         }
 
         build.current_block = continuation;
+        build.function.has_return = false;
         return lower_result_payload(build, *result, source_type, target_index, span);
     }
 
-    if (dispatch.branches.size() != alternatives.size()) {
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                           "result dispatch must handle every alternative exactly once"});
-    }
-
-    std::vector<usize> branch_for_alternative(alternatives.size(), dispatch.branches.size());
+    const usize missing = dispatch.branches.size();
+    usize default_index = missing;
+    bool reaches_continuation = failure;
+    std::vector<usize> branch_for_alternative(alternatives.size(), missing);
     for (usize branch_index = 0; branch_index < dispatch.branches.size(); ++branch_index) {
+        if (!dispatch.branches[branch_index].type) {
+            if (default_index != missing)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, dispatch.branches[branch_index].span,
+                    "duplicate default result dispatch branch"});
+            default_index = branch_index;
+            continue;
+        }
         auto branch_type = resolve_type(dispatch.branches[branch_index].type,
             TypeSubstitution{build.template_arguments, build.template_parameters, build.owner_class},
             dispatch.branches[branch_index].span);
@@ -200,7 +254,7 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         }
 
         usize alternative_index = alternatives.size();
-        for (usize index = 0; index < alternatives.size(); ++index) {
+        for (usize index = failure ? 1 : 0; index < alternatives.size(); ++index) {
             if (alternatives[index] == *branch_type) {
                 alternative_index = index;
                 break;
@@ -214,8 +268,8 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
     }
 
     for (usize alternative_index = 0; alternative_index < alternatives.size(); ++alternative_index) {
-        const usize branch_index = branch_for_alternative[alternative_index];
-        if (branch_index == dispatch.branches.size()) {
+        const usize branch_index = branch_for_alternative[alternative_index] == missing ? default_index : branch_for_alternative[alternative_index];
+        if (!(failure && alternative_index == 0) && branch_index == dispatch.branches.size()) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
                                                "result dispatch is missing an alternative"});
         }
@@ -245,70 +299,63 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         }
 
         build.current_block = matched;
+        if (failure && alternative_index == 0) {
+            build.function.blocks.at(matched.index()).terminator = Function::BasicBlock::Terminator{
+                .kind = Function::BasicBlock::Terminator::Kind::Branch, .target = continuation, .span = span};
+            build.current_block = next;
+            continue;
+        }
         const auto& branch_syntax = dispatch.branches[branch_index];
         auto payload = lower_result_payload(build, *result, source_type, alternative_index, branch_syntax.span);
         if (!payload) {
             return std::unexpected(payload.error());
         }
+        if (branch_syntax.name && !*payload) return std::unexpected(core::Error{core::ErrorCode::SemanticError, branch_syntax.span, "cannot bind a void dispatch alternative"});
+        const auto outer_scopes = build.scopes;
         build.scopes.emplace_back();
         if (branch_syntax.name && *payload) {
-            build.scopes.back().push_back(LocalBinding{branch_syntax.name, *payload, {}, alternatives[alternative_index]});
+            Type payload_type = alternatives[alternative_index];
+            if (payload_type.reference_access) {
+                bool readonly = payload_type.reference_access == 1;
+                payload_type.reference_access = 0;
+                --payload_type.pointer_depth;
+                build.scopes.back().push_back(LocalBinding{branch_syntax.name, {}, *payload, payload_type, false, true, readonly});
+            } else {
+                build.scopes.back().push_back(LocalBinding{branch_syntax.name, *payload, {}, payload_type, false, true});
+            }
         }
 
-        if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Raise) {
-            auto raised = lower_expression(build, branch_syntax.expression);
-            if (!raised) {
-                return std::unexpected(raised.error());
-            }
-
-            const Type raised_type = build.value_types.at(*raised);
-            const ClassDefinition* destination = program.find(build.function.return_type.class_type);
-            usize destination_index = destination == nullptr ? 0 : destination->result_alternatives.size();
-            if (destination != nullptr && destination->result_type) {
-                for (usize index = 0; index < destination->result_alternatives.size(); ++index) {
-                    if (destination->result_alternatives[index] == raised_type) {
-                        destination_index = index;
-                        break;
-                    }
-                }
-            }
-            if (destination == nullptr || !destination->result_type ||
-                destination_index >= destination->result_alternatives.size()) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, branch_syntax.span,
-                                                   "raised value is not an alternative of the function result"});
-            }
-
-            const Value::ID wrapped = make_value(build, build.function.return_type, branch_syntax.span);
-            Function::Instruction construct{};
-            construct.kind = Function::Instruction::Kind::MakeResult;
-            construct.result = wrapped;
-            construct.type = build.function.return_type;
-            construct.result_alternative_index = destination_index;
-            construct.arguments.push_back(*raised);
-            construct.span = branch_syntax.span;
-            append_instruction(build, std::move(construct));
-            Function::BasicBlock::Terminator& terminator = build.function.blocks.at(matched.index()).terminator;
-            terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
-            terminator.value = wrapped;
-            terminator.span = branch_syntax.span;
-            build.function.has_return = true;
+        if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Return) {
+            auto returned = lower_return(build, branch_syntax.expression, branch_syntax.span);
+            if (!returned) return std::unexpected(returned.error());
+        } else if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Raise) {
+            auto raised = lower_raise(build, branch_syntax.expression, branch_syntax.span);
+            if (!raised) return std::unexpected(raised.error());
         } else {
-            if (branch_syntax.expression.kind || !is_void_type(alternatives[alternative_index])) {
+            if (branch_syntax.expression.kind || (failure && !is_void_type(alternatives.front()))) {
                 return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, branch_syntax.span,
                     "dispatch yield values require a merge value; only yield of void is supported"});
             }
-            Function::BasicBlock::Terminator& terminator = build.function.blocks.at(matched.index()).terminator;
+            reaches_continuation = true;
+            Function::BasicBlock::Terminator& terminator = build.function.blocks.at(build.current_block.index()).terminator;
             terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
             terminator.target = continuation;
             terminator.span = branch_syntax.span;
         }
-        build.scopes.pop_back();
+        build.scopes = outer_scopes;
         if (has_following_alternative) {
             build.current_block = next;
         }
     }
 
     build.current_block = continuation;
+    build.function.has_return = !reaches_continuation;
+    if (!reaches_continuation) {
+        auto& terminator = build.function.blocks.at(continuation.index()).terminator;
+        terminator.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
+        terminator.span = span;
+    }
+    if (failure) return lower_result_payload(build, *result, source_type, 0, span);
     return Value::ID{};
 }
 

@@ -139,6 +139,11 @@ core::Result<Program> ast_lowerer::lower() {
         if (!parameters.empty()) {
             continue;
         }
+        const auto& parameter_types = context.parameter_lists.at(declaration.parameters.index()).types;
+        if (std::any_of(parameter_types.begin(), parameter_types.end(), [&](auto type) {
+            const auto* syntax = type_syntax(type);
+            return syntax && syntax->qualifier == frontend::Token::Kind::kw_auto;
+        })) continue;
 
         InstanceKey key{};
         key.declaration = {function_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}};

@@ -7,6 +7,7 @@ namespace intermediate {
 struct LValue {
     Value::ID address;
     Type type;
+    bool readonly{};
 };
 
 } // namespace intermediate

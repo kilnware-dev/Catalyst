@@ -34,6 +34,9 @@ void Class::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::operator_function(), {token(kind::kw_fn), token(kind::kw_operator), token(kind::punc_lbracket),
         token(kind::punc_rbracket), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
         rule(language_rules::return_type()), rule(language_rules::block())}});
+    grammar.add({language_rules::operator_function(), {token(kind::kw_fn), token(kind::kw_operator), token(kind::punc_lbracket),
+        token(kind::punc_rbracket), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::function_result_type()), rule(language_rules::function_failure()), rule(language_rules::block())}});
     for (kind operation : {kind::punc_plus, kind::punc_minus, kind::punc_star, kind::punc_slash, kind::punc_percent,
                            kind::punc_equalequal, kind::punc_exclamationequal, kind::punc_lchevron, kind::punc_rchevron,
                            kind::punc_lchevron_equal, kind::punc_rchevron_equal, kind::punc_equal}) {

@@ -34,12 +34,14 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::translation_unit(), {rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {}});
     grammar.add({language_rules::declarations(), {rule(language_rules::function()), rule(language_rules::declarations())}});
+    grammar.add({language_rules::declarations(), {rule(language_rules::fallible_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::foreign_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::class_declaration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::type_alias()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::namespace_declaration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::module_declaration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::function()), rule(language_rules::declarations())}});
+    grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::fallible_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::foreign_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::class_declaration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::type_alias()), rule(language_rules::declarations())}});
@@ -87,6 +89,8 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::result_dispatch(), {rule(language_rules::primary_expression()), token(kind::punc_questionquestion),
         rule(language_rules::type())}});
     grammar.add({language_rules::result_dispatch(), {rule(language_rules::primary_expression()), token(kind::punc_questionquestion),
+        token(kind::punc_lparen), rule(language_rules::type()), token(kind::punc_rparen)}});
+    grammar.add({language_rules::result_dispatch(), {rule(language_rules::primary_expression()), token(kind::punc_questionquestion),
         token(kind::punc_lbrace), rule(language_rules::dispatch_branches()), token(kind::punc_rbrace)}});
     grammar.add({language_rules::dispatch_branches(), {rule(language_rules::dispatch_branch())}});
     grammar.add({language_rules::dispatch_branches(), {rule(language_rules::dispatch_branch()), rule(language_rules::dispatch_branches())}});
@@ -95,6 +99,7 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::dispatch_branch(), {token(kind::kw_case), rule(language_rules::type()), token(kind::punc_colon),
         rule(language_rules::statement())}});
     grammar.add({language_rules::dispatch_branch(), {token(kind::kw_default), token(kind::punc_colon), rule(language_rules::statement())}});
+    grammar.add({language_rules::dispatch_branch(), {token(kind::kw_default), token(kind::identifier), token(kind::punc_colon), rule(language_rules::statement())}});
 
     TemplateParameterList::register_grammar(grammar);
     decl::Function::register_grammar(grammar);

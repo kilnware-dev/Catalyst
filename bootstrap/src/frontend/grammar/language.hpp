@@ -85,6 +85,7 @@ struct language_rules {
     static Rule::ID class_terminator() { return Rule::ID{78}; }
     static Rule::ID break_statement() { return Rule::ID{79}; }
     static Rule::ID continue_statement() { return Rule::ID{80}; }
+    static Rule::ID marked_argument() { return Rule::ID{82}; }
     static Rule::ID function_result_type() { return Rule::ID{81}; }
 };
 

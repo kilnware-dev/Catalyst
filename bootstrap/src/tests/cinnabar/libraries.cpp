@@ -233,3 +233,25 @@ TEST_CASE("Explicit source directories collect native files and track additions"
     f.write("native/config.h","#define ANSWER 8");auto third=session.validate();REQUIRE(third.revision!=second.revision);
     REQUIRE(session.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
 }
+
+TEST_CASE("Discard marker survives a compact library interface") {
+    using namespace driver;
+    Fixture f;
+    f.write("math/main.cb", "module math { include \"api.cb\"; import \"api.cb\"; }");
+    f.write("math/api.cb", "export fn optional() -> discard i32 { return 1; } export fn required() -> i32 { return 2; }");
+    CompilationSession library(&observer);
+    ProjectSettings settings{.entry=f.root/"math/main.cb"};
+    settings.library_name="math";
+    library.open_project(settings);
+    REQUIRE(library.request_artifact(backend::ArtifactKind::static_library,f.root/"math/math.lib").status==CompilationStatus::success);
+    f.write("app.cb", "include <math>; import <math>; fn main() -> i32 { optional(); return 0; }");
+    CompilationSession app(&observer);
+    ProjectSettings consumer{.entry=f.root/"app.cb"};
+    consumer.provider_paths={f.root};
+    app.open_project(consumer);
+    REQUIRE(app.validate().status==CompilationStatus::success);
+    app.update_document(f.root/"app.cb", "include <math>; import <math>; fn main() -> i32 { required(); return 0; }");
+    auto rejected=app.validate();
+    REQUIRE(rejected.status==CompilationStatus::diagnostics_error);
+    REQUIRE(rejected.diagnostics.find("unused non-void result")!=std::string::npos);
+}

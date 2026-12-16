@@ -61,7 +61,49 @@ frontend::ast::decl::Function& ast_lowerer::function(frontend::ast::decl::Functi
     return context.declarations.pool<frontend::ast::decl::Function>().at(id.index());
 }
 
-core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution,
+frontend::Token::Kind ast_lowerer::reference_kind(frontend::ast::Type::ID type) const {
+    if (!type || context.types.get(type).kind != frontend::ast::TypeKind::Dependent)
+        return frontend::Token::Kind::none;
+    return context.type_syntax.get(context.types.dependent(type).syntax).reference_kind;
+}
+
+core::Result<void> ast_lowerer::complete_class(Type type, SourceSpan span) {
+    const auto* definition = program.find(type.class_type);
+    if (!definition || type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none ||
+        definition->result_type || definition->layout_complete) return {};
+    for (usize index = 0; index < instance_to_class.ids.size(); ++index) {
+        if (instance_to_class.ids[index] == type.class_type)
+            return ClassInstance::lower(*this, InstanceRequest::ID{static_cast<u32>(index + 1)});
+    }
+    return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "class layout is unavailable"});
+}
+
+const frontend::ast::TypeSyntax* ast_lowerer::type_syntax(frontend::ast::Type::ID type) const {
+    if (!type || context.types.get(type).kind != frontend::ast::TypeKind::Dependent) return nullptr;
+    return &context.type_syntax.get(context.types.dependent(type).syntax);
+}
+
+core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeSubstitution substitution, SourceSpan span) {
+    auto resolved = resolve_storage_type(type, substitution, span);
+    if (!resolved) return resolved;
+    const auto* syntax = type_syntax(type);
+    if (!syntax) return resolved;
+    using K = frontend::Token::Kind;
+    if (syntax->reference_kind == K::punc_ampersand) {
+        bool mut = syntax->qualifier == K::kw_mut;
+        if (syntax->qualifier == K::kw_auto) {
+            auto it = std::find_if(substitution.mutabilities.begin(), substitution.mutabilities.end(),
+                [&](const auto& entry) { return entry.first == syntax->qualifier_source; });
+            if (it == substitution.mutabilities.end())
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "auto mutability has no deduced source"});
+            mut = it->second;
+        }
+        resolved->reference_access = mut ? 2 : 1;
+    }
+    return resolved;
+}
+
+core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID type, TypeSubstitution substitution,
                                               SourceSpan use_span) {
     const auto arguments = substitution.arguments;
     const auto parameters = substitution.parameters;
@@ -249,12 +291,31 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
     return Type{result_id, 0};
 }
 
+core::Result<Type> ast_lowerer::resolve_transport(const frontend::ast::decl::Function& declaration,
+    Type ordinary, TypeSubstitution substitution, SourceSpan span) {
+    if (declaration.failure_types.empty()) return ordinary;
+    if (declaration.kind == frontend::ast::decl::Function::Kind::Constructor || declaration.external)
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "raised construction and foreign failures are not supported"});
+    std::vector<Type> alternatives{ordinary};
+    for (auto syntax : declaration.failure_types) {
+        auto type = resolve_type(syntax, substitution, span);
+        if (!type) return type;
+        if (is_void_type(*type) || std::find(alternatives.begin() + 1, alternatives.end(), *type) != alternatives.end())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "invalid or duplicate failure type"});
+        alternatives.push_back(*type);
+    }
+    // The transport wraps the entire ordinary result in slot zero. Call-site
+    // metadata distinguishes a raised outcome from an ordinary tagged union.
+    auto name = sources.identifier_table().intern("$failure." + std::to_string(program.classes.size()));
+    return Type{program.register_result_type(std::move(alternatives), name), 0};
+}
+
 core::Result<Type> ast_lowerer::materialize_type(const CanonicalType& type, SourceSpan use_span) {
     if (!type.class_type) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span,
                                            "template type argument has no registered class identity"});
     }
-    return Type{type.class_type, type.pointer_depth};
+    return Type{type.class_type, type.pointer_depth, type.reference_access};
 }
 
 core::Result<usize> ast_lowerer::size_of_type(Type type, SourceSpan use_span) const {
@@ -329,7 +390,7 @@ core::Result<usize> ast_lowerer::alignment_of_type(Type type, SourceSpan use_spa
 }
 
 CanonicalType ast_lowerer::canonical_type(Type type) const {
-    return CanonicalType{type.class_type, type.pointer_depth};
+    return CanonicalType{type.class_type, type.pointer_depth, type.reference_access};
 }
 
 Value::ID ast_lowerer::make_value(FunctionBuild& build, Type type, SourceSpan) {
@@ -406,7 +467,7 @@ bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declarat
 
 core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     frontend::ast::Expression::ID expression, const frontend::ast::expr::Call& call,
-    std::span<const Type> argument_types) {
+    std::span<const Type> argument_types, std::span<const CallArgument> designations) {
     const auto& interner = sources.identifier_table();
     const frontend::SourceFile::ID use_file = expression.span.file;
     const usize use_offset = expression.span.offset;
@@ -437,6 +498,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                                                "constrained overload selection is not implemented yet"});
         }
 
+        auto mutabilities = deduce_mutabilities(candidate, designations, false);
+        if (!mutabilities) continue;
         std::vector<TemplateArgument> arguments;
         arguments.reserve(template_parameters.size());
         bool viable = true;
@@ -476,12 +539,17 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             }
             const auto& syntax = context.type_syntax.get(context.types.dependent(parameter_type).syntax);
             if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named) {
-                auto resolved_alias = resolve_type(parameter_type, TypeSubstitution{}, expression.span);
+                auto resolved_alias = resolve_type(parameter_type, TypeSubstitution{{}, {}, {}, *mutabilities}, candidate.span);
                 if (!resolved_alias) {
                     viable = false;
                     continue;
                 }
-                if (argument_types[parameter_index] == Type{}) {
+                if (resolved_alias->reference_access) {
+                    Type designated = *resolved_alias;
+                    --designated.pointer_depth;
+                    designated.reference_access = 0;
+                    if (designations[parameter_index].location.type != designated) viable = false;
+                } else if (argument_types[parameter_index] == Type{}) {
                     if (!is_integer_type(*resolved_alias)) {
                         viable = false;
                     }
@@ -505,7 +573,9 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                 continue;
             }
             TemplateArgument& deduced = arguments[template_index];
-            const CanonicalType actual_type = canonical_type(argument_types[parameter_index]);
+            Type actual = argument_types[parameter_index];
+            if (syntax.reference_kind == frontend::Token::Kind::punc_ampersand) actual = designations[parameter_index].location.type;
+            const CanonicalType actual_type = canonical_type(actual);
             const bool already_deduced = static_cast<bool>(deduced.type.class_type);
             if (already_deduced && deduced.type != actual_type) {
                 viable = false;
@@ -525,7 +595,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
 
         if (viable) {
             matches.push_back({frontend::ast::decl::Function::ID{static_cast<u32>(index + 1)}, std::move(arguments),
-                               conversion_rank * 2 + (template_parameters.empty() ? 0u : 1u)});
+                               conversion_rank * 2 + (template_parameters.empty() ? 0u : 1u), std::move(*mutabilities)});
         }
     }
 

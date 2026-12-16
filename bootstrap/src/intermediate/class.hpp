@@ -32,6 +32,7 @@ struct ClassDefinition {
     SourceSpan span;
     bool exported{};
     bool result_type{};
+    bool layout_complete{};
     frontend::Token::Kind builtin_type{frontend::Token::Kind::none};
 };
 

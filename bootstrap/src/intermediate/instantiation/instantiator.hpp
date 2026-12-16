@@ -30,6 +30,7 @@ struct TemplateArgument;
 struct CanonicalType {
     identifier<Class> class_type;
     u32 pointer_depth{};
+    u08 reference_access{};
 
     bool operator==(const CanonicalType& other) const;
 };
@@ -61,6 +62,7 @@ struct InstanceKey {
     std::vector<TemplateArgument> owner_arguments;
     std::vector<TemplateArgument> template_arguments;
     LookupPoint definition_lookup;
+    std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
 
     bool operator==(const InstanceKey&) const = default;
 

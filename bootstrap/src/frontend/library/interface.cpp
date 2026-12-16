@@ -53,7 +53,7 @@ std::string mangle(std::string_view library,const Function& function) {
 }
 std::optional<Type> native_type(const intermediate::Program& program,intermediate::Type type) {
     auto definition=program.find(type.class_type);
-    if(!definition||!supported(definition->builtin_type)||type.pointer_depth>32)return {};
+    if(!definition||!supported(definition->builtin_type)||type.pointer_depth>32||type.reference_access)return {};
     return Type{definition->builtin_type,type.pointer_depth};
 }
 ast::Type::ID materialize(ast::ast_context& context, Type type, SourceSpan span) {
@@ -144,7 +144,9 @@ std::filesystem::path link_path(const std::filesystem::path& output,backend::Art
 }
 std::string encode(const Interface& value) {
     std::ostringstream out;
-    out<<(!value.native_packages.empty()?"CINNABAR-CBI-3\n":value.sources.empty()?"CINNABAR-CBI-1\n":"CINNABAR-CBI-2\n")<<std::quoted(value.name)<<' '<<std::quoted(value.abi)<<' '
+    const bool marked=std::any_of(value.functions.begin(),value.functions.end(),
+        [](const Function& fn){return fn.discardable;});
+    out<<(marked?"CINNABAR-CBI-4\n":!value.native_packages.empty()?"CINNABAR-CBI-3\n":value.sources.empty()?"CINNABAR-CBI-1\n":"CINNABAR-CBI-2\n")<<std::quoted(value.name)<<' '<<std::quoted(value.abi)<<' '
        <<std::quoted(value.link_file)<<' '<<std::quoted(value.runtime_file)<<' '
        <<value.foreign<<' '<<std::quoted(value.link_fingerprint)<<' '<<std::quoted(value.runtime_fingerprint)<<'\n';
     out<<value.dependencies.size()<<'\n';
@@ -152,11 +154,11 @@ std::string encode(const Interface& value) {
     out<<value.functions.size()<<'\n';
     for(const auto& fn:value.functions) {
         out<<std::quoted(fn.name)<<' '<<std::quoted(fn.symbol)<<' ';put_type(out,fn.result);
-        out<<fn.parameters.size()<<' ';for(auto type:fn.parameters)put_type(out,type);out<<'\n';
+        out<<fn.parameters.size()<<' ';for(auto type:fn.parameters)put_type(out,type);if(marked)out<<fn.discardable;out<<'\n';
     }
     out<<value.modules.size()<<'\n';
     for(const auto& [name,ids]:value.modules){out<<std::quoted(name)<<' '<<ids.size();for(auto id:ids)out<<' '<<id;out<<'\n';}
-    if(!value.native_packages.empty())out<<!value.sources.empty()<<'\n';
+    if(marked||!value.native_packages.empty())out<<!value.sources.empty()<<'\n';
     if(!value.sources.empty()){
         out<<value.sources.size()<<'\n';
         for(const auto& src:value.sources){
@@ -169,13 +171,13 @@ std::string encode(const Interface& value) {
         out<<value.source_modules.size()<<'\n';
         for(const auto& [name,ids]:value.source_modules){out<<std::quoted(name)<<' '<<ids.size();for(auto id:ids)out<<' '<<id;out<<'\n';}
     }
-    if(!value.native_packages.empty()){out<<value.native_packages.size()<<'\n';for(const auto& package:value.native_packages)out<<std::quoted(package)<<'\n';}
+    if(marked||!value.native_packages.empty()){out<<value.native_packages.size()<<'\n';for(const auto& package:value.native_packages)out<<std::quoted(package)<<'\n';}
     auto bytes=out.str();require(bytes.size()<=max_interface,"interface exceeds size limit");return bytes;
 }
 Interface decode(std::string_view bytes) {
     require(bytes.size()<=max_interface,"interface exceeds size limit");
     std::istringstream in{std::string(bytes)};std::string magic;std::getline(in,magic);
-    require(magic=="CINNABAR-CBI-1"||magic=="CINNABAR-CBI-2"||magic=="CINNABAR-CBI-3","unknown Cinnabar interface schema");
+    require(magic=="CINNABAR-CBI-1"||magic=="CINNABAR-CBI-2"||magic=="CINNABAR-CBI-3"||magic=="CINNABAR-CBI-4","unknown Cinnabar interface schema");
     Interface value;
     require(static_cast<bool>(in>>std::quoted(value.name)>>std::quoted(value.abi)>>std::quoted(value.link_file)>>std::quoted(value.runtime_file)>>value.foreign>>std::quoted(value.link_fingerprint)>>std::quoted(value.runtime_fingerprint)),"malformed interface header");
     auto valid_path=[&](std::string_view path){return !path.empty()&&path.find_first_of("\r\n\0",0,3)==std::string_view::npos&&
@@ -193,6 +195,7 @@ Interface decode(std::string_view bytes) {
         Function fn;require(static_cast<bool>(in>>std::quoted(fn.name)>>std::quoted(fn.symbol))&&!fn.name.empty()&&fn.name.size()<1024,"invalid function name");
         fn.result=get_type(in);
         for(usize j=0,p=count();j<p;++j){auto type=get_type(in);require(type.builtin!=Token::Kind::kw_void||type.pointers,"invalid void parameter");fn.parameters.push_back(type);}
+        if(magic=="CINNABAR-CBI-4")require(static_cast<bool>(in>>fn.discardable),"invalid discard marker");
         auto separator=fn.name.rfind("::");
         const auto foreign_symbol=separator==std::string::npos?fn.name:fn.name.substr(separator+2);
         require((value.foreign?fn.symbol==foreign_symbol&&valid_library_name(fn.symbol):fn.symbol==mangle(value.name,fn))&&names.insert(fn.symbol).second,"invalid or duplicate native symbol");
@@ -205,7 +208,7 @@ Interface decode(std::string_view bytes) {
         for(usize j=0,m=count();j<m;++j){usize index{};require(static_cast<bool>(in>>index)&&index<value.functions.size()&&seen.insert(index).second,"invalid module member");it->second.push_back(index);}
     }
     bool rich=magic=="CINNABAR-CBI-2";
-    if(magic=="CINNABAR-CBI-3")require(static_cast<bool>(in>>rich),"missing source records flag");
+    if(magic=="CINNABAR-CBI-3"||magic=="CINNABAR-CBI-4")require(static_cast<bool>(in>>rich),"missing source records flag");
     if(rich){
         require(!value.foreign&&value.functions.empty()&&value.modules.empty(),"invalid source-backed interface");
         const auto n=count();require(n>0,"empty source interface");value.sources.resize(n);
@@ -218,7 +221,7 @@ Interface decode(std::string_view bytes) {
         for(usize j=0,m=count();j<m;++j){std::string name;require(static_cast<bool>(in>>std::quoted(name))&&valid_library_name(name),"invalid source module");auto [it,ok]=value.source_modules.emplace(name,std::vector<usize>{});require(ok,"duplicate source module");std::set<usize> seen;for(usize k=0,p=count();k<p;++k){usize id{};require(static_cast<bool>(in>>id)&&id<n&&seen.insert(id).second,"invalid source module member");it->second.push_back(id);}}
         require(!value.source_modules.empty(),"missing source modules");
     }
-    if(magic=="CINNABAR-CBI-3"){
+    if(magic=="CINNABAR-CBI-3"||magic=="CINNABAR-CBI-4"){
         std::set<std::string> seen;
         for(usize i=0,n=count();i<n;++i){std::string package;require(static_cast<bool>(in>>std::quoted(package))&&valid_native_package_name(package)&&seen.insert(package).second,"invalid native package requirement");value.native_packages.push_back(std::move(package));}
     }
@@ -338,7 +341,7 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
                 payload.return_alternatives.push_back(payload.return_type);
                 payload.parameters=ast::ParameterList::ID{static_cast<u32>(context.parameter_lists.size())};
                 payload.template_parameters=ast::TemplateParameterList::ID{static_cast<u32>(context.template_parameter_lists.size())};
-                payload.exported=true;payload.external=true;payload.native_symbol=fn.symbol;payload.dynamic_import=!dep.runtime.empty();payload.span=span;
+                payload.exported=true;payload.external=true;payload.discardable=fn.discardable;payload.native_symbol=fn.symbol;payload.dynamic_import=!dep.runtime.empty();payload.span=span;
                 auto declaration=context.declarations.emplace<ast::decl::Function>(span,std::move(payload));
                 context.declarations.get<ast::decl::Function>(declaration).id=ast::decl::Function::ID{static_cast<u32>(declaration.index.index()+1)};
             }
@@ -371,13 +374,21 @@ core::Result<Interface> build(std::string name,backend::ArtifactKind kind,const 
     // Rich interface: retain declaration/layout/template syntax and resolved
     // file import edges. Concrete non-template instances use native symbols;
     // generic instances are instantiated in the consumer as usual.
+    const auto deduced_mutability = [&](const ast::decl::Function& fn) {
+        if (fn.receiver_deduced) return true;
+        const auto& types = context.parameter_lists.at(fn.parameters.index()).types;
+        return std::any_of(types.begin(), types.end(), [&](auto id) {
+            return context.types.get(id).kind == ast::TypeKind::Dependent &&
+                context.type_syntax.get(context.types.dependent(id).syntax).qualifier == Token::Kind::kw_auto;
+        });
+    };
     bool rich=false;
     if(!value.foreign)for(const auto& file:sources.all())for(const auto& module:file->modules){
         auto members=module_source_files(sources,module.name);
         auto member=[&](SourceFile::ID id){return std::find(members.begin(),members.end(),id)!=members.end();};
         for(const auto& cls:context.declarations.pool<ast::decl::Class>())if(cls.exported&&member(cls.span.file))rich=true;
         for(const auto& alias:context.type_aliases)if(alias.exported&&member(alias.span.file))rich=true;
-        for(const auto& fn:declarations)if(fn.exported&&member(fn.span.file)&&(fn.external||fn.owner_class||fn.explicit_constraint||!context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty()||fn.return_alternatives.size()>1||!fn.failure_types.empty()))rich=true;
+        for(const auto& fn:declarations)if(fn.exported&&member(fn.span.file)&&(fn.external||fn.owner_class||fn.explicit_constraint||!context.template_parameter_lists.at(fn.template_parameters.index()).parameters.empty()||fn.return_alternatives.size()>1||!fn.failure_types.empty()||deduced_mutability(fn)))rich=true;
         for(const auto& fn:program.functions)if(fn.exported&&member(fn.span.file)){
             if(!native_type(program,fn.return_type))rich=true;
             for(const auto& parameter:fn.parameters)if(!native_type(program,parameter.type))rich=true;
@@ -400,7 +411,7 @@ core::Result<Interface> build(std::string name,backend::ArtifactKind kind,const 
         for(auto& fn:program.functions){
             if(fn.external||fn.declaration.kind!=context.declarations.kind<ast::decl::Function>())continue;
             const auto idx=fn.declaration.index.index();const auto& decl=declarations.at(idx);
-            if(!indices.contains(decl.span.file)||!context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty())continue;
+            if(!indices.contains(decl.span.file)||deduced_mutability(decl)||!context.template_parameter_lists.at(decl.template_parameters.index()).parameters.empty())continue;
             if(decl.owner_class&&!context.template_parameter_lists.at(classes.at(decl.owner_class.index()).template_parameters.index()).parameters.empty())continue;
             auto file=indices.at(decl.span.file);auto symbol="cb2_"+hex(name)+"_"+std::to_string(file)+"_"+std::to_string(ordinal[idx]);
             if(!value.sources[file].symbols.emplace(ordinal[idx],symbol).second)return fail("multiple concrete instances for one declaration",decl.span);
@@ -436,6 +447,7 @@ core::Result<Interface> build(std::string name,backend::ArtifactKind kind,const 
             Function record;record.name=std::string(sources.identifier_table().find(declaration.name));
             auto result=native_type(program,fn->return_type);if(!result)return fail("unsupported exported return type",declaration.span);
             record.result=*result;
+            record.discardable=declaration.discardable;
             for(const auto& param:fn->parameters){auto type=native_type(program,param.type);if(!type)return fail("unsupported exported parameter type",declaration.span);record.parameters.push_back(*type);}
             auto separator=record.name.rfind("::");
             record.symbol=value.foreign?(separator==std::string::npos?record.name:record.name.substr(separator+2)):mangle(name,record);

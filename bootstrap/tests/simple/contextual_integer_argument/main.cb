@@ -3,6 +3,6 @@ fn consume(usize value) -> usize {
 }
 
 fn main() -> i32 {
-    consume(123);
+    discard consume(123);
     return 0;
 }

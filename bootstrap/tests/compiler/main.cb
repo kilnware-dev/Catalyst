@@ -1,15 +1,18 @@
-
-include "std/std.cb";
+include "../../../std/main.cb";
 include "lexer.cb";
 
 import "lexer.cb";
 import <std>;
 
+fn exercise() -> void | std::allocation_failure | std::overflow {
+    std::string test_string;
+    @test_string.append("Hello", 5) ?? void;
+    @test_string.append(" ", 1) ?? void;
+    @test_string.append("World", 5) ?? void;
+    clib::puts(test_string.cstr());
+}
 
 fn main(i32 argc, char** argv) -> i32 {
-	std::string test_string("Hello", 5);
-	@test_string.append(" ", 1);
-	@test_string.append("World", 5);
-	clib::puts(test_string.cstr());
-	return 0;
+    discard exercise();
+    return 0;
 }

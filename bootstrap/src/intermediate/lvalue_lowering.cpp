@@ -9,6 +9,21 @@
 
 namespace intermediate {
 
+core::Result<std::optional<Value::ID>> ast_lowerer::lower_class_subscript(FunctionBuild& build,
+    frontend::ast::Expression::ID expression) {
+    const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
+    auto info = inspect_argument(build, subscript.object);
+    if (!info) return std::unexpected(info.error());
+    if (!info->location.address || info->location.type.pointer_depth) return std::optional<Value::ID>{};
+    const auto* cls = program.find(info->location.type.class_type);
+    if (!cls || cls->builtin_type != frontend::Token::Kind::none || cls->result_type) return std::optional<Value::ID>{};
+    const auto name = sources.identifier_table().intern("operator[]");
+    auto value = lower_member_call(build, frontend::ast::expr::Call{name, {}, {subscript.index},
+        subscript.object, !info->location.readonly}, expression.span);
+    if (!value) return std::unexpected(value.error());
+    return std::optional<Value::ID>{*value};
+}
+
 core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
     frontend::ast::Expression::ID expression) {
     const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
@@ -21,7 +36,9 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
             for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
                 if (binding->name == reference.name && binding->address) {
-                    return LValue{binding->address, binding->type};
+                    if (binding->relocated)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
+                    return LValue{binding->address, binding->type, binding->readonly};
                 }
             }
         }
@@ -36,6 +53,11 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             return std::unexpected(object_value.error());
         }
 
+        bool readonly = false;
+        if (member.object.kind == reference_kind) {
+            const auto name = context.expressions.get<frontend::ast::expr::Reference>(member.object).name;
+            readonly = build.readonly_receiver && sources.identifier_table().find(name) == "this";
+        }
         Type object_type = build.value_types.at(*object_value);
         Value::ID object_address = *object_value;
         if (object_type.pointer_depth == 0) {
@@ -43,6 +65,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             if (!object_lvalue) {
                 return std::unexpected(object_lvalue.error());
             }
+            readonly = readonly || object_lvalue->readonly;
             object_type = object_lvalue->type;
             object_address = object_lvalue->address;
         } else if (object_type.pointer_depth == 1) {
@@ -52,6 +75,8 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
                 "member access requires an object or a single-level object pointer"});
         }
 
+        auto completed = complete_class(object_type, expression.span);
+        if (!completed) return std::unexpected(completed.error());
         const ClassDefinition* definition = program.find(object_type.class_type);
         if (definition == nullptr || definition->builtin_type != frontend::Token::Kind::none || definition->result_type) {
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span,
@@ -85,14 +110,30 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         instruction.span = expression.span;
         instruction.arguments.push_back(object_address);
         append_instruction(build, std::move(instruction));
-        return LValue{address, field_type};
+        return LValue{address, field_type, readonly};
     }
 
     if (expression.kind == subscript_kind) {
+        auto overloaded = lower_class_subscript(build, expression);
+        if (!overloaded) return std::unexpected(overloaded.error());
+        if (overloaded->has_value()) {
+            auto value = **overloaded;
+            if (!value) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "subscript has no designation"});
+            auto type = build.value_types.at(value);
+            if (!type.reference_access) return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "subscript does not return a reference"});
+            bool readonly = type.reference_access == 1;
+            type.reference_access = 0; --type.pointer_depth;
+            return LValue{value, type, readonly};
+        }
         const auto& subscript = context.expressions.get<frontend::ast::expr::Subscript>(expression);
         auto object = lower_expression(build, subscript.object);
         if (!object) {
             return std::unexpected(object.error());
+        }
+        bool readonly = false;
+        if (subscript.object.kind == member_kind || subscript.object.kind == reference_kind) {
+            auto location = lower_lvalue(build, subscript.object);
+            if (location) readonly = location->readonly;
         }
         const Type object_type = build.value_types.at(*object);
         if (object_type.pointer_depth == 0) {
@@ -121,7 +162,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         instruction.span = expression.span;
         instruction.arguments = {*object, *index};
         append_instruction(build, std::move(instruction));
-        return LValue{address, element_type};
+        return LValue{address, element_type, readonly};
     }
 
     if (expression.kind == unary_kind) {
@@ -138,6 +179,21 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
             }
             --type.pointer_depth;
             return LValue{*pointer, type};
+        }
+    }
+
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::Call>() ||
+        expression.kind == context.expressions.kind<frontend::ast::expr::ResultDispatch>()) {
+        auto result = lower_expression(build, expression);
+        if (!result) return std::unexpected(result.error());
+        if (*result) {
+            Type type = build.value_types.at(*result);
+            if (type.reference_access) {
+                const bool readonly = type.reference_access == 1;
+                type.reference_access = 0;
+                --type.pointer_depth;
+                return LValue{*result, type, readonly};
+            }
         }
     }
 

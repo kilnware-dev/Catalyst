@@ -34,6 +34,9 @@ namespace frontend::ast {
         IdentifierTable::Symbol name;
         SourceSpan span;
         u32 pointer_depth{};
+        Token::Kind reference_kind{Token::Kind::none};
+        Token::Kind qualifier{Token::Kind::none};
+        IdentifierTable::Symbol qualifier_source;
         std::vector<planned_type> template_arguments;
     };
 
@@ -64,7 +67,7 @@ namespace frontend::ast {
     };
 
     struct planned_statement {
-        enum class Kind : u08 { Return, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While };
+        enum class Kind : u08 { Return, Raise, Block, Variable, Expression, Conditional, For, Discard, Break, Continue, While };
         Kind kind;
         SourceSpan span;
         forest_node::ID expression;
@@ -89,6 +92,8 @@ namespace frontend::ast {
         std::string namespace_prefix;
         bool exported{};
         bool external{};
+        bool discardable{};
+        bool deleted{};
         std::vector<planned_type> result_types;
         std::vector<planned_type> failure_types;
         std::vector<planned_template_parameter> template_parameters;
@@ -98,6 +103,7 @@ namespace frontend::ast {
         std::vector<planned_statement> statements;
         bool has_receiver{};
         bool receiver_mutable{};
+        bool receiver_deduced{};
     };
 
     struct planned_class {
@@ -179,9 +185,23 @@ namespace frontend::ast {
             if (!type) {
                 return std::unexpected(type.error());
             }
-            if (type->captures.size() == 2 && type->captures.front().kind == grammar::SymbolKind::Token &&
-                tokens[forest.position(type->captures.front().token_begin).token_index].kind == Token::Kind::kw_mut) {
-                return token_type(type->captures.at(1).node);
+            if (type->captures.front().kind == grammar::SymbolKind::Token) {
+                const auto qualifier = tokens[forest.position(type->captures.front().token_begin).token_index].kind;
+                if (qualifier == Token::Kind::kw_mut || qualifier == Token::Kind::kw_const || qualifier == Token::Kind::kw_auto) {
+                    auto inner = token_type(type->captures.back().node);
+                    if (!inner) return inner;
+                    if (inner->qualifier != Token::Kind::none)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span_of(node_id), "duplicate type qualifier"});
+                    inner->qualifier = qualifier;
+                    if (type->captures.size() == 5) {
+                        const auto& source = tokens[forest.position(type->captures.at(2).token_begin).token_index];
+                        inner->qualifier_source = source.kind == Token::Kind::kw_this
+                            ? sources.identifier_table().intern("this") : source.text;
+                    }
+                    if (qualifier == Token::Kind::kw_auto && inner->reference_kind != Token::Kind::punc_ampersand)
+                        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span_of(node_id), "auto mutability requires an ordinary reference"});
+                    return inner;
+                }
             }
             if (type->captures.size() != 2 || type->captures.front().kind != grammar::SymbolKind::Rule) {
                 return unsupported(node_id, "type syntax is not supported yet");
@@ -244,6 +264,9 @@ namespace frontend::ast {
                 if (tail->captures.empty()) {
                     break;
                 }
+                const auto suffix = tokens[forest.position(tail->captures.at(0).token_begin).token_index].kind;
+                result.reference_kind = suffix == Token::Kind::punc_dollar || suffix == Token::Kind::punc_ampersand
+                    ? suffix : Token::Kind::none;
                 ++result.pointer_depth;
                 tail_id = tail->captures.at(1).node;
             }
@@ -259,7 +282,7 @@ namespace frontend::ast {
         std::function<Type::ID(const planned_type&, const std::vector<planned_template_parameter>&)> materialize_type;
         materialize_type = [&](const planned_type& type,
                                const std::vector<planned_template_parameter>& parameters) -> Type::ID {
-            if (type.kind != Token::Kind::identifier && type.kind != Token::Kind::none && type.pointer_depth == 0) {
+            if (type.kind != Token::Kind::identifier && type.kind != Token::Kind::none && type.pointer_depth == 0 && type.qualifier == Token::Kind::none) {
                 return context.types.builtin_id(type.kind);
             }
 
@@ -269,6 +292,9 @@ namespace frontend::ast {
             syntax.span = type.span;
             syntax.builtin = type.kind;
             syntax.pointer_depth = type.pointer_depth;
+            syntax.reference_kind = type.reference_kind;
+            syntax.qualifier = type.qualifier;
+            syntax.qualifier_source = type.qualifier_source;
             for (const planned_type& argument : type.template_arguments) {
                 syntax.template_arguments.push_back(materialize_type(argument, parameters));
             }
@@ -433,15 +459,16 @@ namespace frontend::ast {
                 }
                 return unsupported(node_id, "expression form is not supported yet");
             }
-            if (expression_rule == grammar::language_rules::prefix_expression()) {
+            if (expression_rule == grammar::language_rules::prefix_expression() || expression_rule == grammar::language_rules::marked_argument()) {
                 return validate_expression(match->captures.at(1).node);
             }
             if (expression_rule == grammar::language_rules::result_dispatch()) {
                 if (auto operand = validate_expression(match->captures.at(0).node); !operand) {
                     return operand;
                 }
-                if (match->captures.size() == 3) {
-                    auto target = token_type(match->captures.at(2).node);
+                if (match->captures.size() == 3 || (match->captures.size() == 5 &&
+                    tokens[forest.position(match->captures.at(2).token_begin).token_index].kind == Token::Kind::punc_lparen)) {
+                    auto target = token_type(match->captures.at(match->captures.size() == 3 ? 2 : 3).node);
                     if (!target) {
                         return std::unexpected(target.error());
                     }
@@ -458,22 +485,20 @@ namespace frontend::ast {
                     if (!branch) {
                         return std::unexpected(branch.error());
                     }
-                    const bool binds_name = branch->captures.size() == 5;
-                    if (branch->captures.size() != 4 && !binds_name) {
-                        return unsupported(list->captures.at(0).node, "this result dispatch branch is not supported yet");
+                    const bool is_default = tokens[forest.position(branch->captures.front().token_begin).token_index].kind == Token::Kind::kw_default;
+                    if (!is_default) {
+                        auto type = token_type(branch->captures.at(1).node);
+                        if (!type) return std::unexpected(type.error());
                     }
-                    auto type = token_type(branch->captures.at(1).node);
-                    if (!type) {
-                        return std::unexpected(type.error());
-                    }
-                    auto statement = selected(branch->captures.at(binds_name ? 4 : 3).node);
+                    auto statement = selected(branch->captures.back().node);
                     if (!statement) {
                         return std::unexpected(statement.error());
                     }
                     const forest_node::ID item = statement->captures.at(0).node;
                     const auto rule = forest.get(item).rule;
                     if (rule != grammar::language_rules::raise_statement() &&
-                        rule != grammar::language_rules::yield_statement()) {
+                        rule != grammar::language_rules::yield_statement() &&
+                        rule != grammar::language_rules::return_statement()) {
                         return unsupported(item, "this result dispatch branch statement is not supported yet");
                     }
                     auto action = selected(item);
@@ -560,6 +585,22 @@ namespace frontend::ast {
         std::string active_namespace_prefix;
         std::vector<planned_template_parameter> active_type_parameters;
         std::function<Expression::ID(forest_node::ID)> build_expression;
+        const auto build_arguments = [&](forest_node::ID list_id) {
+            std::vector<Expression::ID> arguments;
+            auto list = selected(list_id);
+            if (!list) throw std::logic_error("validated argument list became invalid");
+            if (list->captures.empty()) return arguments;
+            arguments.push_back(build_expression(list->captures.at(0).node));
+            auto tail_id = list->captures.at(1).node;
+            for (;;) {
+                auto tail = selected(tail_id);
+                if (!tail) throw std::logic_error("validated argument tail became invalid");
+                if (tail->captures.empty()) break;
+                arguments.push_back(build_expression(tail->captures.at(1).node));
+                tail_id = tail->captures.at(2).node;
+            }
+            return arguments;
+        };
         build_expression = [&](forest_node::ID node_id) -> Expression::ID {
             auto match = selected(node_id);
             if (!match) {
@@ -622,21 +663,7 @@ namespace frontend::ast {
                         throw std::logic_error("validated construction has invalid type syntax");
                     }
 
-                    std::vector<Expression::ID> arguments;
-                    const auto append_arguments = [&](forest_node::ID list_id, auto&& append_arguments_ref) -> void {
-                        auto list = selected(list_id);
-                        if (!list || list->captures.empty()) {
-                            return;
-                        }
-                        arguments.push_back(build_expression(list->captures.at(0).node));
-                        auto tail = selected(list->captures.at(1).node);
-                        if (!tail || tail->captures.empty()) {
-                            return;
-                        }
-                        arguments.push_back(build_expression(tail->captures.at(1).node));
-                        append_arguments_ref(tail->captures.at(2).node, append_arguments_ref);
-                    };
-                    append_arguments(match->captures.at(3).node, append_arguments);
+                    auto arguments = build_arguments(match->captures.at(3).node);
                     const Type::ID type = materialize_type(*constructed_type, active_type_parameters);
                     const Expression::ID storage = build_expression(match->captures.at(7).node);
                     return context.expressions.emplace<expr::New>(span_of(node_id),
@@ -673,7 +700,7 @@ namespace frontend::ast {
 
                 throw std::logic_error("unsupported primary expression passed AST validation");
             }
-            if (expression_rule == grammar::language_rules::prefix_expression()) {
+            if (expression_rule == grammar::language_rules::prefix_expression() || expression_rule == grammar::language_rules::marked_argument()) {
                 const usize operation_index = forest.position(match->captures.at(0).token_begin).token_index;
                 const Expression::ID operand = build_expression(match->captures.at(1).node);
                 return context.expressions.emplace<expr::Unary>(span_of(node_id),
@@ -681,8 +708,9 @@ namespace frontend::ast {
             }
             if (expression_rule == grammar::language_rules::result_dispatch()) {
                 const Expression::ID operand = build_expression(match->captures.at(0).node);
-                if (match->captures.size() == 3) {
-                    auto target = token_type(match->captures.at(2).node);
+                if (match->captures.size() == 3 || (match->captures.size() == 5 &&
+                    tokens[forest.position(match->captures.at(2).token_begin).token_index].kind == Token::Kind::punc_lparen)) {
+                    auto target = token_type(match->captures.at(match->captures.size() == 3 ? 2 : 3).node);
                     if (!target) {
                         throw std::logic_error("validated result dispatch has an invalid target type");
                     }
@@ -707,23 +735,19 @@ namespace frontend::ast {
                     if (!branch) {
                         throw std::logic_error("validated result dispatch branch became invalid");
                     }
-                    const bool binds_name = branch->captures.size() == 5;
-                    const usize statement_capture = binds_name ? 4 : 3;
-                    auto branch_type = token_type(branch->captures.at(1).node);
-                    if (!branch_type) {
-                        throw std::logic_error("validated result dispatch branch has an invalid type");
-                    }
-                    branch_type = qualify_type(*branch_type, active_namespace_prefix, active_type_parameters);
-                    auto statement = selected(branch->captures.at(statement_capture).node);
-                    if (!statement) {
-                        throw std::logic_error("validated result dispatch branch statement became invalid");
-                    }
-
+                    const bool is_default = tokens[forest.position(branch->captures.front().token_begin).token_index].kind == Token::Kind::kw_default;
+                    const bool binds_name = branch->captures.size() == (is_default ? 4 : 5);
+                    auto statement = selected(branch->captures.back().node);
+                    if (!statement) throw std::logic_error("validated result dispatch branch statement became invalid");
                     expr::ResultDispatch::Branch result_branch{};
-                    result_branch.type = materialize_type(*branch_type, active_type_parameters);
+                    if (!is_default) {
+                        auto branch_type = token_type(branch->captures.at(1).node);
+                        if (!branch_type) throw std::logic_error("validated result dispatch branch has an invalid type");
+                        result_branch.type = materialize_type(qualify_type(*branch_type, active_namespace_prefix, active_type_parameters), active_type_parameters);
+                    }
                     result_branch.span = span_of(branch_node);
                     if (binds_name) {
-                        const usize name_index = forest.position(branch->captures.at(2).token_begin).token_index;
+                        const usize name_index = forest.position(branch->captures.at(is_default ? 1 : 2).token_begin).token_index;
                         result_branch.name = tokens[name_index].text;
                     }
                     const forest_node::ID statement_node = statement->captures.front().node;
@@ -740,8 +764,11 @@ namespace frontend::ast {
                     } else if (statement_rule == grammar::language_rules::raise_statement()) {
                         result_branch.action = expr::ResultDispatch::Raise;
                         result_branch.expression = build_expression(action->captures.at(1).node);
+                    } else if (statement_rule == grammar::language_rules::return_statement()) {
+                        result_branch.action = expr::ResultDispatch::Return;
+                        if (action->captures.size() == 3) result_branch.expression = build_expression(action->captures.at(1).node);
                     } else {
-                        throw std::logic_error("result dispatch branch must yield or raise");
+                        throw std::logic_error("result dispatch branch must yield, raise or return");
                     }
                     dispatch.branches.push_back(std::move(result_branch));
 
@@ -792,21 +819,7 @@ namespace frontend::ast {
                 return {};
             }
             if (expression_rule == grammar::language_rules::call()) {
-                std::vector<Expression::ID> arguments;
-                std::function<void(forest_node::ID)> append_arguments = [&](forest_node::ID list_id) {
-                    auto list = selected(list_id);
-                    if (!list || list->captures.empty()) {
-                        return;
-                    }
-                    arguments.push_back(build_expression(list->captures.at(0).node));
-                    auto tail = selected(list->captures.at(1).node);
-                    if (!tail || tail->captures.empty()) {
-                        return;
-                    }
-                    arguments.push_back(build_expression(tail->captures.at(1).node));
-                    append_arguments(tail->captures.at(2).node);
-                };
-                append_arguments(match->captures.at(2).node);
+                auto arguments = build_arguments(match->captures.at(2).node);
                 IdentifierTable::Symbol call_name = qualified_symbol(match->captures.at(0).node);
                 for (const planned_template_parameter& parameter : active_type_parameters) {
                     if (parameter.kind == TemplateParameterList::Parameter::Kind::Type && parameter.name == call_name) {
@@ -831,21 +844,7 @@ namespace frontend::ast {
                     receiver = context.expressions.emplace<expr::Reference>(span_of(node_id),
                         expr::Reference{sources.identifier_table().intern("this")});
                 }
-                std::vector<Expression::ID> arguments;
-                const auto append_arguments = [&](forest_node::ID list_id, auto&& append_arguments_ref) -> void {
-                    auto list = selected(list_id);
-                    if (!list || list->captures.empty()) {
-                        return;
-                    }
-                    arguments.push_back(build_expression(list->captures.at(0).node));
-                    auto tail = selected(list->captures.at(1).node);
-                    if (!tail || tail->captures.empty()) {
-                        return;
-                    }
-                    arguments.push_back(build_expression(tail->captures.at(1).node));
-                    append_arguments_ref(tail->captures.at(2).node, append_arguments_ref);
-                };
-                append_arguments(match->captures.at(arguments_capture).node, append_arguments);
+                auto arguments = build_arguments(match->captures.at(arguments_capture).node);
                 const usize name_index = forest.position(match->captures.at(name_capture).token_begin).token_index;
                 return context.expressions.emplace<expr::Call>(span_of(node_id),
                     expr::Call{tokens[name_index].text, {}, std::move(arguments), receiver, mutable_call});
@@ -878,12 +877,12 @@ namespace frontend::ast {
                 planned_statement planned{};
                 planned.span = span_of(item);
                 planned.syntax = item;
-                if (item_rule == grammar::language_rules::return_statement()) {
+                if (item_rule == grammar::language_rules::return_statement() || item_rule == grammar::language_rules::raise_statement()) {
                     auto returned = selected(item);
                     if (!returned) {
                         return std::unexpected(returned.error());
                     }
-                    planned.kind = planned_statement::Kind::Return;
+                    planned.kind = item_rule == grammar::language_rules::raise_statement() ? planned_statement::Kind::Raise : planned_statement::Kind::Return;
                     if (returned->captures.size() == 3) {
                         if (auto valid = validate_expression(returned->captures.at(1).node); !valid) {
                             return std::unexpected(valid.error());
@@ -976,14 +975,16 @@ namespace frontend::ast {
                     if (!initializer) {
                         return std::unexpected(initializer.error());
                     }
-                    auto loop_type = token_type(initializer->captures.at(0).node);
-                    if (!loop_type) {
-                        return std::unexpected(loop_type.error());
-                    }
                     planned.kind = planned_statement::Kind::For;
-                    planned.declared_type = *loop_type;
-                    planned.name = tokens[forest.position(initializer->captures.at(1).token_begin).token_index].text;
-                    planned.expression = initializer->captures.at(3).node;
+                    if (initializer->captures.size() == 1) {
+                        planned.expression = initializer->captures.at(0).node;
+                    } else {
+                        auto loop_type = token_type(initializer->captures.at(0).node);
+                        if (!loop_type) return std::unexpected(loop_type.error());
+                        planned.declared_type = *loop_type;
+                        planned.name = tokens[forest.position(initializer->captures.at(1).token_begin).token_index].text;
+                        planned.expression = initializer->captures.at(3).node;
+                    }
                     planned.condition = loop->captures.at(4).node;
                     planned.increment = loop->captures.at(6).node;
                     if (auto valid = validate_expression(planned.expression); !valid) {
@@ -1105,6 +1106,8 @@ namespace frontend::ast {
             const bool constructor = function_rule == grammar::language_rules::constructor_function();
             const bool fallible = function_rule == grammar::language_rules::fallible_function();
             const bool destructor = function_rule == grammar::language_rules::destructor_function();
+            const bool deleted = function_rule == grammar::language_rules::deleted_function();
+            plan.deleted = deleted;
             if (constructor) {
                 plan.kind = decl::Function::Kind::Constructor;
             } else if (destructor) {
@@ -1125,14 +1128,20 @@ namespace frontend::ast {
                                    !function->captures.empty() &&
                                    function->captures.front().kind == grammar::SymbolKind::Rule &&
                                    forest.get(function->captures.front().node).rule == grammar::language_rules::template_head();
-            const bool declares_failures = function_rule == grammar::language_rules::function() && !external && !fallible &&
+            const bool subscript = function_rule == grammar::language_rules::operator_function() &&
+                tokens[forest.position(function->captures.at(2).token_begin).token_index].kind == Token::Kind::punc_lbracket;
+            if (function_rule == grammar::language_rules::operator_function() && !subscript)
+                return unsupported(function_node, "only subscript operator definitions are supported");
+            const bool declares_failures = (subscript && function->captures.size() == 10) || function_rule == grammar::language_rules::function() && !external && !fallible &&
                 ((!templated && function->captures.size() == 8) || (templated && function->captures.size() == 9));
             const usize name_capture = external ? 3 : (constructor ? 1 : (fallible ? 1 : (destructor ? 2 : (templated ? 2 : 1))));
-            const usize parameters_capture = external ? 5 : (constructor ? 3 : (fallible ? 3 : (destructor ? 4 : (templated ? 4 : 3))));
-            const usize result_capture = external ? 7 : (fallible ? 5 : (templated ? 6 : 5));
-            const usize body_capture = constructor ? 7 : (fallible ? 6 : (destructor ? 6 :
+            const usize parameters_capture = subscript ? 5 : external ? 5 : (constructor ? 3 : (fallible ? 3 : (destructor ? 4 : (templated ? 4 : 3))));
+            const usize result_capture = subscript ? 7 : external ? 7 : (fallible ? 5 : (templated ? 6 : 5));
+            const usize body_capture = subscript ? (declares_failures ? 9 : 8) : constructor ? 7 : (fallible ? 6 : (destructor ? 6 :
                 (templated ? (declares_failures ? 8 : 7) : (declares_failures ? 7 : 6))));
-            if (external) {
+            if (subscript) {
+                plan.name = qualify_symbol(sources.identifier_table().intern("operator[]"), namespace_prefix);
+            } else if (external) {
                 const usize name_index = forest.position(function->captures.at(name_capture).token_begin).token_index;
                 plan.name = qualify_symbol(tokens[name_index].text, namespace_prefix);
             } else if (destructor) {
@@ -1172,10 +1181,11 @@ namespace frontend::ast {
                             plan.has_receiver = true;
                             return {};
                         }
-                        if (tokens[first_token].kind == Token::Kind::kw_mut && parsed_item->captures.size() > 1 &&
+                        if ((tokens[first_token].kind == Token::Kind::kw_mut || tokens[first_token].kind == Token::Kind::kw_auto) && parsed_item->captures.size() > 1 &&
                             tokens[forest.position(parsed_item->captures.at(1).token_begin).token_index].kind == Token::Kind::kw_this) {
                             plan.has_receiver = true;
-                            plan.receiver_mutable = true;
+                            plan.receiver_mutable = tokens[first_token].kind == Token::Kind::kw_mut;
+                            plan.receiver_deduced = tokens[first_token].kind == Token::Kind::kw_auto;
                             return {};
                         }
                     }
@@ -1269,7 +1279,7 @@ namespace frontend::ast {
                 }
             }
 
-            if (constructor || destructor) {
+            if (constructor || destructor || deleted) {
                 plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
             } else if (fallible) {
                 plan.result_types.push_back(planned_type{.kind = Token::Kind::kw_void});
@@ -1281,7 +1291,7 @@ namespace frontend::ast {
                 if (!first) {
                     return std::unexpected(first.error());
                 }
-                plan.result_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
+                plan.failure_types.push_back(qualify_type(*first, namespace_prefix, plan.type_parameters));
 
                 forest_node::ID tail_id = failures->captures.at(2).node;
                 for (;;) {
@@ -1296,7 +1306,7 @@ namespace frontend::ast {
                     if (!alternative) {
                         return std::unexpected(alternative.error());
                     }
-                    plan.result_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
+                    plan.failure_types.push_back(qualify_type(*alternative, namespace_prefix, plan.type_parameters));
                     tail_id = tail->captures.at(2).node;
                 }
             } else {
@@ -1306,11 +1316,12 @@ namespace frontend::ast {
                 }
                 if (!result->captures.empty()) {
                     usize type_capture = 1;
-                    if (external && result->captures.size() > 2 &&
+                    if (result->captures.size() > 2 &&
                         result->captures.at(1).kind == grammar::SymbolKind::Token &&
                         tokens[forest.position(result->captures.at(1).token_begin).token_index].kind ==
                             Token::Kind::kw_discard) {
                         type_capture = 2;
+                        plan.discardable = true;
                     }
 
                     auto type = token_type(result->captures.at(type_capture).node);
@@ -1342,7 +1353,7 @@ namespace frontend::ast {
                 }
             }
 
-            if (!external) {
+            if (!external && !deleted) {
                 const forest_node::ID block_node = function->captures.at(body_capture).node;
                 plan.body_span = span_of(block_node);
                 auto block = plan_block(block_node);
@@ -1352,6 +1363,21 @@ namespace frontend::ast {
                 plan.statements = std::move(*block);
             }
 
+            const auto deduces = [&](IdentifierTable::Symbol name) {
+                if (name == sources.identifier_table().intern("this")) return plan.receiver_deduced;
+                return std::any_of(plan.parameters.begin(), plan.parameters.end(), [&](const auto& p) {
+                    return p.name == name && p.type.qualifier == Token::Kind::kw_auto && !p.type.qualifier_source;
+                });
+            };
+            for (const auto& p : plan.parameters)
+                if (p.type.qualifier == Token::Kind::kw_auto && p.type.qualifier_source && !deduces(p.type.qualifier_source))
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span, "auto qualifier must name an independently deduced parameter"});
+            for (const auto& r : plan.result_types)
+                if (r.qualifier == Token::Kind::kw_auto && (!r.qualifier_source || !deduces(r.qualifier_source)))
+                    return std::unexpected(core::Error{core::ErrorCode::SemanticError, plan.span, "result auto qualifier must name an independently deduced parameter"});
+            for (auto& p : plan.parameters)
+                if (p.type.qualifier == Token::Kind::kw_auto && !p.type.qualifier_source)
+                    p.type.qualifier_source = p.name;
             return plan;
         };
         struct declaration_scope {
@@ -1446,7 +1472,11 @@ namespace frontend::ast {
                         (forest.get(field->captures.front().node).rule == grammar::language_rules::function() ||
                          forest.get(field->captures.front().node).rule == grammar::language_rules::constructor_function() ||
                          forest.get(field->captures.front().node).rule == grammar::language_rules::fallible_function() ||
-                         forest.get(field->captures.front().node).rule == grammar::language_rules::destructor_function())) {
+                         forest.get(field->captures.front().node).rule == grammar::language_rules::destructor_function() ||
+                         (forest.get(field->captures.front().node).rule == grammar::language_rules::operator_function() &&
+                          tokens[forest.position(selected(field->captures.front().node)->captures.at(2).token_begin).token_index].kind == Token::Kind::punc_lbracket) ||
+                         (forest.get(field->captures.front().node).rule == grammar::language_rules::deleted_function() &&
+                          selected(field->captures.front().node)->captures.at(1).kind == grammar::SymbolKind::Rule))) {
                         auto method = parse_function(field->captures.front().node, namespace_prefix, exported_declaration,
                                                      false, owner_class, plan.template_parameters);
                         if (!method) {
@@ -1498,7 +1528,7 @@ namespace frontend::ast {
             }
             const auto function_node = declaration_node;
             const bool external = declaration_rule == grammar::language_rules::foreign_function();
-            if (declaration_rule != grammar::language_rules::function() && !external) {
+            if (declaration_rule != grammar::language_rules::function() && declaration_rule != grammar::language_rules::fallible_function() && !external) {
                 continue;
             }
             auto function = parse_function(function_node, namespace_prefix, exported_declaration, external, {}, {});
@@ -1553,9 +1583,9 @@ namespace frontend::ast {
             build_block = [&](SourceSpan block_span, const std::vector<planned_statement>& children) {
                 std::vector<Statement::ID> statements;
                 for (const planned_statement& statement : children) {
-                    if (statement.kind == planned_statement::Kind::Return) {
+                    if (statement.kind == planned_statement::Kind::Return || statement.kind == planned_statement::Kind::Raise) {
                         const Expression::ID expression = statement.expression ? build_expression(statement.expression) : Expression::ID{};
-                        statements.push_back(context.statements.emplace<stmt::Return>(statement.span, stmt::Return{expression}));
+                        statements.push_back(context.statements.emplace<stmt::Return>(statement.span, stmt::Return{expression, statement.kind == planned_statement::Kind::Raise}));
                     } else if (statement.kind == planned_statement::Kind::Block) {
                         statements.push_back(build_block(statement.span, statement.children));
                     } else if (statement.kind == planned_statement::Kind::Expression) {
@@ -1570,7 +1600,8 @@ namespace frontend::ast {
                         statements.push_back(context.statements.emplace<stmt::Conditional>(statement.span,
                             stmt::Conditional{condition, then_branch, else_branch}));
                     } else if (statement.kind == planned_statement::Kind::For) {
-                        const Type::ID variable_type = materialize_type(statement.declared_type, function.type_parameters);
+                        const Type::ID variable_type = statement.name
+                            ? materialize_type(statement.declared_type, function.type_parameters) : Type::ID{};
                         const Expression::ID initializer = build_expression(statement.expression);
                         const Expression::ID condition = build_expression(statement.condition);
                         const Expression::ID increment = build_expression(statement.increment);
@@ -1611,7 +1642,7 @@ namespace frontend::ast {
                 }
                 return context.statements.emplace<stmt::Block>(block_span, stmt::Block{std::move(statements)});
             };
-            const auto body = build_block(function.body_span, function.statements);
+            const auto body = function.deleted ? Statement::ID{} : build_block(function.body_span, function.statements);
             std::vector<Type::ID> result_types;
             result_types.reserve(function.result_types.size());
             for (const planned_type& result_type : function.result_types) {
@@ -1639,8 +1670,10 @@ namespace frontend::ast {
             }
             payload.has_receiver = function.has_receiver;
             payload.receiver_mutable = function.receiver_mutable;
+            payload.receiver_deduced = function.receiver_deduced;
             payload.exported = function.exported;
             payload.external = function.external;
+            payload.discardable = function.discardable;
             payload.span = function.span;
             declarations_out.push_back(context.declarations.emplace<decl::Function>(function.span, std::move(payload)));
             function_ids.push_back(function_id);

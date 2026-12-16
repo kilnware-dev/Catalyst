@@ -168,6 +168,8 @@ core::Result<void> llvm_lowerer::lower_classes() {
             fields.push_back(type);
         }
 
+        // Distinct empty objects must occupy distinct storage.
+        if (fields.empty()) fields.push_back(llvm::Type::getInt8Ty(context));
         classes.at(definition.id)->setBody(fields, false);
     }
 
@@ -233,6 +235,18 @@ core::Result<void> llvm_lowerer::declare_functions() {
 
 core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::Function::Instruction& instruction,
                                                            llvm::IRBuilder<>& builder) {
+    if (instruction.kind == intermediate::Function::Instruction::Kind::SizeOf ||
+        instruction.kind == intermediate::Function::Instruction::Kind::AlignOf) {
+        auto* measured = lower_type(instruction.operand_type);
+        auto* result = lower_type(instruction.type);
+        if (!measured || !measured->isSized() || !result || !result->isIntegerTy())
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, instruction.span,
+                                               "cannot measure this object type"});
+        const auto& layout = module.getDataLayout();
+        const auto amount = instruction.kind == intermediate::Function::Instruction::Kind::SizeOf
+            ? layout.getTypeAllocSize(measured).getFixedValue() : layout.getABITypeAlign(measured).value();
+        return llvm::ConstantInt::get(result, amount);
+    }
     if (instruction.kind == intermediate::Function::Instruction::Kind::Integer) {
         llvm::Type* type = lower_type(instruction.type);
         if (type == nullptr || !type->isIntegerTy()) {

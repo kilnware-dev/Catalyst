@@ -14,6 +14,7 @@ struct Function {
     std::string name, symbol;
     Type result;
     std::vector<Type> parameters;
+    bool discardable{};
 };
 struct SourceRecord {
     std::string contents;

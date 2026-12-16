@@ -66,6 +66,7 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::parameter(), {rule(language_rules::type()), token(kind::identifier)}});
     grammar.add({language_rules::parameter(), {token(kind::kw_this)}});
     grammar.add({language_rules::parameter(), {token(kind::kw_mut), token(kind::kw_this)}});
+    grammar.add({language_rules::parameter(), {token(kind::kw_auto), token(kind::kw_this)}});
     grammar.add({language_rules::constructor_function(), {token(kind::kw_fn), rule(language_rules::qualified_name()),
         token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen), token(kind::punc_colon),
         rule(language_rules::constructor_initializers()), rule(language_rules::block())}});
@@ -87,8 +88,12 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::return_type(), {}});
     grammar.add({language_rules::return_type(), {token(kind::punc_arrow), rule(language_rules::type()),
         rule(language_rules::return_type_tail())}});
+    grammar.add({language_rules::return_type(), {token(kind::punc_arrow), token(kind::kw_discard),
+        rule(language_rules::type()), rule(language_rules::return_type_tail())}});
     grammar.add({language_rules::function_result_type(), {token(kind::punc_arrow), rule(language_rules::type()),
         rule(language_rules::return_type_tail())}});
+    grammar.add({language_rules::function_result_type(), {token(kind::punc_arrow), token(kind::kw_discard),
+        rule(language_rules::type()), rule(language_rules::return_type_tail())}});
     grammar.add({language_rules::return_type_tail(), {}});
     grammar.add({language_rules::return_type_tail(), {token(kind::punc_pipe), rule(language_rules::type()),
         rule(language_rules::return_type_tail())}});
@@ -110,6 +115,11 @@ void Function::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::type_argument_tail())}});
     grammar.add({language_rules::type(), {rule(language_rules::type_atom()), rule(language_rules::pointer_tail())}});
     grammar.add({language_rules::type(), {token(kind::kw_mut), rule(language_rules::type())}});
+    grammar.add({language_rules::type(), {token(kind::kw_const), rule(language_rules::type())}});
+    grammar.add({language_rules::type(), {token(kind::kw_auto), rule(language_rules::type())}});
+    for (kind source : {kind::identifier, kind::kw_this})
+        grammar.add({language_rules::type(), {token(kind::kw_auto), token(kind::punc_lparen), token(source),
+            token(kind::punc_rparen), rule(language_rules::type())}});
     grammar.add({language_rules::pointer_tail(), {}});
     grammar.add({language_rules::pointer_tail(), {token(kind::punc_star), rule(language_rules::pointer_tail())}});
     grammar.add({language_rules::pointer_tail(), {token(kind::punc_ampersand), rule(language_rules::pointer_tail())}});

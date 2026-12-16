@@ -20,9 +20,10 @@ struct Class {
 struct Type {
     Class::ID class_type;
     u32 pointer_depth{};
+    u08 reference_access{}; // 0: not a reference; 1: const; 2: mutable
 
     bool operator==(const Type& other) const {
-        return class_type == other.class_type && pointer_depth == other.pointer_depth;
+        return class_type == other.class_type && pointer_depth == other.pointer_depth && reference_access == other.reference_access;
     }
 };
 
