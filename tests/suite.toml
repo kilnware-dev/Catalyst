@@ -589,3 +589,7 @@ run = { exit = 0 }
 [circular_module_value_layout]
 source = "imports/circular_value_layout/main.cb"
 reject = { code = "CAT1006", message = "circular class layout dependency" }
+
+[circular_library_contract_clean_build]
+source = "imports/circular_library_contract/main.cb"
+run = { exit = 42 }

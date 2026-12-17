@@ -64,7 +64,7 @@ struct ProjectSettings {
     std::vector<std::filesystem::path> library_paths;
     std::vector<std::filesystem::path> provider_paths;
     std::vector<frontend::library::Provider> providers;
-    std::map<std::string,std::filesystem::path> project_libraries;
+    std::map<std::string,std::filesystem::path> project_libraries, project_contracts;
     std::map<std::string,std::string> frontends;
     bool external_frontends_authorized{};
     std::string library_name;

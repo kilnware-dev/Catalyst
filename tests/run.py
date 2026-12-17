@@ -90,6 +90,13 @@ def run_case(compiler, case, work, timeout):
                     continue
                 entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
                 out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
+    # A fixture may declare its own project libraries, independently of STD.
+    fixture = source.parent / "libraries.json"
+    if fixture.is_file():
+        with manifest.open("a", encoding="utf-8") as out:
+            for name, definition in json.loads(fixture.read_text(encoding="utf-8")).items():
+                entry = json.dumps((source.parent / definition["entry"]).resolve().as_posix())
+                out.write(f"  {name}:\n    type: {definition['type']}\n    entry: {entry}\n")
     command = [str(compiler), str(manifest)]
     result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
     context = f"command: {command!r}\n{details(result)}"
@@ -104,6 +111,8 @@ def run_case(compiler, case, work, timeout):
         if isinstance(expected, dict) and expected["message"].encode() not in result.stdout:
             raise TestError(f"expected diagnostic message {expected['message']!r}\n{context}")
         return
+    if fixture.is_file() and (b"Build failed" in result.stdout or b"dependency cycle" in result.stderr):
+        raise TestError(f"library startup failed\n{context}")
     generations = output.parent / ".generations"
     products = list(generations.glob("artifact-*/" + output.name))
     if result.returncode != 0 or b"Build succeeded" not in result.stdout or not products:

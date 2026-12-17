@@ -261,7 +261,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         for(const auto& path:project->sources)collect(collect,path,false);
         for(const auto& path:project->include_paths)collect(collect,path,true);
     }catch(const std::exception& e){result.message=e.what();return finish(CompilationStatus::input_error);}
-    frontend::library::Search search{project->library_paths,project->provider_paths,project->providers,project->project_libraries};
+    frontend::library::Search search{project->library_paths,project->provider_paths,project->providers,project->project_libraries,project->project_contracts,project->library_name,project->defines};
     try {
     frontend::register_source_closure(sources, source_id, project->source_paths, diagnostics);
     if(!diagnostics.has_errors()){auto discovered=frontend::library::discover_sources(search,reader,sources,source_id,project->source_paths,diagnostics);if(!discovered)diagnostics.errors.push_back(discovered.error());}

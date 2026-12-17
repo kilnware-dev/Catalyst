@@ -291,15 +291,48 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
     try {
         struct Resolved{Interface value;std::filesystem::path descriptor,link,runtime;};
         std::map<std::string,Resolved> resolved;
-        std::set<std::string> visiting;
         std::vector<std::string> order;
+        // A source-only contract has no native artifact to wait for. Snapshot its
+        // registered sources in memory; the normal parser and lowerer still validate them.
+        auto contract_interface=[&](const std::string& name,const std::filesystem::path& entry){
+            SourceFileTable files{sources.identifier_table(),read,{},search.defines};
+            core::Diagnostics diagnostics;
+            auto root=files.load(entry);
+            register_source_closure(files,root,{},diagnostics);
+            require(!diagnostics.has_errors(),"could not register project contract sources");
+            Interface value;value.name=name;value.abi=host_abi();
+            value.dependencies=files.library_dependencies();
+            std::map<usize,usize> indices;
+            for(const auto& file:files.all()){
+                indices.emplace(file->id.index(),value.sources.size());
+                value.sources.push_back(SourceRecord{.contents=file->contents});
+            }
+            for(const auto& file:files.all()){
+                auto& record=value.sources.at(indices.at(file->id.index()));
+                for(const auto& edge:file->imports)record.imports.push_back({indices.at(edge.target.index()),edge.offset,edge.exported});
+                for(const auto& edge:file->module_imports)record.module_imports.push_back({edge.name,edge.offset,edge.exported});
+                for(const auto& module:file->modules){
+                    require(!value.source_modules.contains(module.name),"ambiguous project contract module");
+                    auto& members=value.source_modules[module.name];
+                    for(auto id:module_source_files(files,module.name))members.push_back(indices.at(id.index()));
+                }
+            }
+            require(!value.source_modules.empty(),"project contract has no modules");
+            return value;
+        };
         auto resolve=[&](auto&& self,const std::string& name)->void {
-            if(visiting.contains(name))throw std::runtime_error("cyclic library dependency: "+name);
-            if(resolved.contains(name))return;
+            if(name==search.current_library||resolved.contains(name))return;
             require(valid_library_name(name),"invalid library identifier");
             require(resolved.size()<256,"library dependency limit exceeded");
             auto candidate=locate(search,read,name);
-            if(!candidate)throw std::runtime_error("library not found: "+name);
+            if(!candidate){
+                auto contract=search.project_contracts.find(name);
+                if(contract==search.project_contracts.end())throw std::runtime_error("library not found: "+name);
+                auto value=contract_interface(name,contract->second);
+                resolved.emplace(name,Resolved{value,contract->second,{},{}});
+                for(const auto& dep:value.dependencies)self(self,dep);
+                order.push_back(name);return;
+            }
             if(candidate->source)throw std::runtime_error("source library used as a precompiled dependency: "+name);
             auto descriptor=candidate->path;auto data=candidate->data;
             auto value=decode(*data);
@@ -318,9 +351,9 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
                 if(!native_runtime)throw std::runtime_error("missing runtime library: "+runtime.string());
                 require(artifact_fingerprint(*native_runtime)==value.runtime_fingerprint,"runtime library does not match its Cinnabar interface");
             }
-            visiting.insert(name);resolved.emplace(name,Resolved{value,descriptor,link,runtime});
+            resolved.emplace(name,Resolved{value,descriptor,link,runtime});
             for(const auto& dep:value.dependencies)self(self,dep);
-            visiting.erase(name);order.push_back(name);
+            order.push_back(name);
         };
         for(const auto& name:sources.library_dependencies())if(!sources.is_source_library(name))resolve(resolve,name);
         for(auto it=order.rbegin();it!=order.rend();++it) {
@@ -385,8 +418,9 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
             }
         }
         auto merge=[](auto& into,const auto& from){for(const auto& [module,groups]:from)for(const auto& group:groups)into[module].push_back(group);};
+        if(!search.current_library.empty())for(const auto& file:sources.all())for(const auto& module:file->modules)exports[search.current_library][module.name].push_back(module_source_files(sources,module.name));
         for(const auto& name:order){auto& scope=sources.library_scopes[name];merge(scope,exports[name]);for(const auto& dependency:resolved.at(name).value.dependencies)merge(scope,exports[dependency]);}
-        for(const auto& name:sources.library_dependencies())if(!sources.is_source_library(name))merge(sources.library_modules,exports[name]);
+        for(const auto& name:sources.library_dependencies())if(!sources.is_source_library(name)&&name!=search.current_library)merge(sources.library_modules,exports[name]);
         return {};
     } catch(const std::exception& e){return fail(e.what());}
 }
@@ -396,7 +430,7 @@ core::Result<Interface> build(std::string name,backend::ArtifactKind kind,const 
     if(!valid_library_name(name))return fail("library name must be a Cinnabar identifier");
     Interface value;value.native_packages=sources.native_binding_names();value.name=name;value.abi=host_abi();value.link_file=link_path(output,kind).filename().string();
     if(kind==backend::ArtifactKind::shared_library)value.runtime_file=output.filename().string();
-    for(const auto& dep:sources.library_dependencies())if(!sources.is_source_library(dep))value.dependencies.push_back(dep);
+    for(const auto& dep:sources.library_dependencies())if(dep!=name&&!sources.is_source_library(dep))value.dependencies.push_back(dep);
     const bool contract=kind==backend::ArtifactKind::library_interface&&foreign_link.empty();
     value.foreign=kind==backend::ArtifactKind::library_interface&&!contract;
     if(contract)value.link_file.clear();

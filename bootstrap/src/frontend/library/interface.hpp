@@ -60,6 +60,9 @@ struct Search {
     std::vector<std::filesystem::path> providers;
     std::vector<Provider> configured_providers;
     std::map<std::string,std::filesystem::path> project_libraries;
+    std::map<std::string,std::filesystem::path> project_contracts;
+    std::string current_library;
+    GlobalDefines defines = native_defines();
 };
 using Read=SourceFileTable::Reader;
 struct NativePackage {

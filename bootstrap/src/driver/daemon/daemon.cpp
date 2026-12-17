@@ -281,6 +281,10 @@ public:
                     auto type=f[++i];if(type!="directory"&&type!="vcpkg")throw std::runtime_error("invalid provider type");
                     settings.providers.push_back({type=="directory"?frontend::library::Provider::Kind::directory:frontend::library::Provider::Kind::vcpkg,path_field(f[++i])});continue;
                 }
+                if(f[i]=="--project-contract"){
+                    if(i+2>=f.size())throw std::runtime_error("missing project contract name/path");
+                    auto library=f[++i];if(!settings.project_contracts.emplace(library,path_field(f[++i])).second)throw std::runtime_error("duplicate project contract");continue;
+                }
                 if(f[i]=="--project-library"){
                     if(i+2>=f.size())throw std::runtime_error("missing project library name/path");
                     auto library=f[++i];if(!settings.project_libraries.emplace(library,path_field(f[++i])).second)throw std::runtime_error("duplicate project library");continue;
@@ -541,6 +545,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         fields.push_back("--library-paths");
         // Current project outputs are discovered automatically.
         for(const auto& [library,definition]:manifest.targets)if(frontend::library::is_library(definition.kind)||definition.kind==backend::ArtifactKind::library_interface){fields.push_back("--project-library");fields.push_back(library);fields.push_back(path_text(build_root()/library));}
+        for(const auto& [library,definition]:manifest.targets)if(definition.kind==backend::ArtifactKind::library_interface&&definition.foreign_link.empty()&&definition.package.empty()&&definition.native_library.empty()){fields.push_back("--project-contract");fields.push_back(library);fields.push_back(path_text(definition.entry));}
         for(const auto& path:target.library_paths)fields.push_back(path_text(path));
         fields.push_back("--providers");
         const auto add_provider=[&](const auto& provider){fields.push_back("--provider");fields.push_back(provider.kind==frontend::library::Provider::Kind::directory?"directory":"vcpkg");fields.push_back(path_text(provider.path));};
@@ -656,12 +661,16 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         std::vector<std::string> sorted;std::set<std::string> visiting,visited;
         auto visit=[&](auto&& self,const std::string& name)->void {
             if(visited.contains(name))return;
-            if(!visiting.insert(name).second)throw std::runtime_error("local library dependency cycle involving "+name);
+            if(!visiting.insert(name).second){
+                const auto& target=manifest.targets.at(name);
+                if(target.kind==backend::ArtifactKind::library_interface&&target.foreign_link.empty()&&target.package.empty()&&target.native_library.empty())return;
+                throw std::runtime_error("local native library dependency cycle involving "+name);
+            }
             for(const auto& dependency:edges.at(name))self(self,dependency);
             visiting.erase(name);visited.insert(name);sorted.push_back(name);
         };
-        try{for(const auto& [name,dependencies]:edges)visit(visit,name);library_order=std::move(sorted);last_graph_error.clear();}
-        catch(const std::exception& e){if(last_graph_error!=e.what()){last_graph_error=e.what();std::cerr<<last_graph_error<<'\n';}library_order.clear();for(const auto& [name,dependencies]:edges)library_order.push_back(name);}
+        try{for(const auto& [name,dependencies]:edges)if(manifest.targets.at(name).kind==backend::ArtifactKind::library_interface)visit(visit,name);for(const auto& [name,dependencies]:edges)visit(visit,name);library_order=std::move(sorted);last_graph_error.clear();}
+        catch(const std::exception& e){if(last_graph_error!=e.what()){last_graph_error=e.what();std::cerr<<last_graph_error<<'\n';}library_order.clear();}
     };
     const auto start_profile=[&]{
         std::cout<<"Profile: "<<profile<<" | Platform: "<<platform<<" | Output: "<<path_text(build_root())<<std::endl;

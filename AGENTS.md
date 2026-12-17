@@ -8,3 +8,4 @@
 1. Give ALOT of respect to the specification.
 1. give SOO much respect to the specification.
 1. Dont go across library / executable boundries includes
+1. always put spaces around {} etc
