@@ -38,6 +38,7 @@ grammar::Grammar make_grammar() {
         grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(declaration), rule(language_rules::declarations())}});
     }
     grammar.add({language_rules::named_concept(), {token(kind::kw_concept), token(kind::identifier), token(kind::punc_lbrace), rule(language_rules::entity_requirements()), token(kind::punc_rbrace)}});
+    grammar.add({language_rules::named_concept(), {rule(language_rules::template_head()), token(kind::kw_concept), token(kind::identifier), token(kind::punc_lbrace), rule(language_rules::concept_requirements()), token(kind::punc_rbrace)}});
     grammar.add({language_rules::entity_requirements(), {}});
     grammar.add({language_rules::entity_requirements(), {rule(language_rules::qualified_name()), token(kind::punc_semicolon), rule(language_rules::entity_requirements())}});
     for (auto function : {language_rules::function(), language_rules::fallible_function(), language_rules::foreign_function()})
@@ -71,7 +72,7 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::foreign_function()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::class_declaration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {token(kind::kw_export), rule(language_rules::type_alias()), rule(language_rules::declarations())}});
-    grammar.add({language_rules::namespace_declaration(), {token(kind::kw_namespace), token(kind::identifier), token(kind::punc_lbrace),
+    grammar.add({language_rules::namespace_declaration(), {token(kind::kw_namespace), rule(language_rules::qualified_name()), token(kind::punc_lbrace),
         rule(language_rules::declarations()), token(kind::punc_rbrace)}});
     grammar.add({language_rules::module_declaration(), {token(kind::kw_module), token(kind::identifier), token(kind::punc_lbrace),
         rule(language_rules::declarations()), token(kind::punc_rbrace)}});
@@ -80,7 +81,7 @@ grammar::Grammar make_grammar() {
     grammar.add({language_rules::qualified_name_tail(), {}});
     grammar.add({language_rules::qualified_name_tail(), {token(kind::punc_coloncolon), token(kind::identifier),
         rule(language_rules::qualified_name_tail())}});
-    grammar.add({language_rules::type_alias(), {token(kind::kw_using), token(kind::identifier), token(kind::punc_equal), rule(language_rules::type()), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::type_alias(), {token(kind::kw_using), token(kind::identifier), token(kind::punc_equal), rule(language_rules::type()), rule(language_rules::return_type_tail()), token(kind::punc_semicolon)}});
     grammar.add({language_rules::declarations(), {rule(language_rules::source_registration()), rule(language_rules::declarations())}});
     grammar.add({language_rules::declarations(), {rule(language_rules::file_import()), rule(language_rules::declarations())}});
     grammar.add({language_rules::source_registration(), {token(kind::kw_include), token(kind::string_literal), token(kind::punc_semicolon)}});
@@ -88,10 +89,10 @@ grammar::Grammar make_grammar() {
         token(kind::punc_rchevron), token(kind::punc_semicolon)}});
     grammar.add({language_rules::file_import(), {token(kind::kw_import), token(kind::string_literal), token(kind::punc_semicolon)}});
     grammar.add({language_rules::file_import(), {token(kind::kw_export), token(kind::kw_import), token(kind::string_literal), token(kind::punc_semicolon)}});
-    grammar.add({language_rules::file_import(), {token(kind::kw_import), token(kind::punc_lchevron), token(kind::identifier),
+    grammar.add({language_rules::file_import(), {token(kind::kw_import), token(kind::punc_lchevron), rule(language_rules::qualified_name()),
         token(kind::punc_rchevron), token(kind::punc_semicolon)}});
     grammar.add({language_rules::file_import(), {token(kind::kw_export), token(kind::kw_import), token(kind::punc_lchevron),
-        token(kind::identifier), token(kind::punc_rchevron), token(kind::punc_semicolon)}});
+        rule(language_rules::qualified_name()), token(kind::punc_rchevron), token(kind::punc_semicolon)}});
     grammar.add({language_rules::statement(), {rule(language_rules::block())}});
     grammar.add({language_rules::statement(), {rule(language_rules::return_statement())}});
     grammar.add({language_rules::statement(), {rule(language_rules::variable())}});

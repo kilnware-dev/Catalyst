@@ -1,0 +1,14 @@
+import "../error.cb";
+
+namespace std::io {
+	export using failure = timeout | interrupted  | permission_denied;
+
+	export template<writer_t>
+	concept writer {
+	    fn write(mut writer_t*, void*, usize) -> usize | failure;
+	}
+	export template<reader_t>
+	concept reader {
+	    fn read_to(mut reader_t*, mut void*, usize) -> usize | failure;
+	}
+}

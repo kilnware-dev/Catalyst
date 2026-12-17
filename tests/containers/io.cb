@@ -1,0 +1,10 @@
+include <std>;
+include <cbrt>;
+import <std::io>;
+
+fn main() -> i32 {
+    std::io::sink output;
+    std::io::source input;
+    std::io::file file;
+    return 0;
+}

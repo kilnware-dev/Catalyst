@@ -37,6 +37,8 @@ private:
         SourceSpan span;
         bool exported{};
         bool concept_declaration{};
+        bool type_declaration{};
+        bool namespace_declaration{};
         std::vector<std::string> requirements;
     };
     std::vector<EnvironmentEntry> environment;

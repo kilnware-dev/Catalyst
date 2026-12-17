@@ -1,16 +1,10 @@
 namespace std {
     namespace bytes {
-        extern "C" fn cinnabar_runtime_bytes_copy(mut void* destination, void* source, usize size) ;
-        export fn copy(mut void* destination, void* source, usize size)  { cinnabar_runtime_bytes_copy(destination, source, size); }
-        extern "C" fn cinnabar_runtime_bytes_move(mut void* destination, void* source, usize size) ;
-        export fn move(mut void* destination, void* source, usize size)  { cinnabar_runtime_bytes_move(destination, source, size); }
-        extern "C" fn cinnabar_runtime_bytes_fill(mut void* destination, u08 value, usize size) ;
-        export fn fill(mut void* destination, u08 value, usize size)  { cinnabar_runtime_bytes_fill(destination, value, size); }
-        extern "C" fn cinnabar_runtime_bytes_zero(mut void* destination, usize size) ;
-        export fn zero(mut void* destination, usize size)  { cinnabar_runtime_bytes_zero(destination, size); }
-        extern "C" fn cinnabar_runtime_bytes_compare(void* lhs, void* rhs, usize size) -> i32;
-        export fn compare(void* lhs, void* rhs, usize size) -> i32 { return cinnabar_runtime_bytes_compare(lhs, rhs, size); }
-        extern "C" fn cinnabar_runtime_bytes_equal(void* lhs, void* rhs, usize size) -> bool;
-        export fn equal(void* lhs, void* rhs, usize size) -> bool { return cinnabar_runtime_bytes_equal(lhs, rhs, size); }
+        export extern fn copy(mut void* destination, void* source, usize size); 
+        export extern fn move(mut void* destination, void* source, usize size); 
+        export extern fn fill(mut void* destination, u08 value, usize size);
+        export extern fn zero(mut void* destination, usize size);
+        export extern fn compare(void* lhs, void* rhs, usize size) -> i32;
+        export extern fn equal(void* lhs, void* rhs, usize size) -> bool;
     }
 }

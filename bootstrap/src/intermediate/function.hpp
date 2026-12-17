@@ -70,6 +70,10 @@ struct Function {
     bool external{};
     std::string function_abi;
     std::string native_symbol;
+    bool native_extern{};
+    std::vector<instantiation::TemplateArgument> template_arguments;
+    std::vector<instantiation::TemplateArgument> owner_arguments;
+    bool readonly_receiver{};
     bool dynamic_import{};
 };
 

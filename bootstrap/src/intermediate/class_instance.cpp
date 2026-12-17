@@ -23,6 +23,9 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
 
     const frontend::ast::decl::Class& declaration = declarations[declaration_index];
     const auto& template_parameters = lowerer.context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
+    ast_lowerer::LookupGuard lookup_guard(lowerer.instantiation_lookup,
+        template_parameters.empty() ? SourceSpan{} : queued.use_span);
+    ast_lowerer::DependentArgumentsGuard dependent_guard(lowerer.active_dependent_arguments, queued.key.template_arguments);
     if (queued.key.template_arguments.size() != template_parameters.size()) {
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
                                            "incorrect template argument count for class instance"});

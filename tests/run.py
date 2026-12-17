@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Run Cinnabar executable tests described by suite.toml files."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parent
+
+
+class TestError(Exception):
+    pass
+
+
+def load_suites(root):
+    cases = []
+    for suite in sorted(root.rglob("suite.toml")):
+        try:
+            data = tomllib.loads(suite.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, tomllib.TOMLDecodeError) as exc:
+            raise TestError(f"{suite}: {exc}") from exc
+        prefix = suite.parent.relative_to(root).as_posix()
+        for name, case in data.items():
+            label = f"{prefix}/{name}" if prefix != "." else name
+            if not isinstance(case, dict) or set(case) - {"source", "compile", "run", "reject"}:
+                raise TestError(f"{label}: expected a test table with known fields")
+            source = case.get("source")
+            if not isinstance(source, str) or not source or Path(source).is_absolute():
+                raise TestError(f"{label}: source must be a relative path")
+            source_path = (suite.parent / source).resolve()
+            if not source_path.is_relative_to(suite.parent.resolve()) or not source_path.is_file():
+                raise TestError(f"{label}: source must be an existing file inside the suite directory")
+            outcomes = set(case) & {"compile", "run", "reject"}
+            if len(outcomes) != 1:
+                raise TestError(f"{label}: specify exactly one of compile, run, or reject")
+            kind = next(iter(outcomes))
+            expectation = case[kind]
+            if kind == "compile" and expectation is not True:
+                raise TestError(f"{label}: compile must be true")
+            if kind == "reject":
+                if isinstance(expectation, dict):
+                    if (set(expectation) != {"code", "message"} or
+                        any(not isinstance(value, str) or not value for value in expectation.values())):
+                        raise TestError(f"{label}: reject needs a code and message substring")
+                elif not isinstance(expectation, str) or not expectation:
+                    raise TestError(f"{label}: reject must be a diagnostic code")
+            if kind == "run":
+                if (not isinstance(expectation, dict) or set(expectation) - {"exit", "stdout", "stderr"}
+                    or type(expectation.get("exit")) is not int or not 0 <= expectation["exit"] <= 255
+                    or any(not isinstance(expectation[k], str) for k in ("stdout", "stderr") if k in expectation)):
+                    raise TestError(f"{label}: run needs exit (0..255) and optional stdout/stderr strings")
+            cases.append((label, source_path, kind, expectation))
+    return cases
+
+
+def execute(command, cwd, timeout, commands=None):
+    try:
+        return subprocess.run(command, cwd=cwd, capture_output=True, timeout=timeout, input=commands)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise TestError(f"could not complete {command!r}: {exc}") from exc
+
+
+def details(result):
+    return (f"exit: {result.returncode}\nstdout:\n{result.stdout.decode('utf-8', errors='replace')}"
+            f"\nstderr:\n{result.stderr.decode('utf-8', errors='replace')}")
+
+
+def normalized_output(value):
+    return value.replace(b"\r\n", b"\n")
+
+
+def run_case(compiler, case, work, timeout):
+    label, source, kind, expected = case
+    output = work / ".build" / "debug" / "program" / ("program.exe" if os.name == "nt" else "program")
+    manifest = work / "cinnabar.yaml"
+    manifest.write_text('version: "2026.12"\ndefault_target: program\ntargets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
+    if 'include <std>;' in source.read_text(encoding="utf-8"):
+        repo = ROOT.parent
+        with manifest.open("a", encoding="utf-8") as out:
+            for name, library_kind in (("std", "library-interface"), ("windows", "static"), ("cbrt", "static")):
+                if name == "windows" and os.name != "nt":
+                    continue
+                entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
+                out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
+    command = [str(compiler), str(manifest)]
+    result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
+    context = f"command: {command!r}\n{details(result)}"
+    if kind == "reject":
+        if result.returncode != 0 or b"Build failed" not in result.stdout:
+            raise TestError(f"expected diagnostic failure from check\n{context}")
+        errors = re.findall(rb"error (CAT[0-9]+):([^\r\n]*)", result.stdout)
+        code = expected["code"] if isinstance(expected, dict) else expected
+        messages = [message for actual, message in errors if actual == code.encode()]
+        if not messages:
+            raise TestError(f"expected diagnostic {code!r}; got {errors!r}\n{context}")
+        if isinstance(expected, dict) and expected["message"].encode() not in result.stdout:
+            raise TestError(f"expected diagnostic message {expected['message']!r}\n{context}")
+        return
+    generations = output.parent / ".generations"
+    products = list(generations.glob("artifact-*/" + output.name))
+    if result.returncode != 0 or b"Build succeeded" not in result.stdout or not products:
+        raise TestError(f"compilation failed or produced no executable\n{context}")
+    output = max(products, key=lambda path: path.stat().st_mtime_ns)
+    if kind == "run":
+        result = execute([str(output)], work, timeout)
+        context = f"command: {[str(output)]!r}\n{details(result)}"
+        if result.returncode != expected["exit"]:
+            raise TestError(f"expected exit {expected['exit']}\n{context}")
+        for stream in ("stdout", "stderr"):
+            if stream in expected and normalized_output(getattr(result, stream)) != normalized_output(expected[stream].encode("utf-8")):
+                raise TestError(f"unexpected {stream}; expected {expected[stream]!r}\n{context}")
+
+
+def run_worker(compiler, case, work, timeout):
+    try:
+        work.mkdir()
+        run_case(compiler, case, work, timeout)
+        return None
+    except (TestError, OSError) as exc:
+        return str(exc)
+
+
+def run_cases(compiler, cases, root, timeout, jobs):
+    failures = 0
+    with ThreadPoolExecutor(max_workers=min(jobs, len(cases))) as pool:
+        pending = {pool.submit(run_worker, compiler, case, root / str(index), timeout): case[0]
+                   for index, case in enumerate(cases)}
+        for future in as_completed(pending):
+            label = pending[future]
+            error = future.result()
+            if error is None:
+                print(f"PASS {label}", flush=True)
+            else:
+                failures += 1
+                print(f"FAIL {label}: {error}", file=sys.stderr, flush=True)
+    return failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", required=True, type=Path, help="path to compiler executable")
+    parser.add_argument("--suite", help="suite path relative to tests (use . for the root suite)")
+    parser.add_argument("--test", help="full test ID, relative to tests")
+    parser.add_argument("--timeout", type=float, default=30, help="seconds per compiler or program invocation")
+    parser.add_argument("-j", "--jobs", type=int, default=min(4, os.cpu_count() or 1),
+                        help="concurrent tests (default: up to 4; 1 for serial execution)")
+    args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
+    if not 0 < args.timeout < float("inf"):
+        parser.error("--timeout must be a positive finite number")
+    compiler = Path(shutil.which(str(args.compiler)) or args.compiler).resolve()
+    try:
+        if not compiler.is_file():
+            raise TestError(f"compiler does not exist: {compiler}")
+        cases = load_suites(ROOT)
+        if args.suite is not None:
+            cases = [c for c in cases if (c[0].rsplit('/', 1)[0] if '/' in c[0] else '.') == args.suite]
+        if args.test is not None:
+            cases = [c for c in cases if c[0] == args.test]
+        if not cases:
+            raise TestError("no tests found or selected")
+        with tempfile.TemporaryDirectory(prefix="crucible-tests-") as temp:
+            failures = run_cases(compiler, cases, Path(temp), args.timeout, args.jobs)
+        print(f"{len(cases) - failures} passed, {failures} failed")
+        return 1 if failures else 0
+    except TestError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

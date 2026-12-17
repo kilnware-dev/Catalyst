@@ -1,3 +1,5 @@
+#include "intermediate/native_symbol.hpp"
+#include <set>
 #include "backend/llvm/lowering.hpp"
 
 #include <llvm/ADT/APInt.h>
@@ -204,10 +206,11 @@ std::string llvm_lowerer::function_name(const intermediate::Function& function) 
         return source_name;
     }
 
-    return "cinnabar." + source_name + "." + std::to_string(function.id.index());
+    return intermediate::NativeMangler(program, identifiers).function(function) + "#" + std::to_string(function.id.index());
 }
 
 core::Result<void> llvm_lowerer::declare_functions() {
+    std::set<std::string> definitions;
     for (const intermediate::Function& function : program.functions) {
         std::vector<llvm::Type*> parameters;
         parameters.reserve(function.parameters.size());
@@ -230,8 +233,11 @@ core::Result<void> llvm_lowerer::declare_functions() {
         auto linkage=(!program.library_name.empty()&&!function.external&&function.native_symbol.empty()&&function.function_abi.empty())
             ?llvm::GlobalValue::InternalLinkage:llvm::GlobalValue::ExternalLinkage;
         const auto symbol=function_name(function);
+        if (!function.external && !definitions.insert(symbol).second)
+            return std::unexpected(core::Error(core::ErrorCode::SemanticError,function.span,"duplicate native function definition: "+symbol));
         if(auto* existing=module.getFunction(symbol)) {
-            if(function.external&&existing->isDeclaration()&&existing->getFunctionType()==signature&&existing->getCallingConv()==calling_convention(module,function.function_abi)) {
+            if((function.external || function.native_extern)&&existing->isDeclaration()&&existing->getFunctionType()==signature&&existing->getCallingConv()==calling_convention(module,function.function_abi)) {
+                if (!function.external) existing->setDLLStorageClass(llvm::GlobalValue::DefaultStorageClass);
                 functions.emplace(function.id,existing);continue;
             }
             return std::unexpected(core::Error(core::ErrorCode::SemanticError,function.span,"duplicate native function symbol: "+symbol));
@@ -811,6 +817,7 @@ core::Result<void> llvm_lowerer::lower() {
     }
 
     for (const intermediate::Function& function : program.functions) {
+        if (function.external) continue;
         auto lowered = lower_function(function);
         if (!lowered) {
             return lowered;

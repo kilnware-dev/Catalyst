@@ -24,6 +24,15 @@ struct TypeAlias {
     Type::ID target;
     SourceSpan span;
     bool exported{};
+    std::vector<Type::ID> alternatives;
+};
+
+struct NamedConcept {
+    IdentifierTable::Symbol name;
+    SourceSpan span;
+    bool exported{};
+    TemplateParameterList::ID parameters;
+    std::vector<decl::Function::OperationRequirement> requirements;
 };
 
 struct ast_context {
@@ -37,6 +46,7 @@ struct ast_context {
     std::vector<ResolvedReference> resolved_references;
     std::vector<ResolvedCall> resolved_calls;
     std::vector<TypeAlias> type_aliases;
+    std::vector<NamedConcept> concepts;
 };
 
 } // namespace frontend::ast

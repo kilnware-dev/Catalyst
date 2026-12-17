@@ -10,15 +10,17 @@ void Class::register_grammar(grammar::Grammar& grammar) {
     using grammar::token;
     using kind = Token::Kind;
 
-    grammar.add({language_rules::class_declaration(), {token(kind::kw_class), token(kind::identifier), token(kind::punc_lbrace),
+    grammar.add({language_rules::class_declaration(), {token(kind::kw_class), rule(language_rules::qualified_type_name()), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::class_declaration(), {token(kind::kw_class), rule(language_rules::qualified_type_name()), token(kind::punc_lbrace),
         rule(language_rules::class_fields()), token(kind::punc_rbrace), rule(language_rules::class_terminator())}});
     grammar.add({language_rules::class_declaration(), {rule(language_rules::template_head()), token(kind::kw_class),
-        token(kind::identifier), token(kind::punc_lbrace), rule(language_rules::class_fields()), token(kind::punc_rbrace),
+        rule(language_rules::qualified_type_name()), token(kind::punc_lbrace), rule(language_rules::class_fields()), token(kind::punc_rbrace),
         rule(language_rules::class_terminator())}});
     grammar.add({language_rules::class_terminator(), {}});
     grammar.add({language_rules::class_terminator(), {token(kind::punc_semicolon)}});
     grammar.add({language_rules::class_fields(), {}});
     grammar.add({language_rules::class_fields(), {rule(language_rules::class_field()), rule(language_rules::class_fields())}});
+    grammar.add({language_rules::class_field(), {rule(language_rules::class_declaration())}});
     grammar.add({language_rules::class_field(), {rule(language_rules::type()), token(kind::identifier), token(kind::punc_semicolon)}});
     grammar.add({language_rules::class_field(), {token(kind::kw_public), token(kind::punc_colon)}});
     grammar.add({language_rules::class_field(), {token(kind::kw_private), token(kind::punc_colon)}});

@@ -1,4 +1,5 @@
 namespace win32 {
+    export using HANDLE = mut void*;
     export using HWND = class HWND_t*;
     export using HINSTANCE = class HINSTANCE_t*;
     export using HMODULE = HINSTANCE;

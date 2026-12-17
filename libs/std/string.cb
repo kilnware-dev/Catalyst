@@ -1,4 +1,5 @@
-import <std>;
+import "error.cb";
+import "memory.cb";
 
 namespace std {
     // char_t is a character code unit. Capacity excludes the trailing zero.
@@ -25,7 +26,7 @@ namespace std {
             if (this.data != nullptr) {
                 discard $this.data[this.length];
             }
-            free(this.data);
+            if (this.data != nullptr) { free(this.data); }
             this.data = storage;
             this.capacity = capacity;
         }
@@ -48,7 +49,7 @@ namespace std {
         // The source may designate this string, including its terminating zero.
         fn append(mut this, char_t* data, usize length) -> void | allocation_failure | overflow {
             if (length == 0) { return; }
-            if (length > usize::max - this.length) { return overflow(); }
+            if (length > this.max_size() - this.length) { return overflow(); }
 
             usize previous = this.length;
             usize required = previous + length;
@@ -115,8 +116,12 @@ namespace std {
 
         fn concat(this, char_t* other) -> basic_string | allocation_failure | overflow {
             std::basic_string<char_t> result;
+            usize other_length = 0;
+            while (other[other_length] != char_t()) { ++other_length; }
+            if (other_length > this.max_size() - this.length) { return overflow(); }
+            @result.reserve(this.length + other_length) ?? void;
             @result.append(this.data, this.length) ?? void;
-            @result.append(other) ?? void;
+            @result.append(other, other_length) ?? void;
             return $result;
         }
 
@@ -144,8 +149,12 @@ namespace std {
         }
 
         fn length(this) -> usize { return this.length; }
+        fn size(this) -> usize { return this.length; }
         fn capacity(this) -> usize { return this.capacity; }
+        fn max_size(this) -> usize { return (usize::max / sizeof(char_t)) - 1; }
         fn empty(this) -> bool { return this.length == 0; }
+
+        fn data(this) -> char_t* { return this.cstr(); }
 
         fn cstr(this) -> char_t* {
             if (this.data == nullptr) { return &this.terminator; }
@@ -179,6 +188,7 @@ namespace std {
             usize grown = this.capacity;
             if (grown == 0) { grown = 1; }
             if (grown <= limit / 2) { grown = grown * 2; }
+            else { grown = limit; }
             if (grown < required) { grown = required; }
             @this.reserve(grown) ?? void;
         }
@@ -198,7 +208,7 @@ namespace std {
             if (this.data != nullptr) {
                 discard $this.data[0];
             }
-            free(this.data);
+            if (this.data != nullptr) { free(this.data); }
             this.data = nullptr;
             this.capacity = 0;
         }

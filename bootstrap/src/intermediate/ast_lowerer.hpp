@@ -42,9 +42,36 @@ private:
     core::Diagnostics& diagnostics;
     intermediate::instantiation::Instantiator& instantiator;
     Program& program;
+    SourceSpan instantiation_lookup{};
+    std::span<const TemplateArgument> active_dependent_arguments{};
+    struct DependentArgumentsGuard {
+        std::span<const TemplateArgument>& slot;
+        std::span<const TemplateArgument> previous;
+        DependentArgumentsGuard(std::span<const TemplateArgument>& slot, std::span<const TemplateArgument> next)
+            : slot(slot), previous(slot) { slot = next; }
+        ~DependentArgumentsGuard() { slot = previous; }
+    };
+    bool dependent_class_visible(Class::ID id) const;
+    struct LookupGuard {
+        SourceSpan& slot;
+        SourceSpan previous;
+        LookupGuard(SourceSpan& slot, SourceSpan next) : slot(slot), previous(slot) { slot = next; }
+        ~LookupGuard() { slot = previous; }
+        LookupGuard(const LookupGuard&) = delete;
+    };
+    SourceSpan usage_lookup(SourceSpan span) const {
+        return instantiation_lookup.file ? instantiation_lookup : span;
+    }
+    std::pair<InstanceRequest::ID, bool> request_instance(InstanceKey key, SourceSpan span = {});
+    bool alias_is_visible(const frontend::ast::TypeAlias& alias, SourceSpan span) const;
     std::vector<Function::ID> instance_to_function;
     ClassInstanceSlots instance_to_class;
 
+    // Canonical declaration per target-wide class identity; visibility remains file-local.
+    std::vector<frontend::ast::decl::Class::ID> canonical_classes;
+    core::Result<void> index_class_identities();
+    core::Result<frontend::ast::decl::Class::ID> lookup_class(IdentifierTable::Symbol name,
+        SourceSpan span, bool require_definition) const;
     std::string diagnostic_type(Type type) const;
     Function::ID ensure_function_slot(intermediate::instantiation::InstanceRequest::ID request);
     core::Result<void> lower_instance(intermediate::instantiation::InstanceRequest::ID request);
@@ -99,6 +126,7 @@ private:
     core::Result<std::vector<CandidateMatch>> visible_candidates(frontend::ast::Expression::ID expression,
                                                                   const frontend::ast::expr::Call& call,
                                                                   std::span<const Type> argument_types, std::span<const CallArgument> designations);
+    core::Result<const frontend::ast::NamedConcept*> lookup_concept(IdentifierTable::Symbol, SourceSpan) const;
     core::Result<std::vector<core::SourceLabel>> unsatisfied_requirements(
         const frontend::ast::decl::Function& declaration, TypeSubstitution substitution);
     const frontend::ast::TypeSyntax* type_syntax(frontend::ast::Type::ID type) const;

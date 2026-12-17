@@ -1,0 +1,6 @@
+namespace std::io {
+    export class file {
+        class native;
+        mut native* impl;
+    }
+}

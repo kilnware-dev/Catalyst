@@ -1,3 +1,0 @@
-namespace platform {
-    export class linux {}
-}

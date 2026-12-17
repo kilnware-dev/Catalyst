@@ -1,9 +1,0 @@
-using value_t = i32;
-
-fn identity(value_t value) -> i32 {
-    return value;
-}
-
-fn main() -> i32 {
-    return identity(73);
-}

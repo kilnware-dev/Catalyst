@@ -1,6 +1,0 @@
-using value_t = i32;
-
-fn main() -> i32 {
-    value_t value = 71;
-    return value;
-}

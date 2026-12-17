@@ -23,6 +23,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     const frontend::ast::decl::Function& declaration = function(declaration_id);
     const auto& template_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     const auto& parameter_list = context.parameter_lists.at(declaration.parameters.index());
+    LookupGuard lookup_guard(instantiation_lookup, SourceSpan{queued.key.usage_lookup.offset, 0, queued.key.usage_lookup.file});
     std::vector<frontend::ast::TemplateParameterList::Parameter> substitution_parameters;
     std::vector<TemplateArgument> substitution_arguments;
     std::vector<TemplateArgument> owner_arguments = queued.key.owner_arguments;
@@ -40,6 +41,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     substitution_parameters.insert(substitution_parameters.end(), template_parameters.begin(), template_parameters.end());
     substitution_arguments.insert(substitution_arguments.end(), queued.key.template_arguments.begin(),
                                   queued.key.template_arguments.end());
+    DependentArgumentsGuard dependent_guard(active_dependent_arguments, substitution_arguments);
     const Function::ID function_id = ensure_function_slot(request);
 
     FunctionBuild build{};
@@ -51,6 +53,10 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
     build.function.external = declaration.external;
     build.function.function_abi = declaration.function_abi;
     build.function.native_symbol = declaration.native_symbol;
+    build.function.native_extern = declaration.native_extern;
+    build.function.template_arguments = queued.key.template_arguments;
+    build.function.owner_arguments = owner_arguments;
+    build.function.readonly_receiver = declaration.has_receiver && !declaration.receiver_mutable;
     build.function.dynamic_import = declaration.dynamic_import;
     build.template_arguments = substitution_arguments;
     build.template_parameters = substitution_parameters;
@@ -62,6 +68,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
         });
         if (it == build.mutabilities.end()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span, "missing receiver mutability"});
         build.readonly_receiver = !it->second;
+        build.function.readonly_receiver = build.readonly_receiver;
     }
     if (!declaration.external) {
         build.function.blocks.push_back(Function::BasicBlock{.id = Function::BasicBlock::ID{1}});
@@ -105,7 +112,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             frontend::ast::Declaration::Index{static_cast<u32>(declaration.owner_class.index() + 1)}};
         owner_key.template_arguments = owner_arguments;
         owner_key.definition_lookup = {owner.span.file, owner.span.offset};
-        const auto [owner_request, inserted] = instantiator.request(std::move(owner_key));
+        const auto [owner_request, inserted] = request_instance(std::move(owner_key));
         static_cast<void>(inserted);
         const Class::ID owner_type = ensure_class_slot(owner_request);
         const Type receiver_type{owner_type, 1};

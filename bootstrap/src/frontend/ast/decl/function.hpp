@@ -94,6 +94,12 @@ struct Function {
     std::vector<Type::ID> failure_types;
     Constraint::ID explicit_constraint;
     std::vector<OperationRequirement> requirements;
+    struct ConceptReference {
+        IdentifierTable::Symbol name;
+        std::vector<Type::ID> arguments;
+        SourceSpan span;
+    };
+    std::vector<ConceptReference> concept_references;
     bool private_member{};
     Statement::ID body;
     std::vector<ConstructorInitializer> constructor_initializers;
@@ -105,6 +111,7 @@ struct Function {
     std::string function_abi;
     bool discardable{};
     std::string native_symbol;
+    bool native_extern{};
     bool dynamic_import{};
     SourceSpan span;
 

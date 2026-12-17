@@ -228,11 +228,12 @@ std::string artifact_kind_name(backend::ArtifactKind kind) {
     case backend::ArtifactKind::bitcode:return "bitcode";
     case backend::ArtifactKind::static_library:return "static";
     case backend::ArtifactKind::shared_library:return "shared";
-    case backend::ArtifactKind::library_interface:return "library-interface";
+    case backend::ArtifactKind::library_interface:return "interface";
     }
     throw std::runtime_error("invalid artifact kind");
 }
 backend::ArtifactKind parse_artifact_kind(std::string_view kind) {
+    if(kind=="library-interface")return backend::ArtifactKind::library_interface;
     for(auto k:{backend::ArtifactKind::executable,backend::ArtifactKind::object,backend::ArtifactKind::assembly,
                 backend::ArtifactKind::llvm_ir,backend::ArtifactKind::bitcode,backend::ArtifactKind::static_library,backend::ArtifactKind::shared_library,backend::ArtifactKind::library_interface})
         if(artifact_kind_name(k)==kind)return k;
@@ -395,7 +396,7 @@ Manifest read_manifest(const std::filesystem::path& file) {
             if(target.kind!=backend::ArtifactKind::executable)throw std::runtime_error("link-targets currently requires an executable consumer");
         }
         if(target.entry.empty())throw std::runtime_error("target "+name+" requires entry");
-        if(target.kind!=backend::ArtifactKind::library_interface&&(!target.package.empty()||!target.native_library.empty()||!target.runtime_library.empty()))throw std::runtime_error("native package fields require a library-interface target");
+        if(target.kind!=backend::ArtifactKind::library_interface&&(!target.package.empty()||!target.native_library.empty()||!target.runtime_library.empty()))throw std::runtime_error("native package fields require an interface target");
     }
     if(inside(parent,manifest.output_directory))throw std::runtime_error("output directory must not contain project root");
     for(const auto& [name,target]:manifest.targets){

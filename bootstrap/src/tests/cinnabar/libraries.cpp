@@ -299,3 +299,23 @@ TEST_CASE("Source-backed CBI preserves opaque handles, enum identity and system 
         "include <native_api>; import <native_api>; fn main() -> i32 { Handle h; Other o = h; return 0; }");
     REQUIRE(consumer.validate().status == CompilationStatus::diagnostics_error);
 }
+
+TEST_CASE("Nested modules survive interface serialization and retain selective visibility") {
+    using namespace driver;
+    Fixture f;
+    f.write("api/main.cb", "include \"io.cb\"; include \"other.cb\"; module api { module io { import \"io.cb\"; } import \"other.cb\"; }");
+    f.write("api/io.cb", "export fn read() -> i32 { return 7; }");
+    f.write("api/other.cb", "export fn other() -> i32 { return 9; }");
+    CompilationSession library;
+    ProjectSettings settings{.entry=f.root/"api/main.cb"};
+    settings.library_name="api";library.open_project(settings);
+    REQUIRE(library.request_artifact(backend::ArtifactKind::library_interface,f.root/"api/api.cbi").status==CompilationStatus::success);
+    f.write("app.cb", "include <api>; import <api::io>; fn main() -> i32 { return read(); }");
+    CompilationSession app;
+    ProjectSettings consumer{.entry=f.root/"app.cb"};consumer.library_paths={f.root};app.open_project(consumer);
+    REQUIRE(app.validate().status==CompilationStatus::success);
+    app.update_document(f.root/"app.cb", "include <api>; import <api::io>; fn main() -> i32 { return other(); }");
+    REQUIRE(app.validate().status==CompilationStatus::diagnostics_error);
+    app.update_document(f.root/"app.cb", "include <api>; import <api>; fn main() -> i32 { return read()+other(); }");
+    REQUIRE(app.validate().status==CompilationStatus::success);
+}

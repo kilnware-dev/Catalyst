@@ -229,14 +229,28 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
         SourceFile& file = sources.get(file_id);
         // Re-running discovery after adding a source provider is idempotent.
         file.imports.clear();file.module_imports.clear();file.modules.clear();
-        SourceFile::ModuleDefinition* active=nullptr;
+        std::vector<std::pair<usize,usize>> module_stack;
+        usize depth=0;
         for (usize index = 0; index < file.tokens.size(); ++index) {
             if(file.tokens[index].kind==Token::Kind::kw_module && index+2<file.tokens.size() &&
                file.tokens[index+1].kind==Token::Kind::identifier && file.tokens[index+2].kind==Token::Kind::punc_lbrace) {
-                file.modules.push_back({std::string{sources.identifier_table().find(file.tokens[index+1].text)},file.tokens[index].offset});
-                active=&file.modules.back();index+=2;continue;
+                std::string name{sources.identifier_table().find(file.tokens[index+1].text)};
+                if(!module_stack.empty()) {
+                    auto& parent=file.modules[module_stack.back().first];
+                    name=parent.name+"::"+name;
+                    parent.modules.push_back({name,file.tokens[index].offset,true});
+                }
+                file.modules.push_back({name,file.tokens[index].offset});
+                module_stack.emplace_back(file.modules.size()-1,++depth);
+                index+=2;continue;
             }
-            if(active&&file.tokens[index].kind==Token::Kind::punc_rbrace){active=nullptr;continue;}
+            if(file.tokens[index].kind==Token::Kind::punc_lbrace){++depth;continue;}
+            if(file.tokens[index].kind==Token::Kind::punc_rbrace){
+                if(!module_stack.empty()&&module_stack.back().second==depth)module_stack.pop_back();
+                if(depth) --depth;
+                continue;
+            }
+            auto* active=module_stack.empty()?nullptr:&file.modules[module_stack.back().first];
             const bool starts_import = file.tokens[index].kind == Token::Kind::kw_import || file.tokens[index].kind == Token::Kind::kw_export;
             if (!starts_import) {
                 continue;
@@ -251,23 +265,16 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                 }
                 if (import_index + 3 < file.tokens.size() && file.tokens[import_index].kind == Token::Kind::kw_import &&
                     file.tokens[import_index + 1].kind == Token::Kind::punc_lchevron &&
-                    file.tokens[import_index + 2].kind == Token::Kind::identifier &&
-                    file.tokens[import_index + 3].kind == Token::Kind::punc_rchevron) {
-                    auto& imports=active?active->modules:file.module_imports;
-                    imports.push_back({std::string{sources.identifier_table().find(file.tokens[import_index + 2].text)},
-                                                   file.tokens[index].offset,import_index!=index});
-                    index = import_index + 3;
-                    if (index + 1 < file.tokens.size() && file.tokens[index + 1].kind == Token::Kind::punc_semicolon) {
-                        ++index;
+                    file.tokens[import_index + 2].kind == Token::Kind::identifier) {
+                    usize end=import_index+3;
+                    std::string name{sources.identifier_table().find(file.tokens[import_index+2].text)};
+                    while(end+1<file.tokens.size()&&file.tokens[end].kind==Token::Kind::punc_coloncolon&&file.tokens[end+1].kind==Token::Kind::identifier){
+                        name+="::";name+=sources.identifier_table().find(file.tokens[end+1].text);end+=2;
                     }
-                    continue;
-                }
-                if (index + 1 < file.tokens.size() && file.tokens[index + 1].kind == Token::Kind::kw_import) {
-                    if (index + 4 < file.tokens.size() && file.tokens[index + 2].kind == Token::Kind::punc_lchevron &&
-                        file.tokens[index + 3].kind == Token::Kind::identifier && file.tokens[index + 4].kind == Token::Kind::punc_rchevron) {
-                        diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,
-                            SourceSpan{file.tokens[index].offset, file.tokens[index].length, file.id},
-                            "module imports require module interface registration");
+                    if(end+1<file.tokens.size()&&file.tokens[end].kind==Token::Kind::punc_rchevron&&file.tokens[end+1].kind==Token::Kind::punc_semicolon){
+                        auto& imports=active?active->modules:file.module_imports;
+                        imports.push_back({std::move(name),file.tokens[index].offset,import_index!=index});
+                        index=end+1;
                     }
                 }
                 continue;

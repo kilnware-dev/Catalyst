@@ -1,0 +1,8 @@
+include <std>;
+include <cbrt>;
+import <std>;
+
+fn main() -> i32 {
+    std::string value;
+    return 0;
+}

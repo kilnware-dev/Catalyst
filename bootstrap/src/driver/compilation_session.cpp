@@ -1,3 +1,4 @@
+#include "intermediate/native_symbol.hpp"
 #include "driver/compilation_session.hpp"
 #include "frontend/library/interface.hpp"
 #include "frontend/ast/builder.hpp"
@@ -278,6 +279,12 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     const auto& grammar = *this->grammar;
     const frontend::parser parser{grammar};
     frontend::ast::ast_context context;
+    for (const auto& link : project->native_links) {
+        for (const auto& [name, directory] : project->project_libraries) {
+            if (frontend::SourceFileTable::canonicalize(link.parent_path()) != frontend::SourceFileTable::canonicalize(directory)) continue;
+            if (reader(directory / (name + ".cbi"))) sources.add_library_dependency(name);
+        }
+    }
     auto libraries=frontend::library::load(search,reader,sources,context,intermediate_program);
     if(!libraries){diagnostics.errors.push_back(libraries.error());return finish(CompilationStatus::diagnostics_error);}
     frontend::ast::ast_builder builder(context, sources, diagnostics);
@@ -336,6 +343,15 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
             const frontend::Token& token = source_file.tokens[token_index];
             const usize position = token.offset + (parsed.failure ? parsed.failure->byte_offset : 0);
             const usize length = token.kind == frontend::Token::Kind::end_of_file ? 0 : token.length;
+            // A missing import target belongs to the import, not the next declaration.
+            if (token_index > 0 && source_file.tokens[token_index - 1].kind == frontend::Token::Kind::kw_import &&
+                token.kind != frontend::Token::Kind::string_literal && token.kind != frontend::Token::Kind::punc_lchevron) {
+                const auto& keyword = source_file.tokens[token_index - 1];
+                diagnostics.errors.emplace_back(core::ErrorCode::UnexpectedToken,
+                    SourceSpan{keyword.offset, keyword.length, source_file.id},
+                    "missing import target; expected a quoted file path or '<module>' after 'import'");
+                continue;
+            }
             std::string message = token.kind == frontend::Token::Kind::end_of_file ? "unexpected end of file" : "unexpected token";
             if (parsed.failure && !parsed.failure->expected.empty()) {
                 message += "; expected ";
@@ -381,32 +397,65 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
                     std::string name{frontend::token_name(expected)};
                     bool quote_name = true;
                     switch (expected) {
-                    case frontend::Token::Kind::punc_lparen: name = "("; break;
-                    case frontend::Token::Kind::punc_rparen: name = ")"; break;
-                    case frontend::Token::Kind::punc_lbrace: name = "{"; break;
-                    case frontend::Token::Kind::punc_rbrace: name = "}"; break;
+                    case frontend::Token::Kind::punc_plusplus: name = "++"; break;
+                    case frontend::Token::Kind::punc_minusminus: name = "--"; break;
+                    case frontend::Token::Kind::punc_equalequal: name = "=="; break;
+                    case frontend::Token::Kind::punc_exclamationequal: name = "!="; break;
+                    case frontend::Token::Kind::punc_lchevron_equal: name = "<="; break;
+                    case frontend::Token::Kind::punc_rchevron_equal: name = ">="; break;
+                    case frontend::Token::Kind::punc_ampersandampersand: name = "&&"; break;
+                    case frontend::Token::Kind::punc_pipepipe: name = "||"; break;
+                    case frontend::Token::Kind::punc_plusequal: name = "+="; break;
+                    case frontend::Token::Kind::punc_minusequal: name = "-="; break;
+                    case frontend::Token::Kind::punc_starequal: name = "*="; break;
+                    case frontend::Token::Kind::punc_slashequal: name = "/="; break;
+                    case frontend::Token::Kind::punc_percentequal: name = "%="; break;
+                    case frontend::Token::Kind::punc_ampersandequal: name = "&="; break;
+                    case frontend::Token::Kind::punc_pipeequal: name = "|="; break;
+                    case frontend::Token::Kind::punc_caretequal: name = "^="; break;
+                    case frontend::Token::Kind::punc_lchevron_lchevron: name = "<<"; break;
+                    case frontend::Token::Kind::punc_rchevron_rchevron: name = ">>"; break;
+                    case frontend::Token::Kind::punc_lchevron_lchevron_equal: name = "<<="; break;
+                    case frontend::Token::Kind::punc_rchevron_rchevron_equal: name = ">>="; break;
+                    case frontend::Token::Kind::punc_spaceship: name = "<=>"; break;
+                    case frontend::Token::Kind::punc_questionquestion: name = "??"; break;
+                    case frontend::Token::Kind::punc_dotstar: name = ".*"; break;
+                    case frontend::Token::Kind::punc_at: name = "@"; break;
+                    case frontend::Token::Kind::punc_dollar: name = "$"; break;
+                    case frontend::Token::Kind::punc_arrow: name = "->"; break;
+                    case frontend::Token::Kind::punc_arrowstar: name = "->*"; break;
+                    case frontend::Token::Kind::punc_left_arrow: name = "<-"; break;
+                    case frontend::Token::Kind::punc_coloncolon: name = "::"; break;
+                    case frontend::Token::Kind::punc_ellipsis: name = "..."; break;
+                    case frontend::Token::Kind::punc_plus: name = "+"; break;
+                    case frontend::Token::Kind::punc_minus: name = "-"; break;
+                    case frontend::Token::Kind::punc_star: name = "*"; break;
+                    case frontend::Token::Kind::punc_slash: name = "/"; break;
+                    case frontend::Token::Kind::punc_percent: name = "%"; break;
+                    case frontend::Token::Kind::punc_ampersand: name = "&"; break;
+                    case frontend::Token::Kind::punc_pipe: name = "|"; break;
+                    case frontend::Token::Kind::punc_caret: name = "^"; break;
+                    case frontend::Token::Kind::punc_tilde: name = "~"; break;
+                    case frontend::Token::Kind::punc_exclamation: name = "!"; break;
+                    case frontend::Token::Kind::punc_lchevron: name = "<"; break;
+                    case frontend::Token::Kind::punc_rchevron: name = ">"; break;
+                    case frontend::Token::Kind::punc_equal: name = "="; break;
+                    case frontend::Token::Kind::punc_dot: name = "."; break;
+                    case frontend::Token::Kind::punc_comma: name = ","; break;
+                    case frontend::Token::Kind::punc_semicolon: name = ";"; break;
+                    case frontend::Token::Kind::punc_colon: name = ":"; break;
+                    case frontend::Token::Kind::punc_question: name = "?"; break;
                     case frontend::Token::Kind::punc_lbracket: name = "["; break;
                     case frontend::Token::Kind::punc_rbracket: name = "]"; break;
-                    case frontend::Token::Kind::punc_semicolon: name = ";"; break;
-                    case frontend::Token::Kind::punc_comma: name = ","; break;
-                    case frontend::Token::Kind::punc_star: name = "*"; break;
-                    case frontend::Token::Kind::punc_arrow: name = "->"; break;
-                    case frontend::Token::Kind::punc_equal: name = "="; break;
+                    case frontend::Token::Kind::punc_lbrace: name = "{"; break;
+                    case frontend::Token::Kind::punc_rbrace: name = "}"; break;
+                    case frontend::Token::Kind::punc_lparen: name = "("; break;
+                    case frontend::Token::Kind::punc_rparen: name = ")"; break;
                     case frontend::Token::Kind::end_of_file: name = "end of file"; quote_name = false; break;
-                    default: break;
-                    }
-                    if (name != "(" && name != ")" && name != "{" && name != "}" && name != "[" && name != "]" &&
-                        name != ";" && name != "," && name != "*" && name != "->" && name != "=") {
-                    if (name.starts_with("kw_")) {
-                        name.erase(0, 3);
-                    }
-                    else if (name.starts_with("punc_")) {
-                        name.erase(0, 5);
-                    }
-                    else if (name == "end_of_file") {
-                        name = "end of file";
-                    }
-                    std::replace(name.begin(), name.end(), '_', ' ');
+                    default:
+                        if (name.starts_with("kw_")) name.erase(0, 3);
+                        std::replace(name.begin(), name.end(), '_', ' ');
+                        break;
                     }
                     expected_names.push_back(quote_name ? "'" + name + "'" : name);
                 }
@@ -451,11 +500,11 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         const auto& source=sources.get(fn.span.file);
         if(!source.imported_library_source)continue;
         if(auto symbol=source.library_symbols.find(ordinal);symbol!=source.library_symbols.end()){
-            if (!symbol->second.starts_with("cb2_")) {
+            if (!fn.function_abi.empty()) {
                 const auto name = interner.find(fn.name);
                 const auto separator = name.rfind("::");
                 const auto native = separator == std::string_view::npos ? name : name.substr(separator + 2);
-                if (fn.function_abi.empty() || native != symbol->second) {
+                if (native != symbol->second) {
                     diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span, "CBI foreign symbol does not match declaration");
                     continue;
                 }
@@ -479,6 +528,47 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return finish(CompilationStatus::diagnostics_error);
     }
 
+    // Distinct ordinary definitions must not acquire different identities merely
+    // because the backend assigns each instance a unique suffix.
+    std::unordered_map<std::string, const intermediate::Function*> ordinary_definitions;
+    const intermediate::NativeMangler ordinary_mangler(*program, interner);
+    for (const auto& fn : program->functions) {
+        if (fn.external || fn.native_extern || !fn.function_abi.empty() ||
+            !fn.template_arguments.empty() || !fn.owner_arguments.empty()) continue;
+        auto [it, inserted] = ordinary_definitions.emplace(ordinary_mangler.function(fn), &fn);
+        if (!inserted && it->second->declaration.index != fn.declaration.index) {
+            core::Error error{core::ErrorCode::SemanticError, fn.span, "multiple definitions of function"};
+            error.add_label(it->second->span, "previous definition");
+            diagnostics.errors.push_back(std::move(error));
+            return finish(CompilationStatus::diagnostics_error);
+        }
+    }
+
+    // Check native extern signatures semantically, not just by LLVM layout.
+    std::unordered_map<std::string, const intermediate::Function*> native_externs;
+    const intermediate::NativeMangler mangler(*program, interner);
+    for (auto& fn : program->functions) {
+        if (!fn.native_extern) continue;
+        const auto symbol = mangler.function(fn);
+        if (!fn.native_symbol.empty() && fn.native_symbol != symbol) {
+            diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span, "CBI native symbol does not match declaration");
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        fn.native_symbol = symbol;
+        auto [it, inserted] = native_externs.emplace(fn.native_symbol, &fn);
+        if (inserted) continue;
+        const auto& prior = *it->second;
+        bool compatible = prior.return_type == fn.return_type && prior.parameters.size() == fn.parameters.size();
+        if (compatible) for (usize i = 0; i < fn.parameters.size(); ++i)
+            compatible &= prior.parameters[i].type == fn.parameters[i].type;
+        if (!compatible || (!prior.external && !fn.external)) {
+            diagnostics.errors.emplace_back(core::ErrorCode::SemanticError, fn.span,
+                "incompatible or duplicate native extern: " + fn.native_symbol);
+            return finish(CompilationStatus::diagnostics_error);
+        }
+        if (!fn.external) it->second = &fn;
+    }
+
     // Foreign bindings watch the native inputs during validation as well as
     // publication, so a package replacement invalidates the descriptor.
     if(!project->foreign_link.empty()) {
@@ -499,7 +589,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     }
     for(const auto& link:project->native_links){
         if(!reader(link)){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{},"explicit native link file not found: "+link.string());return finish(CompilationStatus::diagnostics_error);}
-        program->native_links.push_back(link);
+        if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
+            program->native_links.push_back(link);
     }
     if (!request.artifact) return finish(CompilationStatus::success);
 

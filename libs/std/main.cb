@@ -1,5 +1,6 @@
 include "error.cb";
 include "memory.cb";
+include "io/main.cb";
 include "bytes.cb";
 include "string.cb";
 include "vector.cb";
@@ -8,6 +9,9 @@ include "numbers.cb";
 module std {
     import "error.cb";
     import "memory.cb";
+    module io {
+        import "io/main.cb";
+    }
     import "bytes.cb";
     import "string.cb";
     import "vector.cb";

@@ -63,6 +63,7 @@ struct TypeSyntax {
     Token::Kind qualifier{Token::Kind::none};
     IdentifierTable::Symbol qualifier_source;
     std::string function_abi;
+    std::string lookup_scope;
 };
 
 class TypeStorage {

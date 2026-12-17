@@ -6,13 +6,19 @@ option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
 
 find_package(CLI11 CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
-find_package(Catch2 CONFIG REQUIRED)
 find_package(LLVM CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+
 if(WIN32)
-    find_program(CRUCIBLE_ARCHIVE_TOOL NAMES llvm-lib HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(CRUCIBLE_ARCHIVE_TOOL
+        NAMES llvm-lib
+        HINTS "${LLVM_TOOLS_BINARY_DIR}"
+    )
 else()
-    find_program(CRUCIBLE_ARCHIVE_TOOL NAMES llvm-ar HINTS "${LLVM_TOOLS_BINARY_DIR}")
+    find_program(CRUCIBLE_ARCHIVE_TOOL
+        NAMES llvm-ar
+        HINTS "${LLVM_TOOLS_BINARY_DIR}"
+    )
 endif()
 
 llvm_map_components_to_libnames(LLVM_COMPONENT_LIBRARIES
@@ -89,88 +95,111 @@ set(COMPILER_SOURCES
     src/frontend/library/native.cpp
 )
 
-function(configure_compiler_target target)
-    target_compile_features(${target} PRIVATE cxx_std_23)
-    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_include_directories(${target} SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
-    target_link_libraries(${target} PRIVATE
-        CLI11::CLI11
-        magic_enum::magic_enum
-        ${LLVM_COMPONENT_LIBRARIES}
-        Threads::Threads
-    )
-
-    if(CRUCIBLE_ARCHIVE_TOOL)
-        file(TO_CMAKE_PATH "${CRUCIBLE_ARCHIVE_TOOL}" CRUCIBLE_ARCHIVE_PATH)
-        target_compile_definitions(${target} PRIVATE CRUCIBLE_ARCHIVER="${CRUCIBLE_ARCHIVE_PATH}")
-    endif()
-
-    if(WIN32)
-        target_link_libraries(${target} PRIVATE Advapi32 Shell32)
-    endif()
-
-    if(MSVC)
-        string(REPLACE "\\" "/" MSVC_LIBRARY_PATHS "$ENV{LIB}")
-        string(REPLACE ";" "|" MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}")
-        target_compile_definitions(${target} PRIVATE CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}")
-    else()
-        target_compile_definitions(${target} PRIVATE CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}")
-    endif()
-
-    if(CRUCIBLE_ENABLE_ASAN)
-        target_compile_definitions(${target} PRIVATE
-            _DISABLE_STRING_ANNOTATION
-            _DISABLE_VECTOR_ANNOTATION
-        )
-        target_compile_options(${target} PRIVATE /fsanitize=address)
-    endif()
-endfunction()
-
-if(MSVC)
-    find_package(LLD CONFIG REQUIRED)
-endif()
-
 add_executable(Crucible
     src/main.cpp
     ${COMPILER_SOURCES}
 )
-configure_compiler_target(Crucible)
-set_target_properties(Crucible PROPERTIES OUTPUT_NAME crucible)
-if(MSVC)
-    target_link_libraries(Crucible PRIVATE lldCOFF lldCommon)
+
+set_target_properties(Crucible PROPERTIES
+    OUTPUT_NAME crucible
+)
+
+target_compile_features(Crucible PRIVATE cxx_std_23)
+
+target_include_directories(Crucible PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_include_directories(Crucible SYSTEM PRIVATE
+    ${LLVM_INCLUDE_DIRS}
+)
+
+target_link_libraries(Crucible PRIVATE
+    CLI11::CLI11
+    magic_enum::magic_enum
+    ${LLVM_COMPONENT_LIBRARIES}
+    Threads::Threads
+)
+
+if(CRUCIBLE_ARCHIVE_TOOL)
+    file(TO_CMAKE_PATH
+        "${CRUCIBLE_ARCHIVE_TOOL}"
+        CRUCIBLE_ARCHIVE_PATH
+    )
+
+    target_compile_definitions(Crucible PRIVATE
+        CRUCIBLE_ARCHIVER="${CRUCIBLE_ARCHIVE_PATH}"
+    )
 endif()
 
-include(CTest)
-if(BUILD_TESTING)
-    add_executable(CrucibleTests
-        ${COMPILER_SOURCES}
-        src/tests/gll/headers.cpp
-        src/tests/gll/test.cpp
-        src/tests/cinnabar/ast.cpp
-        src/tests/cinnabar/diagnostics.cpp
-        src/tests/cinnabar/grammar.cpp
-        src/tests/cinnabar/session.cpp
-        src/tests/cinnabar/libraries.cpp
-        src/tests/daemon/coordinator.cpp
+if(WIN32)
+    target_link_libraries(Crucible PRIVATE
+        Advapi32
+        Shell32
     )
-    configure_compiler_target(CrucibleTests)
-    target_link_libraries(CrucibleTests PRIVATE Catch2::Catch2WithMain)
-    if(MSVC)
-        target_link_libraries(CrucibleTests PRIVATE lldCOFF lldCommon)
-    endif()
-    add_test(NAME CrucibleTests COMMAND CrucibleTests)
+endif()
+
+if(MSVC)
+    find_package(LLD CONFIG REQUIRED)
+
+    target_link_libraries(Crucible PRIVATE
+        lldCOFF
+        lldCommon
+    )
+
+    string(REPLACE "\\" "/"
+        MSVC_LIBRARY_PATHS "$ENV{LIB}"
+    )
+
+    string(REPLACE ";" "|"
+        MSVC_LIBRARY_PATHS "${MSVC_LIBRARY_PATHS}"
+    )
+
+    target_compile_definitions(Crucible PRIVATE
+        CRUCIBLE_MSVC_LIBRARY_PATHS="${MSVC_LIBRARY_PATHS}"
+    )
+else()
+    target_compile_definitions(Crucible PRIVATE
+        CRUCIBLE_LINKER_DRIVER="${CMAKE_CXX_COMPILER}"
+    )
 endif()
 
 if(CRUCIBLE_ENABLE_ASAN)
-    if(TARGET Crucible)
-        target_link_options(Crucible PRIVATE /INCREMENTAL:NO)
-        set_target_properties(Crucible PROPERTIES
-            COMPILE_PDB_NAME Crucible_asan
-            PDB_NAME Crucible_asan
-            OUTPUT_NAME crucible_asan
-        )
-    endif()
-    if(TARGET CrucibleTests)
-        target_link_options(CrucibleTests PRIVATE /INCREMENTAL:NO)
-    endif()
+    target_compile_definitions(Crucible PRIVATE
+        _DISABLE_STRING_ANNOTATION
+        _DISABLE_VECTOR_ANNOTATION
+    )
+
+    target_compile_options(Crucible PRIVATE
+        /fsanitize=address
+    )
+
+    target_link_options(Crucible PRIVATE
+        /INCREMENTAL:NO
+    )
+
+    set_target_properties(Crucible PROPERTIES
+        COMPILE_PDB_NAME Crucible_asan
+        PDB_NAME Crucible_asan
+        OUTPUT_NAME crucible_asan
+    )
 endif()
+
+# Installation
+
+if(DEFINED ENV{KILNWARE_ROOT})
+    file(TO_CMAKE_PATH
+        "$ENV{KILNWARE_ROOT}"
+        CRUCIBLE_INSTALL_PREFIX
+    )
+
+    set(CMAKE_INSTALL_PREFIX
+        "${CRUCIBLE_INSTALL_PREFIX}"
+        CACHE PATH "Installation prefix" FORCE
+    )
+endif()
+
+install(
+    TARGETS Crucible
+    RUNTIME DESTINATION bin
+)

@@ -19,32 +19,9 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     const frontend::ast::expr::Call& call_expression, SourceSpan span) {
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
     const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
-    frontend::ast::decl::Class::ID selected_class{};
-
-    for (usize index = 0; index < declarations.size(); ++index) {
-        const auto& declaration = declarations[index];
-        if (declaration.name != call_expression.source_name) {
-            continue;
-        }
-
-        const frontend::ast::Declaration::ID declaration_id{
-            class_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, declaration.span};
-        if (!declaration_is_visible(declaration_id, span.file, span.offset)) {
-            continue;
-        }
-
-        if (selected_class) {
-            return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, span,
-                                               "class name is ambiguous in this lookup environment"});
-        }
-
-        selected_class = frontend::ast::decl::Class::ID{static_cast<u32>(index + 1)};
-    }
-
-    if (!selected_class) {
-        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                           "no visible class or function matches this call"});
-    }
+    auto selected = lookup_class(call_expression.source_name, span, true);
+    if (!selected) return std::unexpected(selected.error());
+    const auto selected_class = *selected;
 
     const auto& declaration = declarations.at(selected_class.index());
     const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
@@ -57,7 +34,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     class_key.declaration = {class_kind,
         frontend::ast::Declaration::Index{static_cast<u32>(selected_class.index() + 1)}};
     class_key.definition_lookup = {declaration.span.file, declaration.span.offset};
-    const auto [class_request, class_inserted] = instantiator.request(std::move(class_key), span);
+    const auto [class_request, class_inserted] = request_instance(std::move(class_key), span);
     static_cast<void>(class_inserted);
     const Class::ID class_id = ensure_class_slot(class_request);
     const Type object_type{class_id, 0};
@@ -130,7 +107,7 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
         frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
     function_key.owner_arguments = {};
     function_key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [function_request, function_inserted] = instantiator.request(std::move(function_key), span);
+    const auto [function_request, function_inserted] = request_instance(std::move(function_key), span);
     static_cast<void>(function_inserted);
 
     Function::Instruction call{};
@@ -234,7 +211,7 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
         frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
     key.owner_arguments = definition->template_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key), span);
+    const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
 
     Function::Instruction call{};
@@ -379,8 +356,11 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
     arguments.reserve(construction.arguments.size() + 1);
     arguments.push_back(*storage);
     for (usize index = 0; index < construction.arguments.size(); ++index) {
-        auto parameter_type = resolve_type(parameter_list.types[index],
-            TypeSubstitution{arguments_for_substitution, parameters_for_substitution, owner.id}, constructor.span);
+        auto parameter_type = [&] {
+            LookupGuard guard(instantiation_lookup, parameters_for_substitution.empty() ? SourceSpan{} : usage_lookup(span));
+            return resolve_type(parameter_list.types[index],
+                TypeSubstitution{arguments_for_substitution, parameters_for_substitution, owner.id}, constructor.span);
+        }();
         if (!parameter_type) {
             return std::unexpected(parameter_type.error());
         }
@@ -400,7 +380,7 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
         frontend::ast::Declaration::Index{static_cast<u32>(constructor_id.index() + 1)}};
     key.owner_arguments = definition->template_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key), span);
+    const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
 
     Function::Instruction call{};
@@ -456,6 +436,10 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         }
     }
 
+    Type receiver_object = receiver_type;
+    receiver_object.pointer_depth = 0;
+    if (auto completed = complete_class(receiver_object, span); !completed)
+        return std::unexpected(completed.error());
     const ClassDefinition* receiver_class = program.find(receiver_type.class_type);
     if (receiver_class == nullptr || receiver_class->builtin_type != frontend::Token::Kind::none ||
         receiver_class->result_type) {
@@ -556,6 +540,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
         substitution.mutabilities = candidate.mutabilities;
         bool matches = true;
         for (usize index = 0; index < parameters.types.size(); ++index) {
+            LookupGuard guard(instantiation_lookup, owner_parameters.empty() ? SourceSpan{} : usage_lookup(span));
             auto parameter_type = resolve_type(parameters.types[index], substitution, method.span);
             if (!parameter_type) {
                 return std::unexpected(parameter_type.error());
@@ -635,9 +620,10 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     function_key.owner_arguments = receiver_class->template_arguments;
     function_key.mutabilities = selected.mutabilities;
     function_key.definition_lookup = {selected_method.span.file, selected_method.span.offset};
-    const auto [function_request, inserted] = instantiator.request(std::move(function_key), span);
+    const auto [function_request, inserted] = request_instance(std::move(function_key), span);
     static_cast<void>(inserted);
 
+    LookupGuard signature_lookup(instantiation_lookup, result_parameters.empty() ? SourceSpan{} : usage_lookup(span));
     auto result_type = resolve_function_result(selected_method,
         TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, selected_method.span);
     if (!result_type) {
@@ -645,7 +631,7 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     }
 
     auto transport = resolve_transport(selected_method, *result_type,
-        TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, span);
+        TypeSubstitution{result_arguments, result_parameters, owner.id, selected.mutabilities}, selected_method.span);
     if (!transport) return std::unexpected(transport.error());
     const Value::ID result = is_void_type(*transport)
         ? Value::ID{} : make_value(build, *transport, span);
@@ -841,9 +827,11 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     arguments.reserve(constructor_arguments.size() + 1);
     arguments.push_back(address);
     for (usize index = 0; index < constructor_arguments.size(); ++index) {
-        auto parameter_type = resolve_type(parameter_list.types[index],
-            TypeSubstitution{constructor_arguments_for_substitution, constructor_parameters_for_substitution, declaration.id},
-            constructor.span);
+        auto parameter_type = [&] {
+            LookupGuard guard(instantiation_lookup, constructor_parameters_for_substitution.empty() ? SourceSpan{} : usage_lookup(span));
+            return resolve_type(parameter_list.types[index],
+                TypeSubstitution{constructor_arguments_for_substitution, constructor_parameters_for_substitution, declaration.id}, constructor.span);
+        }();
         if (!parameter_type) {
             return std::unexpected(parameter_type.error());
         }
@@ -869,7 +857,7 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         frontend::ast::Declaration::Index{static_cast<u32>(constructors.front().index() + 1)}};
     key.owner_arguments = class_arguments;
     key.definition_lookup = {constructor.span.file, constructor.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key), span);
+    const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
     const Function::ID callee = ensure_function_slot(request);
     Function::Instruction call{};

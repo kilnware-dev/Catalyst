@@ -62,6 +62,7 @@ struct InstanceKey {
     std::vector<TemplateArgument> owner_arguments;
     std::vector<TemplateArgument> template_arguments;
     LookupPoint definition_lookup;
+    LookupPoint usage_lookup;
     std::vector<std::pair<IdentifierTable::Symbol, bool>> mutabilities;
 
     bool operator==(const InstanceKey&) const = default;

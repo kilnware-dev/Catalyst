@@ -1,0 +1,9 @@
+import <std::io>;
+
+import <windows>;
+
+namespace std::io {
+    export class sink::native {
+        win32::HANDLE handle;
+    }
+}

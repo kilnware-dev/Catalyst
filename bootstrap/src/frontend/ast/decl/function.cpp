@@ -17,12 +17,14 @@ void TemplateParameterList::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::template_parameters(), {rule(language_rules::template_parameter())}});
     grammar.add({language_rules::template_parameters(), {rule(language_rules::template_parameter()), token(kind::punc_comma),
         rule(language_rules::template_parameters())}});
+    grammar.add({language_rules::template_parameter(), {token(kind::identifier)}});
     grammar.add({language_rules::template_parameter(), {token(kind::kw_typename), token(kind::identifier)}});
     grammar.add({language_rules::template_parameter(), {token(kind::kw_typename), token(kind::identifier), token(kind::punc_equal),
         rule(language_rules::type())}});
     grammar.add({language_rules::template_parameter(), {rule(language_rules::type()), token(kind::identifier)}});
     grammar.add({language_rules::requires_clause(), {token(kind::kw_requires), token(kind::kw_concept), token(kind::punc_lbrace),
         rule(language_rules::concept_requirements()), token(kind::punc_rbrace)}});
+    grammar.add({language_rules::requires_clause(), {token(kind::kw_requires), rule(language_rules::template_type())}});
     grammar.add({language_rules::concept_requirements(), {}});
     grammar.add({language_rules::concept_requirements(), {token(kind::kw_fn), rule(language_rules::qualified_name()),
         token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
@@ -60,6 +62,12 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::foreign_function(), {token(kind::kw_extern), token(kind::string_literal), token(kind::kw_fn),
         token(kind::identifier), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
         rule(language_rules::foreign_return_type()), rule(language_rules::block())}});
+    grammar.add({language_rules::foreign_function(), {token(kind::kw_extern), token(kind::kw_fn),
+        token(kind::identifier), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::return_type()), token(kind::punc_semicolon)}});
+    grammar.add({language_rules::foreign_function(), {token(kind::kw_extern), token(kind::kw_fn),
+        token(kind::identifier), token(kind::punc_lparen), rule(language_rules::parameters()), token(kind::punc_rparen),
+        rule(language_rules::return_type()), rule(language_rules::block())}});
     grammar.add({language_rules::foreign_return_type(), {}});
     grammar.add({language_rules::foreign_return_type(), {token(kind::punc_arrow), rule(language_rules::type()),
         rule(language_rules::return_type_tail())}});
@@ -69,6 +77,7 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::parameters(), {rule(language_rules::parameter()), rule(language_rules::parameter_tail())}});
     grammar.add({language_rules::parameter_tail(), {}});
     grammar.add({language_rules::parameter_tail(), {token(kind::punc_comma), rule(language_rules::parameter()), rule(language_rules::parameter_tail())}});
+    grammar.add({language_rules::parameter(), {rule(language_rules::type())}});
     grammar.add({language_rules::parameter(), {rule(language_rules::type()), token(kind::identifier)}});
     grammar.add({language_rules::parameter(), {token(kind::kw_this)}});
     grammar.add({language_rules::parameter(), {token(kind::kw_mut), token(kind::kw_this)}});

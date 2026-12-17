@@ -1,0 +1,5 @@
+namespace io {
+    class sink { class native { i32 descriptor; } native impl; }
+    class source { class native { u64 handle; } native impl; }
+}
+fn main() -> i32 { io::sink s; io::source r; return 0; }

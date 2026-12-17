@@ -181,7 +181,7 @@ core::Result<Value::ID> ast_lowerer::lower_function_address(FunctionBuild& build
     InstanceKey key{};
     key.declaration = {selected.kind, selected.index};
     key.definition_lookup = {selected.span.file, selected.span.offset};
-    const auto [request, inserted] = instantiator.request(std::move(key), span);
+    const auto [request, inserted] = request_instance(std::move(key), span);
     Function::Instruction instruction{};
     instruction.kind = Function::Instruction::Kind::FunctionAddress;
     instruction.callee = ensure_function_slot(request);
@@ -579,7 +579,7 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
                 InstanceKey key{};
                 key.declaration = {id.kind, id.index};
                 key.definition_lookup = {decl.span.file, decl.span.offset};
-                auto [request, inserted] = instantiator.request(std::move(key), expression.span);
+                auto [request, inserted] = request_instance(std::move(key), expression.span);
                 ensure_class_slot(request);
             }
 
@@ -843,6 +843,17 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
             if (!callee) return callee;
             return lower_indirect_call(build, *callee, call.arguments, expression.span);
         }
+        // Primitive type names are reserved tokens, not function designators.
+        // The AST also retains the spelling before lexical namespace qualification.
+        if (!call.receiver.index && call.arguments.empty()) {
+            const auto name = call.unqualified_name ? call.unqualified_name : call.source_name;
+            for (const auto& definition : program.classes) {
+                if (!definition.scoped_enum && definition.builtin_type != frontend::Token::Kind::none &&
+                    definition.name == name) {
+                    return lower_value_initialization(build, Type{definition.id, 0}, expression.span);
+                }
+            }
+        }
         if (!call.receiver.index) {
             bool local = false;
             const auto local_name = call.unqualified_name ? call.unqualified_name : call.source_name;
@@ -980,7 +991,10 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         const auto& selected_template_parameters = context.template_parameter_lists.at(selected_function.template_parameters.index()).parameters;
         const TypeSubstitution substitution{selected.arguments, selected_template_parameters, {}, selected.mutabilities};
         for (usize index = 0; index < call.arguments.size(); ++index) {
-            auto parameter_type = resolve_type(selected_parameters.types[index], substitution, selected_function.span);
+            auto parameter_type = [&] {
+                LookupGuard guard(instantiation_lookup, selected_template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
+                return resolve_type(selected_parameters.types[index], substitution, selected_function.span);
+            }();
             if (!parameter_type) {
                 return std::unexpected(parameter_type.error());
             }
@@ -1021,9 +1035,10 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         key.template_arguments = selected.arguments;
         key.mutabilities = selected.mutabilities;
         key.definition_lookup = {selected_function.span.file, selected_function.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key), expression.span);
+        const auto [request, inserted] = request_instance(std::move(key), expression.span);
         static_cast<void>(inserted);
         const Function::ID callee = ensure_function_slot(request);
+        LookupGuard signature_lookup(instantiation_lookup, selected_template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
         auto return_type = resolve_function_result(selected_function, substitution, selected_function.span);
         if (!return_type) {
             return std::unexpected(return_type.error());

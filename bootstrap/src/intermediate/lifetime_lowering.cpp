@@ -94,7 +94,7 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
             frontend::ast::Declaration::Index{static_cast<u32>(method_id.index() + 1)}};
         key.owner_arguments = definition->template_arguments;
         key.definition_lookup = {method.span.file, method.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key), span);
+        const auto [request, inserted] = request_instance(std::move(key), span);
         Function::Instruction call{};
         call.kind = Function::Instruction::Kind::Call;
         call.type = builtin_type(frontend::Token::Kind::kw_void);
@@ -155,6 +155,7 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
         if (method.kind != frontend::ast::decl::Function::Kind::Constructor) continue;
         const auto& args = context.parameter_lists.at(method.parameters.index()).types;
         if (args.size() != 1 || reference_kind(args.front()) != frontend::Token::Kind::punc_dollar) continue;
+        LookupGuard guard(instantiation_lookup, parameters.empty() ? SourceSpan{} : usage_lookup(span));
         auto argument = resolve_type(args.front(), TypeSubstitution{definition->template_arguments, parameters, owner.id}, method.span);
         if (!argument) return std::unexpected(argument.error());
         if (argument->class_type != type.class_type || argument->pointer_depth != 1) continue;
@@ -170,7 +171,7 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
             frontend::ast::Declaration::Index{static_cast<u32>(selected.index() + 1)}};
         key.owner_arguments = definition->template_arguments;
         key.definition_lookup = {method.span.file, method.span.offset};
-        const auto [request, inserted] = instantiator.request(std::move(key), span);
+        const auto [request, inserted] = request_instance(std::move(key), span);
         Function::Instruction call{};
         call.kind = Function::Instruction::Kind::Call; call.type = builtin_type(frontend::Token::Kind::kw_void);
         call.span = span; call.callee = ensure_function_slot(request); call.arguments = {destination, source};

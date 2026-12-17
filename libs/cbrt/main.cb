@@ -1,0 +1,26 @@
+include <std>;
+
+include "clib.cb";
+include "bytes.cb";
+
+#ifdef WINDOWS
+include <windows>;
+include "windows/main.cb";
+#endif
+
+#ifdef LINUX
+include "linux/main.cb";
+#endif
+
+
+module cbrt {
+    import "bytes.cb";
+#ifdef WINDOWS
+    import "windows/memory.cb";
+    import "windows/io/main.cb";
+#endif
+#ifdef LINUX
+    import "linux/memory.cb";
+    import "linux/io/main.cb";
+#endif
+}

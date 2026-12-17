@@ -1,13 +1,17 @@
+include <cbrt>;
 include <std>;
 import <std>;
+
 extern "C" fn puts(char* text) -> discard i32;
+
+
 class Foo {
   public:
     fn Foo(mut this) {}
-};
+}
 fn exercise() -> void | std::allocation_failure | std::overflow {
     std::vector<std::string> strings;
-
+    
     std::string hello;
     @hello.assign("Hello", 5) ?? void;
     @strings.push_back($hello) ?? void;

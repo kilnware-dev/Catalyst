@@ -1,4 +1,7 @@
-import <std>;
+import "error.cb";
+import "memory.cb";
+import "string.cb";
+import "numbers.cb";
 
 namespace std {
     // Owns raw storage; exactly length elements are live. T must be movable.
@@ -9,7 +12,7 @@ namespace std {
 
         fn ~vector(this) {
             @this.truncate(0);
-            free(this.data);
+            if (this.data != nullptr) { free(this.data); }
         }
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
@@ -21,7 +24,7 @@ namespace std {
             for (usize i = 0; i < this.length; ++i) {
                 new element_t($this.data[i]) @ (storage + i);
             }
-            free(this.data);
+            if (this.data != nullptr) { free(this.data); }
             this.data = storage;
             this.capacity = capacity;
         }
@@ -47,7 +50,8 @@ namespace std {
             }
             @this.ensure_capacity(length) ?? void;
             while (this.length < length) {
-                discard @this.emplace_back() ?? (mut element_t&);
+                new element_t() @ (this.data + this.length);
+                this.length = this.length + 1;
             }
         }
 
@@ -57,7 +61,9 @@ namespace std {
 
         fn clear(mut this) { @this.truncate(0); }
         fn length(this) -> usize { return this.length; }
+        fn size(this) -> usize { return this.length; }
         fn capacity(this) -> usize { return this.capacity; }
+        fn max_size(this) -> usize { return usize::max / sizeof(element_t); }
         fn empty(this) -> bool { return this.length == 0; }
 
         fn data(this) -> element_t* { return this.data; }
@@ -103,12 +109,13 @@ namespace std {
             usize grown = this.capacity;
             if (grown == 0) { grown = 1; }
             if (grown <= limit / 2) { grown = grown * 2; }
+            else { grown = limit; }
             if (grown < required) { grown = required; }
             @this.reserve(grown) ?? void;
         }
 
         fn prepare_back(mut this) -> void | allocation_failure | overflow {
-            if (this.length == usize::max) { return overflow(); }
+            if (this.length == this.max_size()) { return overflow(); }
             @this.ensure_capacity(this.length + 1) ?? void;
         }
 

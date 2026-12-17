@@ -40,6 +40,8 @@ usize InstanceKey::Hash::operator()(const InstanceKey& key) const noexcept {
     combine_hash(result, key.declaration.index ? key.declaration.index.index() + 1 : 0);
     combine_hash(result, key.definition_lookup.file ? key.definition_lookup.file.index() + 1 : 0);
     combine_hash(result, key.definition_lookup.offset);
+    combine_hash(result, key.usage_lookup.file ? key.usage_lookup.file.index() + 1 : 0);
+    combine_hash(result, key.usage_lookup.offset);
     for (const TemplateArgument& argument : key.owner_arguments) combine_hash(result, hash_argument(argument));
     combine_hash(result, key.owner_arguments.size());
     for (const TemplateArgument& argument : key.template_arguments) combine_hash(result, hash_argument(argument));

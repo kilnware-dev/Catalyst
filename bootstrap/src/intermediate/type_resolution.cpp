@@ -5,12 +5,32 @@
 #include "frontend/source_registration.hpp"
 #include "frontend/source.hpp"
 #include "frontend/ast/expr/nullptr.hpp"
+#include "frontend/ast/expr/integer.hpp"
 
 #include <algorithm>
 #include <string>
 #include <utility>
 
 namespace intermediate {
+
+std::pair<InstanceRequest::ID, bool> ast_lowerer::request_instance(InstanceKey key, SourceSpan span) {
+    const auto lookup = usage_lookup(span);
+    if (key.declaration.kind == context.declarations.kind<frontend::ast::decl::Function>() &&
+        (!key.owner_arguments.empty() || !key.template_arguments.empty())) {
+        key.usage_lookup = {lookup.file, lookup.offset};
+    }
+    return instantiator.request(std::move(key), lookup);
+}
+
+bool ast_lowerer::alias_is_visible(const frontend::ast::TypeAlias& alias, SourceSpan span) const {
+    const auto visible_at = [&](SourceSpan point) {
+        if (alias.span.file == point.file) return alias.span.offset <= point.offset;
+        if (!alias.exported || !sources.contains(point.file)) return false;
+        const auto files = frontend::visible_source_files_at(sources, point.file, point.offset);
+        return std::find(files.begin(), files.end(), alias.span.file) != files.end();
+    };
+    return visible_at(span);
+}
 
 Type ast_lowerer::builtin_type(frontend::Token::Kind type, u32 pointer_depth) const {
     const ClassDefinition* definition = program.find_builtin(type);
@@ -72,8 +92,36 @@ frontend::Token::Kind ast_lowerer::reference_kind(frontend::ast::Type::ID type) 
     return context.type_syntax.get(context.types.dependent(type).syntax).reference_kind;
 }
 
+bool ast_lowerer::dependent_class_visible(Class::ID id) const {
+    if (!instantiation_lookup.file) return false;
+    const auto* definition = program.find(id);
+    if (!definition || !declaration_is_visible(definition->declaration,
+            instantiation_lookup.file, instantiation_lookup.offset)) return false;
+    // Only already-resolved dependent type identities may use instantiation-site visibility.
+    std::vector<Class::ID> visited;
+    const auto contains = [&](auto&& self, Class::ID candidate) -> bool {
+        if (candidate == id) return true;
+        if (std::find(visited.begin(), visited.end(), candidate) != visited.end()) return false;
+        visited.push_back(candidate);
+        const auto* cls = program.find(candidate);
+        if (!cls) return false;
+        for (const auto& arg : cls->template_arguments)
+            if (arg.kind == TemplateArgument::Kind::Type && arg.type.class_type != candidate &&
+                self(self, arg.type.class_type)) return true;
+        return false;
+    };
+    for (const auto& arg : active_dependent_arguments)
+        if (arg.kind == TemplateArgument::Kind::Type && contains(contains, arg.type.class_type)) return true;
+    return false;
+}
+
 core::Result<void> ast_lowerer::complete_class(Type type, SourceSpan span) {
     const auto* definition = program.find(type.class_type);
+    if (definition && !type.pointer_depth && definition->declaration.index &&
+        definition->declaration.kind == context.declarations.kind<frontend::ast::decl::Class>() &&
+        !declaration_is_visible(definition->declaration, span.file, span.offset) &&
+        !dependent_class_visible(type.class_type))
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "class definition is not visible"});
     if (definition && definition->incomplete && !type.pointer_depth)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "incomplete class has no object layout"});
     if (!definition || type.pointer_depth || definition->builtin_type != frontend::Token::Kind::none ||
@@ -179,18 +227,29 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
         }
 
         if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named) {
+            // Select the nearest lexical scope containing a visible type.
+            auto name = syntax.name;
+            if (!syntax.lookup_scope.empty()) {
+                const std::string spelling(sources.identifier_table().find(name));
+                std::string scope = syntax.lookup_scope;
+                for (;;) {
+                    const auto candidate = sources.identifier_table().intern(scope + spelling);
+                    const bool alias_visible = std::any_of(context.type_aliases.begin(), context.type_aliases.end(),
+                        [&](const auto& alias) { return alias.name == candidate && alias_is_visible(alias, use_span); });
+                    if (alias_visible || lookup_class(candidate, use_span, false)) { name = candidate; break; }
+                    if (scope.empty()) break;
+                    scope.resize(scope.size() - 2);
+                    const auto parent = scope.rfind("::");
+                    scope.resize(parent == std::string::npos ? 0 : parent + 2);
+                }
+            }
             const frontend::ast::TypeAlias* alias_match = nullptr;
             for (const frontend::ast::TypeAlias& alias : context.type_aliases) {
-                if (alias.name != syntax.name) {
+                if (alias.name != name) {
                     continue;
                 }
 
-                bool visible = alias.span.file == use_span.file && alias.span.offset <= use_span.offset;
-                if (!visible && alias.exported && sources.contains(use_span.file)) {
-                    const auto visible_files = frontend::visible_source_files_at(sources, use_span.file, use_span.offset);
-                    visible = std::find(visible_files.begin(), visible_files.end(), alias.span.file) != visible_files.end();
-                }
-                if (!visible) {
+                if (!alias_is_visible(alias, use_span)) {
                     continue;
                 }
                 if (alias_match != nullptr) {
@@ -200,9 +259,28 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                 alias_match = &alias;
             }
             if (alias_match != nullptr) {
+                LookupGuard guard(instantiation_lookup, {});
                 auto resolved = resolve_type(alias_match->target, substitution, alias_match->span);
                 if (!resolved) {
                     return std::unexpected(resolved.error());
+                }
+                if (!alias_match->alternatives.empty()) {
+                    std::vector<Type> parts{*resolved};
+                    for (auto part : alias_match->alternatives) {
+                        auto item = resolve_type(part, substitution, alias_match->span);
+                        if (!item) return item;
+                        parts.push_back(*item);
+                    }
+                    std::vector<Type> flat;
+                    for (auto item : parts) {
+                        const auto* def = program.find(item.class_type);
+                        if (!item.pointer_depth && !item.reference_access && def && def->result_type)
+                            flat.insert(flat.end(), def->result_alternatives.begin(), def->result_alternatives.end());
+                        else flat.push_back(item);
+                    }
+                    parts = std::move(flat);
+                    auto name = sources.identifier_table().intern("$result." + std::to_string(program.classes.size()));
+                    return Type{program.register_result_type(std::move(parts), name), syntax.pointer_depth};
                 }
                 resolved->pointer_depth += syntax.pointer_depth;
                 return *resolved;
@@ -210,34 +288,10 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
 
             const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
             const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
-            std::vector<Class::ID> matches;
-            for (usize index = 0; index < classes.size(); ++index) {
-                const auto& declaration = classes[index];
-                if (declaration.name != syntax.name) {
-                    continue;
-                }
-
-                const frontend::ast::Declaration::ID declaration_id{
-                    class_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, declaration.span};
-                if (declaration_is_visible(declaration_id, use_span.file, use_span.offset)) {
-                    matches.push_back(Class::ID{static_cast<u32>(index + 1)});
-                }
-            }
-
-            if (matches.empty()) {
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span,
-                    "no visible class named '" + std::string{sources.identifier_table().find(syntax.name)} + "' exists"});
-            }
-
-            if (matches.size() != 1) {
-                return std::unexpected(core::Error{core::ErrorCode::AmbiguousSyntax, use_span,
-                                                   "class name is ambiguous in this lookup environment"});
-            }
-
-            const frontend::ast::decl::Class::ID declaration_id{static_cast<u32>(matches.front().index() + 1)};
+            auto selected = lookup_class(name, use_span, !syntax.pointer_depth);
+            if (!selected) return std::unexpected(selected.error());
+            const auto declaration_id = *selected;
             const auto& declaration = classes[declaration_id.index()];
-            if (declaration.incomplete && !syntax.pointer_depth)
-                return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span, "incomplete class requires a pointer"});
             const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
             std::vector<TemplateArgument> current_class_arguments;
             bool current_specialization = substitution.owner_class == declaration_id && syntax.template_arguments.empty();
@@ -290,7 +344,7 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                                                        "missing template argument for this class"});
                 }
             }
-            const auto [request, inserted] = instantiator.request(std::move(key), use_span);
+            const auto [request, inserted] = request_instance(std::move(key), use_span);
             static_cast<void>(inserted);
             const Class::ID class_instance = ensure_class_slot(request);
             const frontend::ast::Declaration::ID class_declaration{
@@ -317,7 +371,10 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
         if (!resolved) {
             return std::unexpected(resolved.error());
         }
-        alternatives.push_back(*resolved);
+        const auto* definition = program.find(resolved->class_type);
+        if (!resolved->pointer_depth && definition && definition->result_type)
+            alternatives.insert(alternatives.end(), definition->result_alternatives.begin(), definition->result_alternatives.end());
+        else alternatives.push_back(*resolved);
     }
 
     if (alternatives.size() == 1) {
@@ -471,37 +528,75 @@ core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, Identi
     return address;
 }
 
+core::Result<frontend::ast::decl::Class::ID> ast_lowerer::lookup_class(
+    IdentifierTable::Symbol name, SourceSpan span, bool require_definition) const {
+    const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+    const auto kind = context.declarations.kind<frontend::ast::decl::Class>();
+    frontend::ast::decl::Class::ID result{};
+    bool definition_visible = false;
+    for (usize i = 0; i < classes.size(); ++i) {
+        const auto& cls = classes[i];
+        if (cls.name != name || !declaration_is_visible({kind,
+            frontend::ast::Declaration::Index{static_cast<u32>(i + 1)}, cls.span}, span.file, span.offset)) continue;
+        result = canonical_classes.at(i);
+        definition_visible |= !cls.incomplete;
+    }
+    if (!result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
+        "no visible class named '" + std::string(sources.identifier_table().find(name)) + "' exists"});
+    if (require_definition && !definition_visible)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "class definition is not visible"});
+    return result;
+}
+
 bool ast_lowerer::declaration_is_visible(frontend::ast::Declaration::ID declaration, frontend::SourceFile::ID use_file,
                                          usize use_offset) const {
-    if (!sources.contains(declaration.span.file) || !sources.contains(use_file)) {
-        return false;
-    }
-
-    if (declaration.span.file == use_file) {
-        if (declaration.kind == context.declarations.kind<frontend::ast::decl::Function>()) {
-            return true;
+    const auto visible_at = [&](frontend::SourceFile::ID use_file, usize use_offset) {
+        if (!sources.contains(declaration.span.file) || !sources.contains(use_file)) {
+            return false;
         }
-        return declaration.span.offset <= use_offset;
-    }
 
-    const auto visible = frontend::visible_source_files_at(sources, use_file, use_offset);
-    if (std::find(visible.begin(), visible.end(), declaration.span.file) == visible.end()) {
+        if (declaration.span.file == use_file) {
+            if (declaration.kind == context.declarations.kind<frontend::ast::decl::Function>() ||
+                declaration.kind == context.declarations.kind<frontend::ast::decl::Class>()) {
+                return true;
+            }
+            return declaration.span.offset <= use_offset;
+        }
+
+        const auto visible = frontend::visible_source_files_at(sources, use_file, use_offset);
+        if (std::find(visible.begin(), visible.end(), declaration.span.file) == visible.end()) {
+            return false;
+        }
+
+        if (declaration.kind == context.declarations.kind<frontend::ast::decl::Function>()) {
+            const usize index = declaration.index.index();
+            const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+            return index < functions.size() && functions[index].exported;
+        }
+
+        if (declaration.kind == context.declarations.kind<frontend::ast::decl::Class>()) {
+            const usize index = declaration.index.index();
+            const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+            return index < classes.size() && classes[index].exported;
+        }
+
         return false;
-    }
+    };
+    return visible_at(use_file, use_offset);
+}
 
-    if (declaration.kind == context.declarations.kind<frontend::ast::decl::Function>()) {
-        const usize index = declaration.index.index();
-        const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
-        return index < functions.size() && functions[index].exported;
+core::Result<const frontend::ast::NamedConcept*> ast_lowerer::lookup_concept(IdentifierTable::Symbol name, SourceSpan span) const {
+    const frontend::ast::NamedConcept* result = nullptr;
+    auto files = frontend::visible_source_files_at(sources, span.file, span.offset);
+    for (const auto& entry : context.concepts) {
+        if (entry.name != name) continue;
+        if (entry.span.file == span.file ? entry.span.offset > span.offset :
+            !entry.exported || std::find(files.begin(), files.end(), entry.span.file) == files.end()) continue;
+        if (result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "ambiguous concept"});
+        result = &entry;
     }
-
-    if (declaration.kind == context.declarations.kind<frontend::ast::decl::Class>()) {
-        const usize index = declaration.index.index();
-        const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
-        return index < classes.size() && classes[index].exported;
-    }
-
-    return false;
+    if (!result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "unknown concept: " + std::string(sources.identifier_table().find(name))});
+    return result;
 }
 
 core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requirements(
@@ -518,15 +613,44 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         }
         return result;
     };
+    for (const auto& reference : declaration.concept_references) {
+        auto concept_decl = lookup_concept(reference.name, reference.span);
+        if (!concept_decl) return std::unexpected(concept_decl.error());
+        const auto& params = context.template_parameter_lists.at((*concept_decl)->parameters.index()).parameters;
+        std::vector<TemplateArgument> args;
+        for (auto syntax : reference.arguments) {
+            auto type = resolve_type(syntax, substitution, reference.span);
+            if (!type) return std::unexpected(type.error());
+            args.push_back(TemplateArgument{.type = canonical_type(*type)});
+        }
+        if (args.size() != params.size()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, reference.span, "incorrect concept template argument count"});
+        auto expanded = declaration;
+        expanded.concept_references.clear();
+        expanded.requirements = (*concept_decl)->requirements;
+        auto rejected = unsatisfied_requirements(expanded, TypeSubstitution{args, params, {}, {}});
+        if (!rejected) return rejected;
+        failures.insert(failures.end(), rejected->begin(), rejected->end());
+    }
     for (const auto& requirement : declaration.requirements) {
-        auto target = resolve_type(requirement.owner_type, substitution, declaration.span);
+        auto target = resolve_type(requirement.owner_type, substitution, requirement.span);
         if (!target) return std::unexpected(target.error());
-        auto parameters = type_list(requirement.parameters, substitution, declaration.span);
+        auto parameters = type_list(requirement.parameters, substitution, requirement.span);
         if (!parameters) return std::unexpected(parameters.error());
-        auto results = type_list(requirement.results, substitution, declaration.span);
+        auto results = type_list(requirement.results, substitution, requirement.span);
         if (!results) return std::unexpected(results.error());
-        auto raised = type_list(requirement.failures, substitution, declaration.span);
+        auto raised = type_list(requirement.failures, substitution, requirement.span);
         if (!raised) return std::unexpected(raised.error());
+        const auto flatten = [&](std::vector<Type>& types) {
+            std::vector<Type> flat;
+            for (auto type : types) {
+                const auto* def = program.find(type.class_type);
+                if (!type.pointer_depth && !type.reference_access && def && def->result_type)
+                    flat.insert(flat.end(), def->result_alternatives.begin(), def->result_alternatives.end());
+                else flat.push_back(type);
+            }
+            types = std::move(flat);
+        };
+        flatten(*results);
         if (results->empty()) results->push_back(builtin_type(frontend::Token::Kind::kw_void));
 
         const auto* definition = program.find(target->class_type);
@@ -539,7 +663,33 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         };
         usize witnesses = 0;
         bool deleted = false;
-        if (definition && !target->pointer_depth && !target->reference_access && !definition->result_type) {
+        if (!requirement.owner_type) {
+            const auto& functions = context.declarations.pool<frontend::ast::decl::Function>();
+            const auto kind = context.declarations.kind<frontend::ast::decl::Function>();
+            for (usize index = 0; index < functions.size(); ++index) {
+                const auto& operation = functions[index];
+                if (operation.name != requirement.name || operation.owner_class || operation.has_receiver ||
+                    !context.template_parameter_lists.at(operation.template_parameters.index()).parameters.empty()) continue;
+                if (!declaration_is_visible({kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, operation.span}, declaration.span.file, declaration.span.offset)) continue;
+                const auto& params = context.parameter_lists.at(operation.parameters.index());
+                auto actual = type_list(params.types, {}, operation.span);
+                if (!actual || *actual != *parameters) { reject("ordinary parameter types do not match"); continue; }
+                bool qualifiers_match = true;
+                for (usize i = 0; i < params.types.size(); ++i) {
+                    const auto* lhs = type_syntax(params.types[i]);
+                    const auto* rhs = type_syntax(requirement.parameters[i]);
+                    qualifiers_match &= (lhs && lhs->qualifier == frontend::Token::Kind::kw_mut) == (rhs && rhs->qualifier == frontend::Token::Kind::kw_mut);
+                }
+                if (!qualifiers_match) { reject("parameter mutability does not match"); continue; }
+                auto actual_results = type_list(operation.return_alternatives, {}, operation.span);
+                auto actual_raised = type_list(operation.failure_types, {}, operation.span);
+                if (actual_results) flatten(*actual_results);
+                if (actual_results && actual_results->empty()) actual_results->push_back(builtin_type(frontend::Token::Kind::kw_void));
+                if (!actual_results || !actual_raised || *actual_results != *results || *actual_raised != *raised) { reject("return form does not match"); continue; }
+                ++witnesses;
+                deleted |= !operation.body.kind && !operation.external;
+            }
+        } else if (definition && !target->pointer_depth && !target->reference_access && !definition->result_type) {
             const auto qualified = target_name + "::" + name;
             auto operations = definition->methods;
             // The bootstrap represents type-associated static functions as qualified
@@ -597,24 +747,34 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                     const auto& owner_params = context.template_parameter_lists.at(owner.template_parameters.index()).parameters;
                     witness = TypeSubstitution{definition->template_arguments, owner_params, owner.id, mutabilities};
                 }
+                LookupGuard witness_lookup(instantiation_lookup, witness.parameters.empty() ? SourceSpan{} : usage_lookup(declaration.span));
                 auto actual_parameters = type_list(method_params.types, witness, method.span);
                 if (!actual_parameters || *actual_parameters != *parameters) {
                     reject("ordinary parameter types do not match");
                     continue;
                 }
+                bool qualifiers_match = true;
+                for (usize i = 0; i < method_params.types.size(); ++i) {
+                    const auto* lhs = type_syntax(method_params.types[i]);
+                    const auto* rhs = type_syntax(requirement.parameters[i]);
+                    if (lhs && lhs->qualifier == frontend::Token::Kind::kw_auto) continue;
+                    qualifiers_match &= (lhs && lhs->qualifier == frontend::Token::Kind::kw_mut) == (rhs && rhs->qualifier == frontend::Token::Kind::kw_mut);
+                }
+                if (!qualifiers_match) { reject("parameter mutability does not match"); continue; }
                 auto actual_results = type_list(method.return_alternatives, witness, method.span);
                 auto actual_raised = type_list(method.failure_types, witness, method.span);
                 if (!actual_results || !actual_raised) {
                     reject("operation return form could not be resolved");
                     continue;
                 }
+                flatten(*actual_results);
                 if (actual_results->empty()) actual_results->push_back(builtin_type(frontend::Token::Kind::kw_void));
                 if (*actual_results != *results || *actual_raised != *raised) {
                     reject("return form does not match");
                     continue;
                 }
                 // Do not request or lower the operation body during constraint checking.
-                if (!method.requirements.empty() || method.explicit_constraint) {
+                if (!method.requirements.empty() || !method.concept_references.empty() || method.explicit_constraint) {
                     reject("constrained member witnesses are not supported");
                     continue;
                 }
@@ -633,7 +793,7 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
                 cause += rejection;
             }
         }
-        std::string signature = target_name + "::" + name + "(";
+        std::string signature = (requirement.owner_type ? target_name + "::" : "") + name + "(";
         if (requirement.has_receiver) signature += requirement.receiver_mutable ? "mut this" : "this";
         const auto append_types = [&](const std::vector<Type>& types,
                                       const std::vector<frontend::ast::Type::ID>& syntax_types,
@@ -667,7 +827,7 @@ core::Result<std::vector<core::SourceLabel>> ast_lowerer::unsatisfied_requiremen
         }
         const auto* owner_syntax = type_syntax(requirement.owner_type);
         failures.push_back({requirement.span, std::string{interner.find(declaration.name)} + " [" +
-            std::string{interner.find(owner_syntax->name)} + " = " + target_name + "]: required " + signature + ": " + cause});
+            (owner_syntax ? std::string{interner.find(owner_syntax->name)} + " = " + target_name : "free operation") + "]: required " + signature + ": " + cause});
     }
     return failures;
 }
@@ -683,9 +843,35 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Function>();
     const frontend::ast::Declaration::Kind declaration_kind = context.declarations.kind<frontend::ast::decl::Function>();
 
+    // Resolve the lexical name before overload viability is considered. A visible
+    // declaration in an inner scope hides the entire outer overload set.
+    auto lookup_name = call.source_name;
+    if (call.unqualified_name && call.unqualified_name != call.source_name &&
+        interner.find(call.unqualified_name).find("::") == std::string_view::npos) {
+        const std::string leaf{interner.find(call.unqualified_name)};
+        std::string qualified{interner.find(call.source_name)};
+        const auto has_visible_name = [&](IdentifierTable::Symbol name) {
+            for (usize index = 0; index < declarations.size(); ++index) {
+                const auto& candidate = declarations[index];
+                if (candidate.name == name && declaration_is_visible({declaration_kind,
+                    frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span},
+                    use_file, use_offset)) return true;
+            }
+            return false;
+        };
+        while (!has_visible_name(lookup_name)) {
+            const auto separator = qualified.rfind("::");
+            if (separator == std::string::npos) break;
+            qualified.resize(separator);
+            const auto parent = qualified.rfind("::");
+            qualified = parent == std::string::npos ? leaf : qualified.substr(0, parent + 2) + leaf;
+            lookup_name = sources.identifier_table().intern(qualified);
+        }
+    }
+
     for (usize index = 0; index < declarations.size(); ++index) {
         const auto& candidate = declarations[index];
-        if (candidate.name != call.source_name) {
+        if (candidate.name != lookup_name) {
             continue;
         }
 
@@ -693,6 +879,18 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             declaration_kind, frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span};
         if (!declaration_is_visible(candidate_id, use_file, use_offset)) {
             continue;
+        }
+
+        if (candidate.external && candidate.native_extern) {
+            bool defined = false;
+            for (usize other = 0; other < declarations.size(); ++other) {
+                const auto& definition = declarations[other];
+                if (definition.external || !definition.native_extern || definition.name != candidate.name) continue;
+                const frontend::ast::Declaration::ID definition_id{declaration_kind,
+                    frontend::ast::Declaration::Index{static_cast<u32>(other + 1)}, definition.span};
+                if (declaration_is_visible(definition_id, use_file, use_offset)) { defined = true; break; }
+            }
+            if (defined) continue;
         }
 
         const auto& template_parameters = context.template_parameter_lists.at(candidate.template_parameters.index()).parameters;
@@ -747,6 +945,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             }
             const auto& syntax = context.type_syntax.get(context.types.dependent(parameter_type).syntax);
             if (syntax.kind == frontend::ast::TypeSyntax::Kind::Named || syntax.kind == frontend::ast::TypeSyntax::Kind::Function) {
+                LookupGuard guard(instantiation_lookup, template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
                 auto resolved_alias = resolve_type(parameter_type, TypeSubstitution{{}, {}, {}, *mutabilities}, candidate.span);
                 if (!resolved_alias) {
                     viable = false;
@@ -789,6 +988,10 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             TemplateArgument& deduced = arguments[template_index];
             Type actual = argument_types[parameter_index];
             if (syntax.reference_kind == frontend::Token::Kind::punc_ampersand) actual = designations[parameter_index].location.type;
+            if (actual == Type{} && syntax.reference_kind != frontend::Token::Kind::punc_ampersand &&
+                designations[parameter_index].expression.kind == context.expressions.kind<frontend::ast::expr::Integer>()) {
+                actual = builtin_type(frontend::Token::Kind::kw_i32);
+            }
             const CanonicalType actual_type = canonical_type(actual);
             const bool already_deduced = static_cast<bool>(deduced.type.class_type);
             if (already_deduced && deduced.type != actual_type) {
@@ -807,7 +1010,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             }
         }
 
-        if (viable && !candidate.requirements.empty()) {
+        if (viable && (!candidate.requirements.empty() || !candidate.concept_references.empty())) {
+            LookupGuard guard(instantiation_lookup, template_parameters.empty() ? SourceSpan{} : usage_lookup(expression.span));
             auto failures = unsatisfied_requirements(candidate, TypeSubstitution{arguments, template_parameters, {}, *mutabilities});
             if (!failures) return std::unexpected(failures.error());
             if (!failures->empty()) {
@@ -822,7 +1026,7 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
     }
 
     if (matches.empty()) {
-        std::string name{interner.find(call.source_name)};
+        std::string name{interner.find(lookup_name)};
         if (!constraint_failures.empty()) {
             core::Error error{core::ErrorCode::ConceptNotSatisfied, expression.span,
                 "concept constraints not satisfied for '" + name + "'"};
@@ -841,6 +1045,17 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             for (u32 depth = 0; depth < type.pointer_depth; ++depth) actual += "*";
         }
         error.add_note(actual + ")");
+        // A registered declaration is not necessarily imported. Distinguish
+        // missing visibility from an incompatible visible overload.
+        for (usize index = 0; index < declarations.size(); ++index) {
+            const auto& candidate = declarations[index];
+            if (candidate.name != lookup_name || !candidate.exported) continue;
+            const frontend::ast::Declaration::ID id{declaration_kind,
+                frontend::ast::Declaration::Index{static_cast<u32>(index + 1)}, candidate.span};
+            if (!declaration_is_visible(id, use_file, use_offset)) {
+                error.add_label(candidate.span, "exported declaration is not visible here; import its source or module");
+            }
+        }
         error.add_help("Check the argument types, parameter count and imports for the intended overload.");
         return std::unexpected(std::move(error));
     }

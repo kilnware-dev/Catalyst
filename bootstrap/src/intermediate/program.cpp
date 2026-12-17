@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include "frontend/token_name.hpp"
 
 namespace intermediate {
@@ -124,7 +125,70 @@ ast_lowerer::ast_lowerer(frontend::ast::ast_context& context, frontend::SourceFi
                          core::Diagnostics& diagnostics, Instantiator& instantiator, Program& program)
     : context(context), sources(sources), diagnostics(diagnostics), instantiator(instantiator), program(program) {}
 
+core::Result<void> ast_lowerer::index_class_identities() {
+    const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
+    canonical_classes.resize(classes.size());
+    for (usize i = 0; i < classes.size(); ++i) {
+        usize canonical = i;
+        for (usize j = 0; j < classes.size(); ++j) {
+            if (classes[i].name != classes[j].name) continue;
+            if (classes[i].enum_base != classes[j].enum_base)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, classes[j].span,
+                    "conflicting type declarations"});
+            if (i != j && !classes[i].incomplete && !classes[j].incomplete) {
+                core::Error error{core::ErrorCode::SemanticError, classes[j].span,
+                    "multiple definitions of class '" + std::string(sources.identifier_table().find(classes[j].name)) + "'"};
+                error.add_label(classes[i].span, "previous definition");
+                return std::unexpected(std::move(error));
+            }
+            if ((!classes[j].incomplete && classes[canonical].incomplete) ||
+                (classes[j].incomplete == classes[canonical].incomplete && j < canonical)) canonical = j;
+        }
+        canonical_classes[i] = frontend::ast::decl::Class::ID{static_cast<u32>(canonical + 1)};
+    }
+    return {};
+}
+
 core::Result<Program> ast_lowerer::lower() {
+    if (auto indexed = index_class_identities(); !indexed) return std::unexpected(indexed.error());
+    // Check names even when no specialization is requested.
+    const auto validate_type = [&](auto&& self, frontend::ast::Type::ID id, SourceSpan span) -> core::Result<void> {
+        const auto* syntax = type_syntax(id);
+        if (!syntax || syntax->kind == frontend::ast::TypeSyntax::Kind::TemplateParameter || !syntax->lookup_scope.empty()) return {};
+        for (auto arg : syntax->template_arguments) {
+            auto checked = self(self, arg, span);
+            if (!checked) return checked;
+        }
+        if (syntax->kind == frontend::ast::TypeSyntax::Kind::Named && syntax->name) {
+            auto cls = lookup_class(syntax->name, span, false);
+            if (!cls) {
+                auto resolved = resolve_type(id, {}, span);
+                if (!resolved) return std::unexpected(resolved.error());
+            }
+        }
+        return {};
+    };
+    for (const auto& entry : context.concepts) {
+        for (const auto& req : entry.requirements) {
+            for (const auto* list : {&req.parameters, &req.results, &req.failures})
+                for (auto id : *list) {
+                    auto checked = validate_type(validate_type, id, req.span);
+                    if (!checked) return std::unexpected(checked.error());
+                }
+        }
+    }
+    for (const auto& fn : context.declarations.pool<frontend::ast::decl::Function>()) {
+        for (const auto& ref : fn.concept_references) {
+            auto entry = lookup_concept(ref.name, ref.span);
+            if (!entry) return std::unexpected(entry.error());
+            const auto& params = context.template_parameter_lists.at((*entry)->parameters.index()).parameters;
+            if (params.size() != ref.arguments.size()) return std::unexpected(core::Error{core::ErrorCode::SemanticError, ref.span, "incorrect concept template argument count"});
+            for (auto arg : ref.arguments) {
+                auto checked = validate_type(validate_type, arg, ref.span);
+                if (!checked) return std::unexpected(checked.error());
+            }
+        }
+    }
     std::vector<InstanceKey> roots;
     const auto function_kind = context.declarations.kind<frontend::ast::decl::Function>();
     const auto class_kind = context.declarations.kind<frontend::ast::decl::Class>();
@@ -151,10 +215,42 @@ core::Result<Program> ast_lowerer::lower() {
         roots.push_back(std::move(key));
     }
 
+    // Validate ordinary definitions before lowering any function body. Otherwise
+    // a call to a duplicate definition can mask the ODR error as ambiguity.
+    struct DefinitionSignature {
+        const frontend::ast::decl::Function* declaration;
+        std::vector<Type> parameters;
+        Type result;
+    };
+    std::unordered_map<u32, std::vector<DefinitionSignature>> definitions;
+    for (const auto& key : roots) {
+        const auto& declaration = declarations[key.declaration.index.index()];
+        if (declaration.external || declaration.native_extern || !declaration.function_abi.empty() || !declaration.body.kind) continue;
+        DefinitionSignature signature{&declaration, {}, {}};
+        for (auto syntax : context.parameter_lists.at(declaration.parameters.index()).types) {
+            auto type = resolve_type(syntax, {}, declaration.span);
+            if (!type) return std::unexpected(type.error());
+            signature.parameters.push_back(*type);
+        }
+        auto result = resolve_function_result(declaration, {}, declaration.span);
+        if (!result) return std::unexpected(result.error());
+        signature.result = *result;
+        auto& overloads = definitions[declaration.name.index()];
+        for (const auto& prior : overloads) {
+            if (prior.parameters != signature.parameters || prior.result != signature.result) continue;
+            core::Error error{core::ErrorCode::SemanticError, declaration.span,
+                "multiple definitions of function (ODR violation)"};
+            error.add_label(prior.declaration->span, "previous definition");
+            return std::unexpected(std::move(error));
+        }
+        overloads.push_back(std::move(signature));
+    }
+
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     roots.reserve(roots.size() + classes.size());
     for (usize index = 0; index < classes.size(); ++index) {
         const auto& declaration = classes[index];
+        if (canonical_classes[index].index() != index) continue;
         const auto& parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
         if (!parameters.empty()) {
             continue;

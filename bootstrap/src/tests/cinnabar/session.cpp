@@ -378,3 +378,35 @@ TEST_CASE("Conditional preprocessing preserves offsets and rejects source define
     REQUIRE_THROWS(frontend::preprocess("#ifdef X\n",{}));
     REQUIRE_THROWS(frontend::preprocess("#else\n",{}));
 }
+
+TEST_CASE("Qualified calls in namespaces respect relative imports and disk edits") {
+    using namespace driver;
+    TempProject fixture;
+    std::filesystem::create_directory(fixture.dir / "windows");
+    fixture.write("clib.cb", "namespace clib { export extern \"C\" fn puts(char* text) -> discard i32; }");
+    fixture.write("windows/clib.cb", "namespace clib { export fn platform() -> i32 { return 1; } }");
+    fixture.write("main.cb", "include \"clib.cb\"; include \"windows/clib.cb\"; include \"windows/memory.cb\"; import \"windows/memory.cb\"; fn main() -> i32 { return std::probe(); }");
+    const auto body = "namespace std { export fn probe() -> i32 { clib::puts(\"malloc called\"); return clib::platform(); } }";
+    fixture.write("windows/memory.cb", std::string("import \"clib.cb\"; ") + body);
+    CompilationSession session;
+    session.open_project(ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto missing = session.check(json_diagnostics());
+    REQUIRE(missing.status == CompilationStatus::diagnostics_error);
+    REQUIRE(missing.diagnostics.find("clib::puts") != std::string::npos);
+    REQUIRE(missing.diagnostics.find("exported declaration is not visible here") != std::string::npos);
+    fixture.write("windows/memory.cb", std::string("import \"../clib.cb\"; import \"clib.cb\"; ") + body);
+    const auto fixed = session.check(json_diagnostics());
+    REQUIRE(fixed.revision > missing.revision);
+    REQUIRE(fixed.status == CompilationStatus::success);
+}
+
+TEST_CASE("Incomplete import diagnostic points to the import keyword") {
+    TempProject fixture;
+    fixture.write("main.cb", "import\n\nnamespace std::io {}\n");
+    driver::CompilationSession session;
+    session.open_project(driver::ProjectSettings{.entry = fixture.dir / "main.cb"});
+    const auto result = session.check(json_diagnostics());
+    REQUIRE(result.status == driver::CompilationStatus::diagnostics_error);
+    REQUIRE(result.diagnostics.find("missing import target") != std::string::npos);
+    REQUIRE(result.diagnostics.find("lchevron") == std::string::npos);
+}

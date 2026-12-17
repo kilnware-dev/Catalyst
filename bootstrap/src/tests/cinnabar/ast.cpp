@@ -107,3 +107,25 @@ TEST_CASE("AST retains every top-level declaration and constructor initializer")
 }
 
 
+
+TEST_CASE("qualified namespace declarations preserve the complete prefix") {
+    IdentifierTable identifiers;
+    frontend::SourceFileTable sources(identifiers);
+    const auto source = sources.add(std::filesystem::path{__FILE__},
+        "namespace std::io { namespace detail::internal { fn f() {} } }"
+        "namespace std { namespace io { fn g() {} } }");
+    const auto grammar = frontend::ast::make_grammar();
+    auto parsed = frontend::parser(grammar).parse_complete(
+        frontend::grammar::language_rules::translation_unit(), sources.get(source).tokens);
+    REQUIRE(parsed.roots.size() == 1);
+    frontend::ast::ast_context context;
+    core::Diagnostics diagnostics;
+    frontend::ast::ast_builder builder(context, sources, diagnostics);
+    auto declarations = builder.build(grammar, parsed.forest, parsed.roots.front(), source);
+    REQUIRE(declarations);
+    REQUIRE(declarations->size() == 2);
+    REQUIRE(identifiers.find(context.declarations.get<frontend::ast::decl::Function>(declarations->at(0)).name)
+        == "std::io::detail::internal::f");
+    REQUIRE(identifiers.find(context.declarations.get<frontend::ast::decl::Function>(declarations->at(1)).name)
+        == "std::io::g");
+}

@@ -31,6 +31,13 @@ TEST_CASE("Cinnabar grammar and syntax selection") {
     REQUIRE(accepts("fn main() -> i32 { if (true) { return 73; } else { return 0; } }"));
     REQUIRE(accepts("class Item { public: i32 value; fn Item(mut this) : this.value = 1 {} }"));
     REQUIRE(accepts("fn check(mut void* value) -> i32 { if (value == nullptr) { return 1; } return 0; }"));
+    REQUIRE(accepts("namespace std::io { export class source::native { win32::HANDLE handle; } }"));
+    REQUIRE(accepts("namespace std::io { export class sink::native { i32 descriptor; } }"));
+    REQUIRE(!accepts("namespace std::io { export class source:: { i32 handle; } }"));
+    REQUIRE(!accepts("import\n\nnamespace std::io {}"));
+    REQUIRE(accepts("namespace std::io { namespace detail::internal { fn f() {} } }"));
+    REQUIRE(!accepts("namespace std:: { }"));
+    REQUIRE(!accepts("namespace ::std { }"));
     REQUIRE(accepts("namespace std { export template<typename char_t> class basic_string { fn operator[](this, usize index) -> char_t& { return this.data[index]; } }; }"));
     REQUIRE(accepts("template<typename object_t> requires concept { fn object_t::to_string(object_t value) -> string; } fn to_string(object_t value) -> string { return value.to_string(); }"));
     REQUIRE(accepts("module std { import \"clib.cb\"; }"));

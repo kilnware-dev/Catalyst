@@ -6,8 +6,10 @@ namespace std {
         string message;
     }
 
-    export class overflow {
-    }
+        export class overflow {    }
+    export class timeout {}
+    export class interrupted {}
+    export class permission_denied {}
 
     export class allocation_failure {
         usize amount;
@@ -24,4 +26,5 @@ namespace std {
         fn out_of_range(mut this, usize index, usize size)
             : this.index = index, this.size = size {}
     }
+
 }

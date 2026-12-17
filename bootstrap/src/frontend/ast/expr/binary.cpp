@@ -30,17 +30,17 @@ void Binary::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::additive_expression())}});
     grammar.add({language_rules::additive_expression(), {rule(language_rules::multiplicative_expression())}});
     grammar.add({language_rules::additive_expression(), {rule(language_rules::result_dispatch())}});
-    grammar.add({language_rules::additive_expression(), {rule(language_rules::multiplicative_expression()), token(kind::punc_minus),
-        rule(language_rules::additive_expression())}});
-    grammar.add({language_rules::additive_expression(), {rule(language_rules::multiplicative_expression()), token(kind::punc_plus),
-        rule(language_rules::additive_expression())}});
+    grammar.add({language_rules::additive_expression(), {rule(language_rules::additive_expression()), token(kind::punc_minus),
+        rule(language_rules::multiplicative_expression())}});
+    grammar.add({language_rules::additive_expression(), {rule(language_rules::additive_expression()), token(kind::punc_plus),
+        rule(language_rules::multiplicative_expression())}});
     grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::primary_expression())}});
-    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::primary_expression()), token(kind::punc_star),
-        rule(language_rules::multiplicative_expression())}});
-    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::primary_expression()), token(kind::punc_slash),
-        rule(language_rules::multiplicative_expression())}});
-    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::primary_expression()), token(kind::punc_percent),
-        rule(language_rules::multiplicative_expression())}});
+    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::multiplicative_expression()), token(kind::punc_star),
+        rule(language_rules::primary_expression())}});
+    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::multiplicative_expression()), token(kind::punc_slash),
+        rule(language_rules::primary_expression())}});
+    grammar.add({language_rules::multiplicative_expression(), {rule(language_rules::multiplicative_expression()), token(kind::punc_percent),
+        rule(language_rules::primary_expression())}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::member_call())}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::member_access())}});
     grammar.add({language_rules::primary_expression(), {rule(language_rules::subscript_expression())}});
@@ -48,6 +48,10 @@ void Binary::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::member_access(), {rule(language_rules::reference()), token(kind::punc_dot), token(kind::identifier)}});
     grammar.add({language_rules::member_access(), {token(kind::kw_this), token(kind::punc_dot), token(kind::identifier)}});
     grammar.add({language_rules::subscript_expression(), {rule(language_rules::member_access()), token(kind::punc_lbracket),
+        rule(language_rules::expression()), token(kind::punc_rbracket)}});
+    grammar.add({language_rules::subscript_expression(), {rule(language_rules::member_call()), token(kind::punc_lbracket),
+        rule(language_rules::expression()), token(kind::punc_rbracket)}});
+    grammar.add({language_rules::subscript_expression(), {rule(language_rules::call()), token(kind::punc_lbracket),
         rule(language_rules::expression()), token(kind::punc_rbracket)}});
     grammar.add({language_rules::subscript_expression(), {rule(language_rules::reference()), token(kind::punc_lbracket),
         rule(language_rules::expression()), token(kind::punc_rbracket)}});

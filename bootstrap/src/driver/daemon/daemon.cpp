@@ -630,7 +630,9 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         if(!installed_provider.empty())search.providers.push_back(installed_provider);
         auto read=[](const std::filesystem::path& path)->std::shared_ptr<const std::string>{auto bytes=read_disk(path);return bytes?std::make_shared<const std::string>(std::move(*bytes)):nullptr;};
         for(const auto& [name,target]:manifest.targets)if(library_target(name)){
-            auto& dependencies=edges[name];IdentifierTable identifiers;
+            auto& dependencies=edges[name];
+            for (const auto& link : target.link_targets) if (library_target(link)) dependencies.push_back(link);
+            IdentifierTable identifiers;
             auto defines=frontend::native_defines();
             const auto& extra=manifest.platforms.at(platform).defines;defines.insert(extra.begin(),extra.end());
             frontend::SourceFileTable files{identifiers,read,manifest.frontends,std::move(defines)};core::Diagnostics diagnostics;
@@ -662,20 +664,25 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         catch(const std::exception& e){if(last_graph_error!=e.what()){last_graph_error=e.what();std::cerr<<last_graph_error<<'\n';}library_order.clear();for(const auto& [name,dependencies]:edges)library_order.push_back(name);}
     };
     const auto start_profile=[&]{
-        std::cout<<"Profile: "<<profile<<" | Platform: "<<platform<<" | Output: "<<path_text(build_root())<<'\n';
+        std::cout<<"Profile: "<<profile<<" | Platform: "<<platform<<" | Output: "<<path_text(build_root())<<std::endl;
         // Local library targets establish their interfaces before consumers.
         for(const auto& [name,target]:manifest.targets)if(library_target(name)) {
+            std::cout<<"[startup] Opening "<<name<<std::endl;
             invalidate_foreign(name);open(name);
         }
+        std::cout<<"[startup] Resolving library dependencies"<<std::endl;
         refresh_order();
         for(const auto& name:library_order) {
             const auto& target=manifest.targets.at(name);
             if(!emitter&&target.kind!=backend::ArtifactKind::library_interface)continue;
+            std::cout<<"[startup] Building "<<name<<std::endl;
             auto result=request({"build",name});
+            std::cout<<"[startup] Finished "<<name<<std::endl;
             if(result.fields[0]=="0")publish(name,result);
             else print(result);
             if(result.fields[2]=="ready")active.at(name)=result.fields[1];
         }
+        std::cout<<"[startup] Opening default target "<<manifest.default_target<<std::endl;
         open(manifest.default_target);
     };
     help();start_profile();

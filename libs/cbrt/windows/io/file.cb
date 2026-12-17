@@ -1,0 +1,10 @@
+import <std::io>;
+
+include <windows>;
+import <windows>;
+
+namespace std::io {
+    export class file::native {
+        win32::HANDLE handle;
+    }
+}

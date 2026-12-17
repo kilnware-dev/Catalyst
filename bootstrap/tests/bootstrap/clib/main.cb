@@ -1,7 +1,0 @@
-include "../../../../std/clib.cb";
-import "../../../../std/clib.cb";
-
-fn main() -> i32 {
-    clib::puts("clib compiles");
-    return 0;
-}
