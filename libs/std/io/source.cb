@@ -1,6 +1,7 @@
+import <cbrt::io>;
+
 namespace std::io {
     export class source {
-        class native;
-        mut native* impl;
+        mut cbrt::io::native_source impl;
     }
 }

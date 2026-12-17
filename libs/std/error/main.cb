@@ -1,4 +1,4 @@
-import "string.cb";
+import <std::string>;
 
 
 namespace std {

@@ -1,4 +1,4 @@
-import "error.cb";
+import <std::error>;
 
 namespace std {
     export extern fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure;

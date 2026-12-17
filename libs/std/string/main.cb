@@ -1,5 +1,5 @@
-import "error.cb";
-import "memory.cb";
+import <std::error>;
+import <std::memory>;
 
 namespace std {
     // char_t is a character code unit. Capacity excludes the trailing zero.

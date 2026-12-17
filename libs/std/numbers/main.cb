@@ -1,5 +1,5 @@
-import "error.cb";
-import "string.cb";
+import <std::error>;
+import <std::string>;
 
 namespace std {
     // Visit decimal places from most significant to least significant.

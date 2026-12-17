@@ -1,0 +1,14 @@
+include <std>;
+include <cbrt>;
+import <std::error>;
+import <std::memory>;
+import <std::bytes>;
+import <std::string>;
+import <std::vector>;
+import <std::numbers>;
+import <std::io>;
+
+fn main() -> i32 {
+    std::io::file file;
+    return 0;
+}

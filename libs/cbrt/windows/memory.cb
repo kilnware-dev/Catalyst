@@ -1,6 +1,5 @@
-import "../clib.cb";
 import "clib.cb";
-import <std>;
+import <std::error>;
 
 
 namespace std {

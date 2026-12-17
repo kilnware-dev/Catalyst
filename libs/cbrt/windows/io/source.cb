@@ -1,9 +1,7 @@
-import <std::io>;
-
 import <windows>;
 
-namespace std::io {
-    export class source::native {
+namespace cbrt::io {
+    export class native_source {
         win32::HANDLE handle;
     }
 }

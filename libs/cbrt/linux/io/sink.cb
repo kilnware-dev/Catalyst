@@ -1,7 +1,5 @@
-import <std::io>;
-
-namespace std::io {
-    export class sink::native {
+namespace cbrt::io {
+    export class native_sink {
         i32 descriptor;
     }
 }

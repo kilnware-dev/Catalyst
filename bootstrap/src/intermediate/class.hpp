@@ -38,6 +38,7 @@ struct ClassDefinition {
     bool scoped_enum{};
     bool result_type{};
     bool layout_complete{};
+    bool layout_resolving{};
     frontend::Token::Kind builtin_type{frontend::Token::Kind::none};
 };
 

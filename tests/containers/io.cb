@@ -1,10 +1,21 @@
 include <std>;
-include <cbrt>;
 import <std::io>;
+import <cbrt::io>;
 
 fn main() -> i32 {
     std::io::sink output;
     std::io::source input;
     std::io::file file;
+    if (sizeof(std::io::file) != sizeof(cbrt::io::native_file)) { return 4; }
+#ifdef LINUX
+    if (sizeof(std::io::file) != sizeof(i32)) { return 1; }
+    if (sizeof(std::io::source) != sizeof(i32)) { return 2; }
+    if (sizeof(std::io::sink) != sizeof(i32)) { return 3; }
+#endif
+#ifdef WINDOWS
+    if (sizeof(std::io::file) != sizeof(usize)) { return 1; }
+    if (sizeof(std::io::source) != sizeof(usize)) { return 2; }
+    if (sizeof(std::io::sink) != sizeof(usize)) { return 3; }
+#endif
     return 0;
 }

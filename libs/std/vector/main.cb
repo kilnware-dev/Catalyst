@@ -1,7 +1,7 @@
-import "error.cb";
-import "memory.cb";
-import "string.cb";
-import "numbers.cb";
+import <std::error>;
+import <std::memory>;
+import <std::string>;
+import <std::numbers>;
 
 namespace std {
     // Owns raw storage; exactly length elements are live. T must be movable.

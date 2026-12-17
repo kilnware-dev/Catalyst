@@ -1,4 +1,4 @@
 include "clib.cb";
 include "memory.cb";
 
-include "io/main.cb";
+export import "memory.cb";

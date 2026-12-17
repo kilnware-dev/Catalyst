@@ -1,19 +1,30 @@
-include "error.cb";
-include "memory.cb";
-include "io/main.cb";
-include "bytes.cb";
-include "string.cb";
-include "vector.cb";
-include "numbers.cb";
-
 module std {
-    import "error.cb";
-    import "memory.cb";
+    module error {
+        include "error/main.cb";
+        import "error/main.cb";
+    }
+    module memory {
+        include "memory/main.cb";
+        import "memory/main.cb";
+    }
+    module bytes {
+        include "bytes/main.cb";
+        import "bytes/main.cb";
+    }
+    module string {
+        include "string/main.cb";
+        import "string/main.cb";
+    }
+    module vector {
+        include "vector/main.cb";
+        import "vector/main.cb";
+    }
+    module numbers {
+        include "numbers/main.cb";
+        import "numbers/main.cb";
+    }
     module io {
+        include "io/main.cb";
         import "io/main.cb";
     }
-    import "bytes.cb";
-    import "string.cb";
-    import "vector.cb";
-    import "numbers.cb";
 }

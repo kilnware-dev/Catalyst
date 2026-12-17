@@ -1,9 +1,7 @@
-import <std::io>;
-
 import <windows>;
 
-namespace std::io {
-    export class sink::native {
+namespace cbrt::io {
+    export class native_sink {
         win32::HANDLE handle;
     }
 }

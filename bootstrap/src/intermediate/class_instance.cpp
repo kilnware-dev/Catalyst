@@ -32,6 +32,18 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     }
 
     const Class::ID class_id = lowerer.ensure_class_slot(request);
+    auto& slot = lowerer.program.classes.at(class_id.index());
+    if (slot.layout_complete) return {};
+    if (slot.layout_resolving)
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, declaration.span,
+            "circular class layout dependency"});
+    slot.layout_resolving = true;
+    // Resolving a field may grow the class vector; retain the ID, not a reference.
+    struct LayoutGuard {
+        Program& program;
+        Class::ID id;
+        ~LayoutGuard() { program.classes.at(id.index()).layout_resolving = false; }
+    } guard{lowerer.program, class_id};
     ClassDefinition definition{};
     definition.id = class_id;
     definition.declaration = {lowerer.context.declarations.kind<frontend::ast::decl::Class>(),
@@ -59,6 +71,10 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
 
         if (const auto* field_type = lowerer.program.find(type->class_type); field_type && field_type->incomplete && !type->pointer_depth)
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, field.span, "field requires an object type"});
+        if (!type->pointer_depth && !type->reference_access) {
+            auto completed = lowerer.complete_class(*type, field.span);
+            if (!completed) return std::unexpected(completed.error());
+        }
         definition.fields.push_back({field.name, *type, field.span});
     }
 

@@ -577,3 +577,15 @@ run = { exit = 42 }
 [namespace_lexical_hiding]
 source = "imports/visibility/lexical_hiding/main.cb"
 reject = "CAT1006"
+
+[stdlib_hierarchical_modules]
+source = "containers/module_imports.cb"
+run = { exit = 0 }
+
+[circular_module_pointer_layout]
+source = "imports/circular_layout/main.cb"
+run = { exit = 0 }
+
+[circular_module_value_layout]
+source = "imports/circular_value_layout/main.cb"
+reject = { code = "CAT1006", message = "circular class layout dependency" }

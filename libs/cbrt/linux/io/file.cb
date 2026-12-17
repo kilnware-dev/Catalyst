@@ -1,7 +1,5 @@
-import <std::io>;
-
-namespace std::io {
-    export class file::native {
+namespace cbrt::io {
+    export class native_file {
         i32 descriptor;
     }
 }
