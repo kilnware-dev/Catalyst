@@ -256,14 +256,8 @@ core::Result<void> discover_sources(const Search& search,const Read& read,Source
             if(!candidate||!candidate->source)continue;
             sources.add(candidate->path,*candidate->data);sources.add_source_library(name);
             if(candidate->native_binding){
-                // Optional package alias, e.g. Cinnabar "boost_asio" -> vcpkg "boost-asio".
-                auto package=name;
-                if(auto alias=read(SourceFileTable::canonicalize(candidate->path.parent_path()/"native-package"))){
-                    auto first=alias->find_first_not_of(" \t\r\n"),last=alias->find_last_not_of(" \t\r\n");
-                    if(first==std::string::npos)throw std::runtime_error("empty native package alias: "+name);
-                    package=alias->substr(first,last-first+1);
-                }
-                require(valid_native_package_name(package),"invalid native package alias");sources.add_native_binding(std::move(package));
+                require(valid_native_package_name(name),"invalid native package name");
+                sources.add_native_binding(name);
             }
             register_source_closure(sources,entry,source_paths,diagnostics);
             if(diagnostics.has_errors())return {};

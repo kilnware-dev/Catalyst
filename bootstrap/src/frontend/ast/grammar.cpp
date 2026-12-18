@@ -140,6 +140,7 @@ grammar::Grammar make_grammar() {
     expr::String::register_grammar(grammar);
     expr::Reference::register_grammar(grammar);
     expr::Call::register_grammar(grammar);
+    expr::CountOf::register_grammar(grammar);
     expr::SizeOf::register_grammar(grammar);
     expr::AlignOf::register_grammar(grammar);
     expr::New::register_grammar(grammar);

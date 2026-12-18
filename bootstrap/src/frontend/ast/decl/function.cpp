@@ -19,6 +19,7 @@ void TemplateParameterList::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::template_parameters())}});
     grammar.add({language_rules::template_parameter(), {token(kind::identifier)}});
     grammar.add({language_rules::template_parameter(), {token(kind::kw_typename), token(kind::identifier)}});
+    grammar.add({language_rules::template_parameter(), {token(kind::kw_typename), token(kind::punc_ellipsis), token(kind::identifier)}});
     grammar.add({language_rules::template_parameter(), {token(kind::kw_typename), token(kind::identifier), token(kind::punc_equal),
         rule(language_rules::type())}});
     grammar.add({language_rules::template_parameter(), {rule(language_rules::type()), token(kind::identifier)}});
@@ -125,6 +126,7 @@ void Function::register_grammar(grammar::Grammar& grammar) {
     grammar.add({language_rules::type_atom(), {rule(language_rules::template_type())}});
     grammar.add({language_rules::template_type(), {rule(language_rules::qualified_type_name()), token(kind::punc_lchevron),
         rule(language_rules::type_arguments()), token(kind::punc_rchevron, kind::punc_rchevron_rchevron)}});
+    grammar.add({language_rules::template_type(), {rule(language_rules::qualified_type_name()), token(kind::punc_lchevron), token(kind::punc_rchevron, kind::punc_rchevron_rchevron)}});
     grammar.add({language_rules::type_arguments(), {rule(language_rules::type()), rule(language_rules::type_argument_tail())}});
     grammar.add({language_rules::type_argument_tail(), {}});
     grammar.add({language_rules::type_argument_tail(), {token(kind::punc_comma), rule(language_rules::type()),

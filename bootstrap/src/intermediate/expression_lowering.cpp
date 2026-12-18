@@ -245,6 +245,28 @@ core::Result<Value::ID> ast_lowerer::lower_expression_raw(FunctionBuild& build, 
         return lower_result_dispatch(build, context.expressions.get<frontend::ast::expr::ResultDispatch>(expression),
                                      expression.span);
     }
+    if (expression.kind == context.expressions.kind<frontend::ast::expr::CountOf>()) {
+        const auto name = context.expressions.get<frontend::ast::expr::CountOf>(expression).pack;
+        for (usize i = build.template_parameters.size(); i > 0; --i) {
+            const usize index = i - 1;
+            if (build.template_parameters[index].name != name) continue;
+            if (!build.template_parameters[index].pack || index >= build.template_arguments.size() ||
+                build.template_arguments[index].kind != TemplateArgument::Kind::Pack) break;
+            const Type type = builtin_type(frontend::Token::Kind::kw_usize);
+            if (expected != Type{} && expected != type)
+                return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "pack cardinality requires usize"});
+            const auto result = make_value(build, type, expression.span);
+            Function::Instruction instruction{};
+            instruction.kind = Function::Instruction::Kind::Integer;
+            instruction.result = result;
+            instruction.type = type;
+            instruction.span = expression.span;
+            instruction.integer = std::to_string(build.template_arguments[index].elements.size());
+            append_instruction(build, std::move(instruction));
+            return result;
+        }
+        return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "#countof requires a bound template parameter pack"});
+    }
     if (expression.kind == size_of_kind || expression.kind == align_of_kind) {
         const frontend::ast::Type::ID operand_syntax = expression.kind == size_of_kind
             ? context.expressions.get<frontend::ast::expr::SizeOf>(expression).type

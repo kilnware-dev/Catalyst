@@ -304,7 +304,7 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                     }
                     if (parameter_index >= substitution.parameters.size() ||
                         parameter_index >= substitution.arguments.size() ||
-                        substitution.arguments[parameter_index].kind != TemplateArgument::Kind::Type) {
+                        substitution.arguments[parameter_index].kind != (class_parameter.pack ? TemplateArgument::Kind::Pack : TemplateArgument::Kind::Type)) {
                         current_specialization = false;
                         current_class_arguments.clear();
                         break;
@@ -312,7 +312,8 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                     current_class_arguments.push_back(substitution.arguments[parameter_index]);
                 }
             }
-            if (syntax.template_arguments.size() > class_parameters.size()) {
+            if (syntax.template_arguments.size() > class_parameters.size() &&
+                (class_parameters.empty() || !class_parameters.back().pack)) {
                 return std::unexpected(core::Error{core::ErrorCode::SemanticError, use_span,
                     "class template received " + std::to_string(syntax.template_arguments.size()) +
                     " argument(s) but declares " + std::to_string(class_parameters.size())});
@@ -322,7 +323,15 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
             key.declaration = {class_kind, frontend::ast::Declaration::Index{static_cast<u32>(declaration_id.index() + 1)}};
             key.definition_lookup = {declaration.span.file, declaration.span.offset};
             for (usize index = 0; index < class_parameters.size(); ++index) {
-                if (index < syntax.template_arguments.size()) {
+                if (class_parameters[index].pack && !current_specialization) {
+                    TemplateArgument pack{.kind = TemplateArgument::Kind::Pack};
+                    for (usize element = index; element < syntax.template_arguments.size(); ++element) {
+                        auto argument = resolve_type(syntax.template_arguments[element], substitution, use_span);
+                        if (!argument) return std::unexpected(argument.error());
+                        pack.elements.push_back(TemplateArgument{.kind = TemplateArgument::Kind::Type, .type = canonical_type(*argument)});
+                    }
+                    key.template_arguments.push_back(std::move(pack));
+                } else if (index < syntax.template_arguments.size()) {
                     auto argument = resolve_type(syntax.template_arguments[index], substitution, use_span);
                     if (!argument) {
                         return std::unexpected(argument.error());

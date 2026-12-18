@@ -32,7 +32,7 @@ namespace frontend::ast {
 
 using ExpressionStorage = core::TypedPool<Expression, expr::Integer, expr::Reference, expr::Call,
                                     expr::Binary, expr::Conversion, expr::String, expr::Boolean, expr::Nullptr,
-                                    expr::MemberAccess, expr::Subscript, expr::SizeOf, expr::AlignOf, expr::New, expr::Unary,
+                                    expr::MemberAccess, expr::Subscript, expr::CountOf, expr::SizeOf, expr::AlignOf, expr::New, expr::Unary,
                                     expr::ResultDispatch>;
 
 using StatementStorage = core::TypedPool<Statement, stmt::Return, stmt::Block, stmt::Expression, stmt::Declaration,

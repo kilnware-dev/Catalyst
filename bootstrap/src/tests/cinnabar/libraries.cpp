@@ -319,3 +319,19 @@ TEST_CASE("Nested modules survive interface serialization and retain selective v
     app.update_document(f.root/"app.cb", "include <api>; import <api>; fn main() -> i32 { return read()+other(); }");
     REQUIRE(app.validate().status==CompilationStatus::success);
 }
+
+TEST_CASE("Native-only include resolves without a Cinnabar interface") {
+    using namespace driver;
+    Fixture f;
+    f.write("app.cb", "include <compress>; include <compress>; fn main() -> i32 { return 0; }");
+    f.write("installed/vcpkg/info/compress_1_x64-windows.list", "x64-windows/lib/compress.lib\n");
+    f.write("installed/vcpkg/status", "Package: compress\nArchitecture: x64-windows\nStatus: install ok installed\n");
+    f.write("installed/x64-windows/lib/compress.lib", "native marker");
+    CompilationSession app(&observer);
+    ProjectSettings settings{.entry=f.root/"app.cb"};
+    settings.providers={{frontend::library::Provider::Kind::vcpkg,f.root/"installed/x64-windows"}};
+    app.open_project(settings);
+    REQUIRE(app.request_artifact(backend::ArtifactKind::executable,f.root/"app.exe").status==CompilationStatus::success);
+    REQUIRE(links.size()==1);
+    REQUIRE(links.front().filename()=="compress.lib");
+}

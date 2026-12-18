@@ -51,6 +51,7 @@ namespace frontend::ast {
         planned_type value_type;
         planned_type default_type;
         bool has_default{};
+        bool pack{};
         SourceSpan span;
     };
 
@@ -419,6 +420,7 @@ namespace frontend::ast {
                         return std::unexpected(template_type.error());
                     }
                     result.name = qualified_symbol(template_type->captures.at(0).node);
+                    if (template_type->captures.size() != 3) {
                     forest_node::ID argument_tail = template_type->captures.at(2).node;
                     auto arguments = selected(argument_tail);
                     if (!arguments) {
@@ -444,6 +446,7 @@ namespace frontend::ast {
                         }
                         result.template_arguments.push_back(*argument);
                         argument_tail = tail->captures.at(2).node;
+                    }
                     }
                 } else {
                     result.name = qualified_symbol(atom_capture.node);
@@ -567,7 +570,8 @@ namespace frontend::ast {
                 result.span = span_of(parameter_id);
                 if (parameter->captures.at(0).kind == grammar::SymbolKind::Token) {
                     result.kind = TemplateParameterList::Parameter::Kind::Type;
-                    const usize name_index = forest.position(parameter->captures.at(parameter->captures.size() == 1 ? 0 : 1).token_begin).token_index;
+                    result.pack = parameter->captures.size() == 3;
+                    const usize name_index = forest.position(parameter->captures.at(result.pack ? 2 : parameter->captures.size() == 1 ? 0 : 1).token_begin).token_index;
                     result.name = tokens[name_index].text;
                     if (parameter->captures.size() == 4) {
                         auto default_type = token_type(parameter->captures.at(3).node);
@@ -590,6 +594,7 @@ namespace frontend::ast {
                         return unsupported(parameter->captures.at(0).node, "value parameter type must name an earlier type parameter or built-in type");
                     }
                 }
+                if (result.pack && list->captures.size() == 3) return unsupported(parameter_id, "only trailing type parameter packs are supported");
                 parameters.push_back(result);
                 if (list->captures.size() == 3) {
                     return append_list(list->captures.at(2).node);
@@ -656,6 +661,7 @@ namespace frontend::ast {
                         }
                         return validate_expression(match->captures.at(7).node);
                     }
+                    if (head == Token::Kind::kw_countof) return {};
                     if (head == Token::Kind::kw_sizeof || head == Token::Kind::kw_alignof) {
                         auto operand = token_type(match->captures.at(2).node);
                         if (!operand) {
@@ -900,6 +906,10 @@ namespace frontend::ast {
                     const Expression::ID storage = build_expression(match->captures.at(7).node);
                     return context.expressions.emplace<expr::New>(span_of(node_id),
                         expr::New{type, std::move(arguments), storage});
+                }
+                if (head == Token::Kind::kw_countof) {
+                    const auto name = tokens[forest.position(match->captures.at(2).token_begin).token_index].text;
+                    return context.expressions.emplace<expr::CountOf>(span_of(node_id), expr::CountOf{name});
                 }
                 if (head == Token::Kind::kw_sizeof || head == Token::Kind::kw_alignof) {
                     auto operand = token_type(match->captures.at(2).node);
@@ -2105,7 +2115,7 @@ namespace frontend::ast {
                     ? materialize_type(parameter.value_type, type_parameters) : Type::ID{};
                 const Type::ID default_type = parameter.has_default
                     ? materialize_type(parameter.default_type, type_parameters) : Type::ID{};
-                list.parameters.push_back({parameter.kind, parameter.name, value_type, default_type, parameter.span});
+                list.parameters.push_back({parameter.kind, parameter.name, value_type, default_type, parameter.span, parameter.pack});
             }
             context.template_parameter_lists.push_back(std::move(list));
             return TemplateParameterList::ID{static_cast<u32>(context.template_parameter_lists.size())};

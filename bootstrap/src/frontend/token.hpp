@@ -19,6 +19,7 @@ namespace frontend {
             end_of_file,
 
             kw_alignas,      // "alignas"
+            kw_countof,
             kw_alignof,      // "alignof"
             kw_abandon,      // "abandon"
             kw_auto,         // "auto"

@@ -26,6 +26,7 @@ struct TemplateParameterList {
         Type::ID value_type;
         Type::ID default_type;
         SourceSpan span;
+        bool pack{};
     };
 
     std::vector<Parameter> parameters;
