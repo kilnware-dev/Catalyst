@@ -1,7 +1,0 @@
-import <windows>;
-
-namespace cbrt::io {
-    export class native_sink {
-        win32::HANDLE handle;
-    }
-}

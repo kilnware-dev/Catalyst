@@ -1,0 +1,6 @@
+template<typename... T> fn count() -> usize { return countof(T); }
+fn main() -> i32 {
+    if (count<i32, bool, f32>() != 3) { return 1; }
+    if (count<>() != 0) { return 2; }
+    return 0;
+}

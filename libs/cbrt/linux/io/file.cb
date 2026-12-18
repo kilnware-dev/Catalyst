@@ -1,5 +1,0 @@
-namespace cbrt::io {
-    export class native_file {
-        i32 descriptor;
-    }
-}

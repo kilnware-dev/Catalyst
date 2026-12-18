@@ -1,0 +1,12 @@
+include <windows>;
+include "io/main.cb";
+include "memory.cb";
+
+module std_platform {
+    module memory {
+        import "memory.cb";
+    }
+    module io {
+        import "io/main.cb";
+    }
+}

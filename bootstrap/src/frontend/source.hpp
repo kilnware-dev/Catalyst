@@ -3,6 +3,7 @@
 #include "core/diagnostic.hpp"
 #include "frontend/lexer/lexer.hpp"
 #include "frontend/preprocessor.hpp"
+#include "frontend/meta_selection.hpp"
 
 #include <deque>
 #include <chrono>
@@ -107,7 +108,7 @@ namespace frontend {
             }
 
             if (!already_preprocessed && !has_foreign_frontend(canonical)) {
-                try { contents = preprocess(contents, defines); }
+                try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines); }
                 catch (const std::exception& e) { throw std::runtime_error(canonical.string()+": "+e.what()); }
             }
             if (const auto found = files_by_path.find(canonical); found != files_by_path.end()) {

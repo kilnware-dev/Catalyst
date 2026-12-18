@@ -55,6 +55,8 @@ void Binary::register_grammar(grammar::Grammar& grammar) {
         rule(language_rules::expression()), token(kind::punc_rbracket)}});
     grammar.add({language_rules::subscript_expression(), {rule(language_rules::reference()), token(kind::punc_lbracket),
         rule(language_rules::expression()), token(kind::punc_rbracket)}});
+    grammar.add({language_rules::member_call(), {rule(language_rules::member_access()), token(kind::punc_dot),
+        token(kind::identifier), token(kind::punc_lparen), rule(language_rules::arguments()), token(kind::punc_rparen)}});
     grammar.add({language_rules::member_call(), {rule(language_rules::reference()), token(kind::punc_dot),
         token(kind::identifier), token(kind::punc_lparen), rule(language_rules::arguments()), token(kind::punc_rparen)}});
     grammar.add({language_rules::member_call(), {token(kind::punc_at), rule(language_rules::reference()),

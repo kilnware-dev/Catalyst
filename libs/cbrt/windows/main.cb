@@ -1,4 +1,0 @@
-include "clib.cb";
-include "memory.cb";
-
-export import "memory.cb";

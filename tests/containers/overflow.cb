@@ -1,5 +1,4 @@
 include <std>;
-include <cbrt>;
 import <std>;
 extern "C" fn puts(char* text) -> discard i32;
 

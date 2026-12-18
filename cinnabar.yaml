@@ -16,14 +16,16 @@ defaults:
 platforms:
   host:
     triple: host
+    # Resolve semantic types from the matching target platform.
+    inherit-target-types: true
   windows:
     triple: x86_64-pc-windows-msvc
-    defines:
-      - WINDOWS
+    types:
+      - std::platform::Windows
   linux:
     triple: x86_64-unknown-linux-gnu
-    defines:
-      - LINUX
+    types:
+      - std::platform::Linux
 
 profiles:
   debug:
@@ -44,15 +46,15 @@ frontends:
   .cpp: clang++
 
 targets:
+  clib:
+    type: interface
+    entry: libs/clib/main.cb
   windows:
     type: static
     entry: libs/windows/main.cb
   std:
-    type: library-interface
-    entry: libs/std/main.cb
-  cbrt:
     type: static
-    entry: libs/cbrt/main.cb
+    entry: libs/std/main.cb
 
 
   crucible:

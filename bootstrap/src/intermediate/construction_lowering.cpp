@@ -414,26 +414,11 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
 
     Value::ID receiver_argument = *receiver_value;
     if (receiver_type.pointer_depth == 0) {
-        const auto reference_kind = context.expressions.kind<frontend::ast::expr::Reference>();
-        if (call_expression.receiver.kind != reference_kind) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                               "member call receiver is not an addressable object"});
-        }
-
-        const auto& reference = context.expressions.get<frontend::ast::expr::Reference>(call_expression.receiver);
-        receiver_argument = {};
-        for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend() && !receiver_argument; ++scope) {
-            for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
-                if (binding->name == reference.name) {
-                    receiver_argument = binding->address;
-                    break;
-                }
-            }
-        }
-        if (!receiver_argument) {
-            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span,
-                                               "member call receiver has no addressable storage"});
-        }
+        auto location = lower_lvalue(build, call_expression.receiver);
+        if (!location) return std::unexpected(location.error());
+        if (call_expression.mutable_receiver && location->readonly)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "mutable call on immutable receiver"});
+        receiver_argument = location->address;
     }
 
     Type receiver_object = receiver_type;

@@ -1,0 +1,31 @@
+[responsibility_transfer]
+source = "responsibility_transfer.cb"
+run = { exit = 0, stdout = "consume\ndestroy\nafter\n" }
+
+[explicit_discharge]
+source = "explicit_discharge.cb"
+run = { exit = 0, stdout = "destroy\nafter explicit\nafter scope\n" }
+
+[member_order]
+source = "member_order.cb"
+run = { exit = 0, stdout = "owner\nsecond\nfirst\n" }
+
+[array_order]
+source = "array_order.cb"
+run = { exit = 0, stdout = "three\ntwo\none\n" }
+
+[temporary_cleanup]
+source = "temporary_cleanup.cb"
+run = { exit = 0, stdout = "inspect\ndestroy\nafter\n" }
+
+[abandonment]
+source = "abandonment.cb"
+run = { exit = 0, stdout = "after\n" }
+
+[surviving_subobjects]
+source = "surviving_subobjects.cb"
+run = { exit = 0, stdout = "abandoned\ndestroy\nfirst done\ndestroy\n" }
+
+[member_relocation]
+source = "member_relocation.cb"
+run = { exit = 0, stdout = "move\ndestroy\nrestored\ndestroy\n" }

@@ -289,6 +289,10 @@ public:
                     if(i+2>=f.size())throw std::runtime_error("missing project library name/path");
                     auto library=f[++i];if(!settings.project_libraries.emplace(library,path_field(f[++i])).second)throw std::runtime_error("duplicate project library");continue;
                 }
+                if(f[i]=="--target-type"){
+                    if(++i>=f.size())throw std::runtime_error("missing target type");
+                    settings.defines.insert(f[i]);continue;
+                }
                 if(f[i]=="--define"){
                     if(++i>=f.size()||!frontend::valid_define(f[i]))throw std::runtime_error("invalid global define");
                     settings.defines.insert(f[i]);continue;
@@ -553,6 +557,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         for(const auto& provider:manifest.providers)add_provider(provider);
         for(const auto& [extension,compiler]:manifest.frontends){fields.push_back("--frontend");fields.push_back(extension);fields.push_back(compiler);}
         if(trusted_frontends)fields.push_back("--trusted-frontends");
+        for(const auto& type:manifest.platforms.at(platform).types){fields.push_back("--target-type");fields.push_back(type);}
         for(const auto& define:manifest.platforms.at(platform).defines){fields.push_back("--define");fields.push_back(define);}
         fields.push_back("--profile");fields.push_back(profile+"/"+platform);fields.push_back(manifest.profiles.at(profile));
         for(const auto& link:target.link_targets){fields.push_back("--native-link");fields.push_back(path_text(build_root()/link/(link+artifact_extension(manifest.targets.at(link).kind))));}
@@ -640,6 +645,8 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
             IdentifierTable identifiers;
             auto defines=frontend::native_defines();
             const auto& extra=manifest.platforms.at(platform).defines;defines.insert(extra.begin(),extra.end());
+            const auto& types=manifest.platforms.at(platform).types;defines.insert(types.begin(),types.end());
+            search.defines=defines;
             frontend::SourceFileTable files{identifiers,read,manifest.frontends,std::move(defines)};core::Diagnostics diagnostics;
             if(!files.source_exists(target.entry))continue;
             auto entry=files.load(target.entry);

@@ -1,0 +1,15 @@
+[specialization_identity]
+source = "specialization_identity.cb"
+run = { exit = 0 }
+
+[pack_cardinality]
+source = "pack_cardinality.cb"
+run = { exit = 0 }
+
+[pack_indexing]
+source = "pack_indexing.cb"
+run = { exit = 0 }
+
+[default_arguments]
+source = "default_arguments.cb"
+run = { exit = 0 }

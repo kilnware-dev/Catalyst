@@ -246,30 +246,15 @@ core::Result<void> discover_sources(const Search& search,const Read& read,Source
                                     core::Diagnostics& diagnostics) {
     try {
         std::set<std::string> checked;
-        // A source library may declare native package requirements alongside its umbrella.
-        // Store package names, not machine-specific SDK paths, in the CBI.
-        auto requirements = [&](const std::filesystem::path& entry_path) {
-            const auto path = SourceFileTable::canonicalize(entry_path.parent_path() / "native-packages");
-            if (!std::filesystem::is_regular_file(path)) return;
-            if (auto data = read(path)) {
-                std::istringstream input(*data);
-                std::string package;
-                while (input >> package) {
-                    require(valid_native_package_name(package), "invalid native package requirement");
-                    sources.add_native_binding(std::move(package));
-                }
-            }
-        };
-        requirements(sources.get(entry).canonical_path);
         // Each newly registered source library can itself register other libraries.
         for(usize i=0;i<sources.library_dependencies().size();++i){
             auto name=sources.library_dependencies()[i];
             if(!checked.insert(name).second)continue;
             if(checked.size()>256)throw std::runtime_error("library dependency limit exceeded");
+            if (name == search.current_library || search.project_contracts.contains(name)) continue;
             auto candidate=locate(search,read,name);
             if(!candidate||!candidate->source)continue;
             sources.add(candidate->path,*candidate->data);sources.add_source_library(name);
-            requirements(candidate->path);
             if(candidate->native_binding){
                 // Optional package alias, e.g. Cinnabar "boost_asio" -> vcpkg "boost-asio".
                 auto package=name;
@@ -302,6 +287,7 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
             require(!diagnostics.has_errors(),"could not register project contract sources");
             Interface value;value.name=name;value.abi=host_abi();
             value.dependencies=files.library_dependencies();
+            value.native_packages=files.native_binding_names();
             std::map<usize,usize> indices;
             for(const auto& file:files.all()){
                 indices.emplace(file->id.index(),value.sources.size());
@@ -320,18 +306,25 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
             require(!value.source_modules.empty(),"project contract has no modules");
             return value;
         };
+        std::set<std::string> native_only;
         auto resolve=[&](auto&& self,const std::string& name)->void {
-            if(name==search.current_library||resolved.contains(name))return;
+            if(name==search.current_library||resolved.contains(name)||native_only.contains(name))return;
             require(valid_library_name(name),"invalid library identifier");
             require(resolved.size()<256,"library dependency limit exceeded");
-            auto candidate=locate(search,read,name);
-            if(!candidate){
-                auto contract=search.project_contracts.find(name);
-                if(contract==search.project_contracts.end())throw std::runtime_error("library not found: "+name);
+            // Project contracts are source interfaces, not artifact prerequisites.
+            // Do not observe their published CBI: publication must not invalidate
+            // a consumer that participates in the same semantic dependency cycle.
+            if (auto contract = search.project_contracts.find(name); contract != search.project_contracts.end()) {
                 auto value=contract_interface(name,contract->second);
                 resolved.emplace(name,Resolved{value,contract->second,{},{}});
                 for(const auto& dep:value.dependencies)self(self,dep);
                 order.push_back(name);return;
+            }
+            auto candidate=locate(search,read,name);
+            if (!candidate) {
+                if(search.project_libraries.contains(name))throw std::runtime_error("project library has no built interface: "+name);
+                native_only.insert(name);
+                return;
             }
             if(candidate->source)throw std::runtime_error("source library used as a precompiled dependency: "+name);
             auto descriptor=candidate->path;auto data=candidate->data;
@@ -375,6 +368,7 @@ core::Result<void> load(const Search& search,const Read& read,SourceFileTable& s
         };
         for(auto it=order.rbegin();it!=order.rend();++it)for(const auto& package:resolved.at(*it).value.native_packages)bind(package);
         for(const auto& package:sources.native_binding_names())bind(package);
+        for(const auto& name:native_only)bind(name);
         // Materialize the entire interface graph, but keep transitive modules
         // in each imported library's own scope. Only direct modules are public.
         std::map<std::string,SourceFileTable::ModuleMap> exports;

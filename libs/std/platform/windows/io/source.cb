@@ -1,0 +1,8 @@
+import <windows>;
+
+namespace std::io {
+    export class source {
+      private:
+        win32::HANDLE handle;
+    }
+}

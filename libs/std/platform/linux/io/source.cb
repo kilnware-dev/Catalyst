@@ -1,0 +1,6 @@
+namespace std::io {
+    export class source {
+      private:
+        i32 descriptor;
+    }
+}

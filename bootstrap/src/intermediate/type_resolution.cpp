@@ -1004,10 +1004,18 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
             continue;
         }
 
-        for (const TemplateArgument& argument : arguments) {
-            if (!argument.type.class_type) {
+        for (usize index = 0; viable && index < arguments.size(); ++index) {
+            if (arguments[index].type.class_type) continue;
+            const auto& parameter = template_parameters[index];
+            if (!parameter.default_type) {
                 viable = false;
+                break;
             }
+            LookupGuard guard(instantiation_lookup, usage_lookup(expression.span));
+            auto argument = resolve_type(parameter.default_type,
+                TypeSubstitution{arguments, template_parameters}, parameter.span);
+            if (!argument) return std::unexpected(argument.error());
+            arguments[index].type = canonical_type(*argument);
         }
 
         if (viable && (!candidate.requirements.empty() || !candidate.concept_references.empty())) {

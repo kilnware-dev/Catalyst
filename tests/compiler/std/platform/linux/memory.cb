@@ -11,7 +11,7 @@ namespace std {
             remaining_alignment = remaining_alignment / 2;
         }
         usize actual_alignment = alignment;
-        if (actual_alignment < alignof(usize)) { actual_alignment = alignof(usize); }
+        if (actual_alignment < #alignof(usize)) { actual_alignment = #alignof(usize); }
         usize actual_bytes = bytes;
         if (actual_bytes == 0) { actual_bytes = 1; }
         // C aligned_alloc requires a size that is a multiple of alignment.

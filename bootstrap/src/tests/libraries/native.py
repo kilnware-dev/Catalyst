@@ -62,22 +62,20 @@ if sys.platform.startswith("linux") or os.name == "nt":
         root = pathlib.Path(name)
         repo = pathlib.Path(__file__).resolve().parents[4]
         shutil.copytree(repo / "libs/std", root / "std")
-        shutil.copytree(repo / "libs/cbrt", root / "cbrt")
         if os.name == "nt":
             shutil.copytree(repo / "libs/windows", root / "windows")
         source = (repo / "tests/containers/bytes.cb").read_text()
         (root / "app.cb").write_text(source)
-        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  std:\n    type: library-interface\n    entry: std/main.cb\n  cbrt:\n    type: static\n    entry: cbrt/main.cb\n  app:\n    entry: app.cb\n')
+        (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  std:\n    type: static\n    entry: std/main.cb\n  app:\n    entry: app.cb\n')
         if os.name == "nt":
             with (root / "cinnabar.yaml").open("a") as manifest:
                 manifest.write("  windows:\n    type: static\n    entry: windows/main.cb\n")
-        result = subprocess.run([str(exe)], cwd=root, input="build cbrt\nbuild std\nbuild app\nrun app\nexit\n", capture_output=True, text=True, timeout=120)
+        result = subprocess.run([str(exe)], cwd=root, input="build std\nbuild app\nrun app\nexit\n", capture_output=True, text=True, timeout=120)
         assert result.returncode == 0 and "process exited 0" in result.stdout and "ok" in result.stdout.splitlines(), (result.stdout, result.stderr)
         output = root / ".build/debug/std"
         assert (output / "std.cbi").is_file()
-        assert not any(p.suffix in (".lib", ".a") for p in output.iterdir())
-        assert any(p.suffix in (".lib", ".a") for p in (root / ".build/debug/cbrt").iterdir())
-        print("PASS independent std interface and cbrt archive")
+        assert any(p.suffix in (".lib", ".a") for p in output.iterdir())
+        print("PASS unified std interface and archive")
 
 # A linked implementation supplies the layout of an exported forward declaration.
 with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
@@ -86,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix="crucible-type-completion-") as name:
     (root / "decl.cb").write_text('export class Handle;')
     (root / "runtime.cb").write_text('include <api>; module runtime { include "impl.cb"; import "impl.cb"; }')
     (root / "impl.cb").write_text('import <api>; export class Handle { i32 value; }')
-    (root / "app.cb").write_text('include <api>; import <api>; fn main() -> i32 { return (i32)sizeof(Handle); }')
+    (root / "app.cb").write_text('include <api>; import <api>; fn main() -> i32 { return (i32)#sizeof(Handle); }')
     (root / "cinnabar.yaml").write_text('version: "2026.12"\ndefault_target: app\ntargets:\n  api:\n    type: library-interface\n    entry: api.cb\n  runtime:\n    type: static\n    entry: runtime.cb\n  app:\n    entry: app.cb\n    link-targets:\n      - runtime\n')
     result = subprocess.run([str(exe)], cwd=root, input="build app\nrun app\nexit\n", capture_output=True, text=True, timeout=120)
     assert result.returncode == 0 and "process exited 4" in result.stdout, (result.stdout, result.stderr)

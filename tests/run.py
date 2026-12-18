@@ -85,7 +85,7 @@ def run_case(compiler, case, work, timeout):
     if 'include <std>;' in source.read_text(encoding="utf-8"):
         repo = ROOT.parent
         with manifest.open("a", encoding="utf-8") as out:
-            for name, library_kind in (("std", "library-interface"), ("windows", "static"), ("cbrt", "static")):
+            for name, library_kind in (("std", "static"), ("windows", "static")):
                 if name == "windows" and os.name != "nt":
                     continue
                 entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())

@@ -1,7 +1,0 @@
-import <cbrt::io>;
-
-namespace std::io {
-    export class file {
-        mut cbrt::io::native_file impl;
-    }
-}

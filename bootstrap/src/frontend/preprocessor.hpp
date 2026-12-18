@@ -36,7 +36,8 @@ inline std::string preprocess(std::string_view source, const GlobalDefines& defi
         auto end=source.find_first_of("\r\n",pos);if(end==source.npos)end=source.size();
         auto text=source.substr(pos,end-pos);auto directive=trim(text);
         bool mask=!active;
-        if(closing.empty()&&directive.starts_with('#')) {
+        if(closing.empty()&&directive.starts_with('#') &&
+           !directive.starts_with("#sizeof(") && !directive.starts_with("#alignof(")) {
             mask=true;directive=trim(directive.substr(1));
             auto split=directive.find_first_of(" \t");auto op=directive.substr(0,split);
             auto arg=split==directive.npos?std::string_view{}:trim(directive.substr(split));

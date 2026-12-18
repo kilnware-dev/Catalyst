@@ -1,8 +1,6 @@
-import <std::error>;
+import <std_platform::memory>;
 
 namespace std {
-    export extern fn malloc(usize bytes, usize alignment) -> mut void* | allocation_failure;
-    export extern fn free(mut void* storage);
 
     export template<typename ptr_t>
     class default_deleter {

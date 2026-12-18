@@ -1,0 +1,18 @@
+extern "C" fn puts(char* text) -> discard i32;
+
+class Item {
+    fn Item(mut this) {}
+    fn Item(mut this, Item$ source) { puts("move"); }
+    fn ~Item(this) { puts("destroy"); }
+}
+class Owner { Item item; i32 sibling; }
+fn main() -> i32 {
+    mut Owner owner;
+    Item* storage = &owner.item;
+    owner.sibling = 7;
+    discard $owner.item;
+    if (owner.sibling != 7) { return 1; }
+    discard new Item() @ storage;
+    puts("restored");
+    return 0;
+}

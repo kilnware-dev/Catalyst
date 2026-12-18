@@ -1,0 +1,6 @@
+namespace std::io {
+    export class sink {
+      private:
+        i32 descriptor;
+    }
+}

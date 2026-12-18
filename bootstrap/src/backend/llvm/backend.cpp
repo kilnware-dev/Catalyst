@@ -47,16 +47,16 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
     auto context = std::make_unique<llvm::LLVMContext>();
     auto module = std::make_unique<llvm::Module>("Cinnabar", *context);
     const llvm::Triple triple{llvm::sys::getDefaultTargetTriple()};
-    module->setTargetTriple(triple);
+    module->setTargetTriple(triple.str());
     std::string target_error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, target_error);
+    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple.str(), target_error);
     if (target == nullptr) {
         return fail("could not find LLVM target: " + target_error);
     }
 
     llvm::TargetOptions options{};
     std::unique_ptr<llvm::TargetMachine> target_machine{
-        target->createTargetMachine(triple, llvm::sys::getHostCPUName(), "", options, llvm::Reloc::PIC_, std::nullopt,
+        target->createTargetMachine(triple.str(), llvm::sys::getHostCPUName(), "", options, llvm::Reloc::PIC_, std::nullopt,
             program.optimization=="O0"?llvm::CodeGenOptLevel::None:llvm::CodeGenOptLevel::Default)};
     if (!target_machine) {
         return fail("could not create an LLVM target machine");
@@ -129,7 +129,7 @@ core::Result<void> compile(const intermediate::Program& program, const std::file
         passes.registerFunctionAnalyses(functions);passes.registerLoopAnalyses(loops);
         passes.crossRegisterProxies(loops,functions,cgscc,modules);
         auto pipeline=passes.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
-        pipeline.run(*module,modules);
+        (void)pipeline.run(*module,modules);
         if(llvm::verifyModule(*module,&llvm::errs()))return fail("LLVM rejected optimized IR");
     }
 

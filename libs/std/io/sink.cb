@@ -1,7 +1,0 @@
-import <cbrt::io>;
-
-namespace std::io {
-    export class sink {
-        mut cbrt::io::native_sink impl;
-    }
-}

@@ -1,7 +1,6 @@
-include "../../libs/cbrt/clib.cb";
-import "../../libs/cbrt/clib.cb";
+include <clib>;
+import <clib>;
 include <std>;
-include <cbrt>;
 include "lexer.cb";
 
 import "lexer.cb";

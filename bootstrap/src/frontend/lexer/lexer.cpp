@@ -10,7 +10,7 @@ namespace frontend {
     const std::unordered_map<std::string_view, Token::Kind> keyword_lookup = {
         {"abandon", Token::Kind::kw_abandon},
         {"alignas", Token::Kind::kw_alignas},
-        {"alignof", Token::Kind::kw_alignof},
+        {"#alignof", Token::Kind::kw_alignof},
         {"auto", Token::Kind::kw_auto},
         {"bool", Token::Kind::kw_bool},
         {"break", Token::Kind::kw_break},
@@ -62,7 +62,7 @@ namespace frontend {
         {"return", Token::Kind::kw_return},
         {"raise", Token::Kind::kw_raise},
         {"yield", Token::Kind::kw_yield},
-        {"sizeof", Token::Kind::kw_sizeof},
+        {"#sizeof", Token::Kind::kw_sizeof},
         {"static", Token::Kind::kw_static},
         {"switch", Token::Kind::kw_switch},
         {"template", Token::Kind::kw_template},
@@ -616,6 +616,11 @@ namespace frontend {
         } else if (can_start_number(current) ||
                    (current == '.' && position + 1 < source.size() && is_ascii_digit(static_cast<uchar>(source[position + 1])))) {
             token = lex_number_literal();
+        } else if (current == '#' && position + 1 < source.size() &&
+                   can_start_identifier(static_cast<uchar>(source[position + 1]))) {
+            token = lex_identifier_or_keyword();
+            if (token.kind != Token::Kind::kw_sizeof && token.kind != Token::Kind::kw_alignof)
+                token = Token::make_illegal(interner.intern(source.substr(start, position - start)));
         } else if (can_start_identifier(current)) {
             token = lex_identifier_or_keyword();
         } else if (can_start_punctuator(current)) {

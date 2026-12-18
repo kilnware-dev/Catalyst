@@ -1,5 +1,4 @@
 include <std>;
-include <cbrt>;
 import <std>;
 
 fn exercise() -> void | std::allocation_failure | std::overflow | std::out_of_range {

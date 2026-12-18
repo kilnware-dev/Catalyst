@@ -17,9 +17,9 @@ namespace std {
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity > usize::max / sizeof(element_t)) { return overflow(); }
+            if (capacity > usize::max / #sizeof(element_t)) { return overflow(); }
 
-            mut element_t* storage = (mut element_t*)(malloc(capacity * sizeof(element_t), alignof(element_t)) ?? mut void*);
+            mut element_t* storage = (mut element_t*)(malloc(capacity * #sizeof(element_t), #alignof(element_t)) ?? mut void*);
 
             for (usize i = 0; i < this.length; ++i) {
                 new element_t($this.data[i]) @ (storage + i);
@@ -63,7 +63,7 @@ namespace std {
         fn length(this) -> usize { return this.length; }
         fn size(this) -> usize { return this.length; }
         fn capacity(this) -> usize { return this.capacity; }
-        fn max_size(this) -> usize { return usize::max / sizeof(element_t); }
+        fn max_size(this) -> usize { return usize::max / #sizeof(element_t); }
         fn empty(this) -> bool { return this.length == 0; }
 
         fn data(this) -> element_t* { return this.data; }
@@ -103,7 +103,7 @@ namespace std {
 
         fn ensure_capacity(mut this, usize required) -> void | allocation_failure | overflow {
             if (required <= this.capacity) { return; }
-            usize limit = usize::max / sizeof(element_t);
+            usize limit = usize::max / #sizeof(element_t);
             if (required > limit) { return overflow(); }
 
             usize grown = this.capacity;

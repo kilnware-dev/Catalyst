@@ -6,7 +6,7 @@ namespace std {
         string message;
     }
 
-        export class overflow {    }
+    export class overflow {}
     export class timeout {}
     export class interrupted {}
     export class permission_denied {}

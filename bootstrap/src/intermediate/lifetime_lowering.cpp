@@ -83,7 +83,10 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
     const auto* definition = program.find(type.class_type);
     if (type.pointer_depth || !definition || definition->builtin_type != frontend::Token::Kind::none ||
         definition->result_type) return {};
-    auto completed = complete_class(type, span);
+    // A completed enclosing layout already validated its by-value fields in
+    // their declaration and instantiation contexts. Lifetime operations do
+    // not perform a new source-level lookup of those field types.
+    auto completed = definition->layout_complete ? core::Result<void>{} : complete_class(type, span);
     if (!completed) return completed;
     definition = program.find(type.class_type);
     for (auto method_id : definition->methods) {
@@ -122,7 +125,7 @@ core::Result<void> ast_lowerer::destroy_object(FunctionBuild& build, Type type, 
         access.span = span;
         access.arguments = {address};
         append_instruction(build, std::move(access));
-        auto destroyed = destroy_object(build, field.type, field_address, span);
+        auto destroyed = destroy_object(build, field.type, field_address, field.span);
         if (!destroyed) return destroyed;
     }
     return {};
@@ -144,7 +147,10 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
         append_instruction(build, std::move(store));
         return {};
     }
-    auto completed = complete_class(type, span);
+    // A completed enclosing layout already validated its by-value fields in
+    // their declaration and instantiation contexts. Lifetime operations do
+    // not perform a new source-level lookup of those field types.
+    auto completed = definition->layout_complete ? core::Result<void>{} : complete_class(type, span);
     if (!completed) return completed;
     definition = program.find(type.class_type);
     const auto& owner = context.declarations.pool<frontend::ast::decl::Class>().at(definition->declaration.index.index());
@@ -196,7 +202,7 @@ core::Result<void> ast_lowerer::move_object(FunctionBuild& build, Type type, Val
         };
         auto target = field_address(destination);
         auto origin = field_address(source);
-        auto moved = move_object(build, field.type, target, origin, span);
+        auto moved = move_object(build, field.type, target, origin, field.span);
         if (!moved) return moved;
     }
     return {};

@@ -63,6 +63,22 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     definition.fields.reserve(declaration.fields.size());
     definition.methods = declaration.methods;
 
+    // Validate direct failure declarations even when the constructor is never called.
+    for (auto id : declaration.methods) {
+        const auto& method = lowerer.function(id);
+        if (method.kind != frontend::ast::decl::Function::Kind::Constructor ||
+            !method.has_receiver || !method.receiver_mutable || method.failure_types.empty()) continue;
+        if (!lowerer.context.template_parameter_lists.at(method.template_parameters.index()).parameters.empty()) continue;
+        const auto& args = lowerer.context.parameter_lists.at(method.parameters.index()).types;
+        if (args.size() != 1 || lowerer.reference_kind(args.front()) != frontend::Token::Kind::punc_dollar) continue;
+        auto source = lowerer.resolve_type(args.front(),
+            TypeSubstitution{queued.key.template_arguments, template_parameters, declaration.id}, method.span);
+        if (!source) return std::unexpected(source.error());
+        if (source->class_type == class_id && source->pointer_depth == 1)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, method.span,
+                "move constructor shall not declare failure types"});
+    }
+
     for (const frontend::ast::decl::Class::Field& field : declaration.fields) {
         auto type = lowerer.resolve_type(field.type, TypeSubstitution{queued.key.template_arguments, template_parameters, declaration.id}, field.span);
         if (!type) {

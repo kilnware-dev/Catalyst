@@ -1,0 +1,15 @@
+[partial_construction_cleanup]
+source = "partial_construction_cleanup.cb"
+run = { exit = 0, stdout = "second\nfirst\n" }
+
+[cleanup_before_dispatch]
+source = "cleanup_before_dispatch.cb"
+run = { exit = 0, stdout = "second\nfirst\nhandler\n" }
+
+[construction_failure_propagation]
+source = "construction_failure_propagation.cb"
+run = { exit = 0, stdout = "second\nfirst\n" }
+
+[fallible_move_rejected]
+source = "fallible_move_rejected.cb"
+reject = "CAT1006"

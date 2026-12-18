@@ -1,0 +1,11 @@
+[logical_ordering]
+source = "logical_ordering.cb"
+run = { exit = 2 }
+
+[constraint_equivalence]
+source = "constraint_equivalence.cb"
+run = { exit = 7 }
+
+[coinductive_evaluation]
+source = "coinductive_evaluation.cb"
+run = { exit = 7 }

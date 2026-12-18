@@ -42,7 +42,7 @@ TEST_CASE("Cinnabar grammar and syntax selection") {
     REQUIRE(accepts("template<typename object_t> requires concept { fn object_t::to_string(object_t value) -> string; } fn to_string(object_t value) -> string { return value.to_string(); }"));
     REQUIRE(accepts("module std { import \"clib.cb\"; }"));
     REQUIRE(accepts("fn loop() { for (usize index = 3; index > 0; --index) { if (index == 1) { break; } } }"));
-    REQUIRE(accepts("fn layout() -> usize { return sizeof(i32) + alignof(i32); }"));
+    REQUIRE(accepts("fn layout() -> usize { return #sizeof(i32) + #alignof(i32); }"));
     REQUIRE(accepts("fn dispatch() { value ?? { case void: yield; case failure error: raise $error; }; }"));
     REQUIRE(!accepts("fn main() -> i32 { return 42 }"));
     REQUIRE(!accepts("fn main( -> i32 { return 42; }"));

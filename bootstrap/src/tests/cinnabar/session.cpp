@@ -410,3 +410,33 @@ TEST_CASE("Incomplete import diagnostic points to the import keyword") {
     REQUIRE(result.diagnostics.find("missing import target") != std::string::npos);
     REQUIRE(result.diagnostics.find("lchevron") == std::string::npos);
 }
+
+TEST_CASE("Manifest platform concepts select only the active dependency") {
+    TempProject fixture;
+    fixture.write("main.cb", R"cb(
+concept Windows { typename std::platform::Windows; }
+concept Linux { typename std::platform::Linux; }
+meta if (Windows) { include "windows.cb"; }
+else if (Linux) { include "linux.cb"; }
+else { include "missing.cb"; }
+fn main() -> i32 { return 0; }
+)cb");
+    fixture.write("windows.cb", "");
+    fixture.write("linux.cb", "");
+    driver::CompilationSession session;
+    driver::ProjectSettings settings{.entry = fixture.dir / "main.cb"};
+    settings.defines = {"std::platform::Windows"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines = {"std::platform::Linux"};
+    session.open_project(settings);
+    REQUIRE(session.check().status == driver::CompilationStatus::success);
+    settings.defines.clear();
+    session.open_project(settings);
+    REQUIRE(session.check().status != driver::CompilationStatus::success);
+}
+
+TEST_CASE("Layout intrinsics at the beginning of a line are not directives") {
+    const std::string source = "#sizeof(i32)\n#alignof(i32)\n";
+    REQUIRE(frontend::preprocess(source, {}) == source);
+}

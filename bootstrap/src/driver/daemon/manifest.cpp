@@ -56,6 +56,14 @@ std::string scalar(std::string_view value) {
         throw std::runtime_error("unsupported YAML scalar; quote literal strings");
     return std::string(value);
 }
+bool valid_type_name(std::string_view value) {
+    for (;;) {
+        auto separator=value.find("::");
+        if(!frontend::valid_define(value.substr(0,separator)))return false;
+        if(separator==std::string_view::npos)return true;
+        value.remove_prefix(separator+2);
+    }
+}
 bool valid_id(std::string_view value) {
     if(value.empty()||value.size()>64||value=="."||value=="..")return false;
     return std::all_of(value.begin(),value.end(),[](unsigned char c){
@@ -330,10 +338,19 @@ Manifest read_manifest(const std::filesystem::path& file) {
                 auto [key,rest]=mapping(value);if(!platform_fields[platform].insert(key).second)throw std::runtime_error("duplicate platform field");
                 auto& definition=manifest.platforms.at(platform);sequence.clear();
                 if(key=="triple")definition.triple=scalar(rest);
+                else if(key=="inherit-target-types"){
+                    auto flag=scalar(rest);
+                    if(flag!="true"&&flag!="false")throw std::runtime_error("expected boolean inherit-target-types");
+                    definition.inherit_target_types=flag=="true";
+                }
+                else if(key=="types"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected type sequence");if(rest.empty())sequence=key;}
                 else if(key=="defines"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected define sequence");if(rest.empty())sequence=key;}
                 else if(key=="sources"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected platform source sequence");if(rest.empty())sequence=key;}
                 else if(key=="providers"){if(!rest.empty()&&rest!="[]")throw std::runtime_error("expected provider directory sequence");if(rest.empty())sequence=key;}
                 else throw std::runtime_error("unknown platform field");
+            } else if(indent==6&&section=="platforms"&&sequence=="types"&&value.starts_with("- ")) {
+                auto name=scalar(value.substr(2));
+                if(!valid_type_name(name)||!manifest.platforms.at(platform).types.insert(name).second)throw std::runtime_error("invalid or duplicate platform type: "+name);
             } else if(indent==6&&section=="platforms"&&sequence=="defines"&&value.starts_with("- ")) {
                 auto name=scalar(value.substr(2));
                 if(!frontend::valid_define(name)||!manifest.platforms.at(platform).defines.insert(name).second)throw std::runtime_error("invalid or duplicate define: "+name);
@@ -405,6 +422,18 @@ Manifest read_manifest(const std::filesystem::path& file) {
     }
     for(const auto& provider:manifest.providers)if(provider.path.empty())throw std::runtime_error("provider requires path");
     for(const auto& [name,platform]:manifest.platforms){if(platform.triple.empty())throw std::runtime_error("platform "+name+" needs triple");for(const auto& provider:platform.providers)if(provider.path.empty())throw std::runtime_error("platform provider requires path");}
+    for(auto& [name,platform]:manifest.platforms){
+        if(!platform.inherit_target_types)continue;
+        if(platform.triple!="host")throw std::runtime_error("inherit-target-types requires host triple: "+name);
+        const ManifestPlatform* match=nullptr;
+        for(const auto& [candidate,definition]:manifest.platforms){
+            if(definition.triple=="host"||!supported_triple(definition.triple))continue;
+            if(match)throw std::runtime_error("ambiguous host target types: "+name);
+            match=&definition;
+        }
+        if(!match)throw std::runtime_error("no matching host target types: "+name);
+        platform.types.insert(match->types.begin(),match->types.end());
+    }
     select_platform(manifest,manifest.default_platform);
     if(!manifest.profiles.contains(manifest.default_profile))throw std::runtime_error("default profile does not exist");
     for(const auto& [name,opt]:manifest.profiles)if(opt.empty())throw std::runtime_error("profile "+name+" needs optimization");

@@ -324,10 +324,11 @@ std::vector<std::filesystem::path> msvc_library_paths() {
 std::optional<NativePackage> find_native_package(const Search& search,const std::string& name,const Read& read) {
     if(!valid_native_package_name(name))throw std::runtime_error("invalid native package identifier: "+name);
 #ifdef _WIN32
-    if (name == "windows-sdk") {
+    if (name == "kernel32" || name == "user32" || name == "windows-sdk") {
         const auto paths = msvc_library_paths();
         NativePackage result;
         for (const auto* library : {"kernel32.lib", "user32.lib"}) {
+            if (name != "windows-sdk" && std::string(library) != name + ".lib") continue;
             bool found = false;
             for (const auto& directory : paths) {
                 auto candidate = directory / library;

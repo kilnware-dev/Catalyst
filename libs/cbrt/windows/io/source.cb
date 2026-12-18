@@ -1,7 +1,0 @@
-import <windows>;
-
-namespace cbrt::io {
-    export class native_source {
-        win32::HANDLE handle;
-    }
-}

@@ -42,10 +42,10 @@ namespace std {
 
         fn reserve(mut this, usize capacity) -> void | allocation_failure | overflow {
             if (capacity <= this.capacity) { return; }
-            if (capacity >= usize::max / sizeof(char_t)) { return overflow(); }
+            if (capacity >= usize::max / #sizeof(char_t)) { return overflow(); }
 
-            usize bytes = (capacity + 1) * sizeof(char_t);
-            usize alignment = alignof(char_t);
+            usize bytes = (capacity + 1) * #sizeof(char_t);
+            usize alignment = #alignof(char_t);
 
             mut char_t* storage = (mut char_t*)(malloc(bytes, alignment) ?? mut void*);
 

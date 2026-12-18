@@ -21,6 +21,8 @@ struct ManifestPlatform {
     std::vector<frontend::library::Provider> providers;
     std::vector<std::filesystem::path> sources;
     frontend::GlobalDefines defines;
+    std::set<std::string> types;
+    bool inherit_target_types{false};
 };
 struct Manifest {
     std::filesystem::path file, output_directory;

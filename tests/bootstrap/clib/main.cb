@@ -1,5 +1,5 @@
-include "../../../libs/cbrt/clib.cb";
-import "../../../libs/cbrt/clib.cb";
+include <clib>;
+import <clib>;
 
 fn main() -> i32 {
     clib::puts("clib compiles");

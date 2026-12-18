@@ -1,5 +1,4 @@
 include <std>;
-include <cbrt>;
 import <std>;
 fn main() -> i32 {
     std::vector<i32> values;
