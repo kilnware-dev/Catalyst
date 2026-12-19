@@ -4,7 +4,7 @@ import <std>;
 extern "C" fn puts(char* text) -> discard i32;
 
 fn exercise() -> void | std::allocation_failure | std::overflow {
-    var window = std::os::window("Hello", 1280, 720) ?? {
+    var window = std::app::window("Hello", 1280, 720) ?? {
         default: return;
     };
 

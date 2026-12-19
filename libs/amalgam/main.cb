@@ -1,5 +1,185 @@
-include "api.cb";
+namespace amalgam {
+	export class canvas;
+
+	export class event {
+		std::string name;
+		std::math::pos2 position;
+
+		fn transform(mut this, std::string name) -> void {
+			this.name = $name;
+		}
+	}
+
+	export class color {
+		f32 r;
+		f32 g;
+		f32 b;
+		f32 a;
+	}
+
+	export class layout_slot {
+		std::math::rect bounds;
+	}
+
+	export class layout_engine {
+		std::vector<layout_slot> slots;
+
+		fn allocate(mut this, std::math::rect bounds) -> usize {
+			usize id = slots.size();
+
+			layout_slot slot;
+			slot.bounds = $bounds;
+
+			slots.push_back($slot);
+			return id;
+		}
+	}
+
+	export class region {
+		usize slot;
+		std::unordered_map<std::string, std::string> transformations;
+
+		fn bind(mut this, std::string source, std::string target) -> void {
+			transformations.insert($source, $target);
+		}
+
+		fn dispatch(mut this, mut event& input) -> void {
+			if (transformations.contains(input.name)) {
+				input.name = std::string(transformations[input.name]);
+			}
+		}
+	}
+
+	export class reactor {
+		std::vector<region> regions;
+
+		fn install(mut this, region value) -> void {
+			regions.push_back($value);
+		}
+
+		fn dispatch(mut this, mut event& input, layout_engine& layout) -> void {
+			usize index = regions.size();
+
+			while (index > 0) {
+				index -= 1;
+
+				if (layout.slots[regions[index].slot].bounds.contains(input.position)) {
+					regions[index].dispatch(input);
+					return;
+				}
+			}
+		}
+	}
+
+	export class rectangle {
+		usize slot;
+		color fill;
+	}
+
+	export class painter {
+		std::vector<rectangle> rectangles;
+
+		fn install(mut this, rectangle value) -> void {
+			rectangles.push_back($value);
+		}
+	}
+
+	template<typename widget_t>
+	export concept is_widget {
+		fn widget_t::install(mut this, mut canvas&) -> void;
+	}
+
+	export class canvas {
+		layout_engine layout;
+		reactor interactions;
+		painter rendering;
+
+		std::unordered_map<std::string, std::string> transformations;
+
+		template<typename widget_t>
+		requires is_widget<widget_t>
+		fn install(mut this, widget_t widget) -> void {
+			widget.install(this);
+		}
+
+		fn bind(mut this, std::string source, std::string target) -> void {
+			transformations.insert($source, $target);
+		}
+
+		fn dispatch(mut this, mut event& input) -> void {
+			interactions.dispatch(input, layout);
+
+			if (transformations.contains(input.name)) {
+				input.name = std::string(transformations[input.name]);
+			}
+		}
+	}
+
+	export class panel {
+		std::math::dim2 size;
+		color background;
+
+		fn panel(mut this, f32 width, f32 height) {
+			size.width = width;
+			size.height = height;
+
+			background.r = 0.2;
+			background.g = 0.2;
+			background.b = 0.2;
+			background.a = 1.0;
+		}
+
+		fn install(mut this, mut canvas& target) -> void {
+			std::math::rect bounds;
+
+			bounds.position.x = 0;
+			bounds.position.y = 0;
+			bounds.size.width = size.width;
+			bounds.size.height = size.height;
+
+			usize slot = target.layout.allocate($bounds);
+
+			rectangle visual;
+			visual.slot = slot;
+			visual.fill = $background;
+
+			region interaction;
+			interaction.slot = slot;
+			interaction.bind("input.mouse.left.clicked", "panel.clicked");
+
+			target.rendering.install($visual);
+			target.interactions.install($interaction);
+		}
+	}
+
+	meta assert(is_widget<panel>);
+
+	export class window {
+		canvas root;
+		std::app::window native;
+
+		fn dispatch(mut this, mut event& input) -> void {
+			root.dispatch(input);
+		}
+	}
+}
+
+fn main(i32 argc, char** argv) {
+	amalgam::window window;
+
+	window.root.install(amalgam::panel(100, 200));
+	window.root.bind("panel.clicked", "action.attack");
+
+	amalgam::event input;
+	input.name = "input.mouse.left.clicked";
+	input.position.x = 50;
+	input.position.y = 50;
+
+	window.dispatch(input);
+
+	return 0;
+}
 
 module amalgam {
-    import "api.cb";
+
 }

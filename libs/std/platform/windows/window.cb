@@ -1,6 +1,6 @@
 import <windows>;
 
-namespace std::os {
+namespace std::app {
     export fn poll_events() {
         mut win32::MSG message;
         while (win32::PeekMessageA(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 1) != win32::BOOL::FALSE) {
@@ -35,23 +35,15 @@ namespace std::os {
             }
             win32::ShowWindow(this.handle, win32::ShowCommand::SHOW);
         }
-        fn window(mut this) ! invalid_dimensions {
-            raise invalid_dimensions();
-        }
         fn window(mut this, window& other) = delete;
         fn operator=(mut this, window& other) = delete;
         fn ~window(this) {
-            @this.close();
+            discard win32::DestroyWindow(this.handle);
             discard win32::UnregisterClassA("CrucibleWindow", this.instance);
         }
-        fn alive(this) -> bool {
-            if (this.handle == nullptr) { return false; }
-            return win32::IsWindow(this.handle) != win32::BOOL::FALSE;
-        }
-        fn close(mut this) {
-            if (this.alive()) { discard win32::DestroyWindow(this.handle); }
-            this.handle = nullptr;
-        }
+        // some kind to bind variable assigment to os calls so you can write window.size.x = 100;
+        // and that actually sets the size
+
       private:
         win32::HWND handle;
         win32::HINSTANCE instance;

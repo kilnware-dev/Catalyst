@@ -11,3 +11,10 @@ meta if (Windows) {
 } else if (Linux) {
     include "linux/main.cb";
 }
+module platform {
+    meta if (Windows) {
+        import "windows/main.cb";
+    } else if (Linux) {
+        import "linux/main.cb";
+    }   
+}
