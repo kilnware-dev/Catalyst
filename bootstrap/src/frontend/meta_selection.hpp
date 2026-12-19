@@ -8,9 +8,10 @@ namespace frontend {
 // against the manifest environment before source registration. Preserve offsets
 // for diagnostics and serialized source records.
 inline std::string select_meta_dependencies(std::string source, IdentifierTable& identifiers,
-                                            const GlobalDefines& environment) {
+                                            const GlobalDefines& environment, LexicalCache* cache = nullptr) {
     using K = Token::Kind;
-    auto tokens = lex(source, identifiers);
+    if (cache) cache->update(source);
+    auto tokens = cache ? cache->copy_tokens(identifiers) : lex(source, identifiers);
     std::map<std::string,bool> concepts;
     auto kind = [&](usize i) { return i < tokens.size() ? tokens[i].kind : K::end_of_file; };
     auto text = [&](usize i) { return source.substr(tokens[i].offset,tokens[i].length); };

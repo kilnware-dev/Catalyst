@@ -22,6 +22,10 @@ struct FunctionBuild {
     Type ordinary_return_type;
     std::vector<Type> failure_types;
     SourceSpan failure_capture{};
+    struct ConstructedMember { Type type; Value::ID address; };
+    std::vector<ConstructedMember> constructed_members;
+    struct ConstructorOutcome { Type type; Value::ID address; bool placement; };
+    std::unordered_map<Value::ID, ConstructorOutcome, Value::ID::Hash> constructor_outcomes;
     std::unordered_set<Value::ID, Value::ID::Hash> raised_outcomes;
     std::vector<std::vector<LocalBinding>> scopes;
     std::unordered_map<Value::ID, Type, Value::ID::Hash> value_types;

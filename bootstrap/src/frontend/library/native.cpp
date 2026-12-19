@@ -343,6 +343,19 @@ std::optional<NativePackage> find_native_package(const Search& search,const std:
         return result;
     }
 #endif
+#if defined(__linux__)
+    if (name == "X11") {
+        for (const auto* directory : {"/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib", "/lib64"}) {
+            for (const auto* filename : {"libX11.so", "libX11.so.6"}) {
+                auto candidate = std::filesystem::path(directory) / filename;
+                if (!std::filesystem::is_regular_file(candidate)) continue;
+                NativePackage result;
+                append_unique(result.links, candidate);
+                return result;
+            }
+        }
+    }
+#endif
     for(const auto& path:search.library_paths)if(auto result=directory_package(path,name))return result;
     for(const auto& provider:search.configured_providers){
         if(provider.kind==Provider::Kind::directory){if(auto result=directory_package(provider.path,name))return result;continue;}

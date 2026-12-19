@@ -61,6 +61,14 @@ core::Result<void> ast_lowerer::emit_return(FunctionBuild& build, Value::ID valu
     }
     auto cleanup = lower_scope_destruction(build, 0, span);
     if (!cleanup) return cleanup;
+    if (failure_index) {
+        // Only subobjects whose initialization completed are alive on this
+        // path. Never invoke the failed complete object's destructor.
+        for (auto member = build.constructed_members.rbegin(); member != build.constructed_members.rend(); ++member) {
+            auto destroyed = destroy_object(build, member->type, member->address, span);
+            if (!destroyed) return destroyed;
+        }
+    }
     auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
     terminator.kind = Function::BasicBlock::Terminator::Kind::Return;
     terminator.value = value;
@@ -300,6 +308,7 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             designated.reference_access = 0;
             --designated.pointer_depth;
             build.scopes.back().push_back(LocalBinding{variable.name, {}, *address, designated, false, true, expected_type.reference_access == 1});
+            describe_local(build.scopes.back().back(), statement_id.span, core::SemanticKind::variable);
             return {};
         }
         if (variable.has_constructor_initializer || !variable.initializer.kind || !variable.initializer.index) {
@@ -357,9 +366,13 @@ core::Result<void> ast_lowerer::lower_statement(FunctionBuild& build, frontend::
             if (unary.operation == frontend::Token::Kind::punc_dollar) {
                 auto source = relocate_location(build, unary.operand);
                 if (!source) return std::unexpected(source.error());
+                if (statement.abandon) return {};
                 return destroy_object(build, source->type, source->address, statement.expression.span);
             }
         }
+        if (statement.abandon)
+            return std::unexpected(core::Error{core::ErrorCode::SemanticError, statement.expression.span,
+                "abandon requires a responsibility-bearing temporary reference"});
         auto value = lower_expression(build, statement.expression);
         if (!value) {
             return std::unexpected(value.error());

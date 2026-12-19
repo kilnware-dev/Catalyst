@@ -3,18 +3,17 @@ import <std>;
 
 extern "C" fn puts(char* text) -> discard i32;
 
-
-class Foo {
-  public:
-    fn Foo(mut this) {}
-}
 fn exercise() -> void | std::allocation_failure | std::overflow {
+    var window = std::os::window("Hello", 1280, 720) ?? {
+        default: return;
+    };
+
     std::vector<std::string> strings;
-    
+
     std::string hello;
     @hello.assign("Hello", 5) ?? void;
     @strings.push_back($hello) ?? void;
-
+    
     std::string world;
     @world.assign("World", 5) ?? void;
     @strings.push_back($world) ?? void;

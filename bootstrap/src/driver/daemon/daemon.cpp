@@ -1,4 +1,6 @@
 #include "driver/daemon/daemon.hpp"
+#include "driver/daemon/lsp/server.hpp"
+#include "driver/daemon/lsp/semantic.hpp"
 #include "driver/daemon/local_transport.hpp"
 #include "driver/daemon/coordinator.hpp"
 #include "driver/daemon/manifest.hpp"
@@ -17,6 +19,7 @@
 #include <random>
 #include <sstream>
 #include <thread>
+#include <condition_variable>
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -24,6 +27,8 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <conio.h>
+#include <io.h>
+#include <fcntl.h>
 #else
 #include <spawn.h>
 #include <sys/wait.h>
@@ -231,6 +236,28 @@ class Coordinator::Impl {
 public:
     Impl(ArtifactEmitter emitter,std::filesystem::path root,std::filesystem::path installed, core::DiagnosticOptions options):emitter(emitter),root(std::move(root)),installed_provider(std::move(installed)),diagnostic_options(options){}
     bool shutdown()const{return stopped;}
+    std::unique_ptr<CompilationSession> editor_session(std::string_view target) const {
+        const auto& project = *projects.at(std::string(target));
+        // Snapshot the coordinator configuration and overlays on its owner thread.
+        // The worker never touches the mutable build session or artifact emitter.
+        auto session = std::make_unique<CompilationSession>();
+        auto settings = project.settings;
+        settings.editor_only = true;
+        for (const auto& [name, dependency] : projects) {
+            if (name == target || (!frontend::library::is_library(dependency->kind) &&
+                dependency->kind != backend::ArtifactKind::library_interface)) continue;
+            const auto& input = dependency->settings;
+            settings.editor_projects.emplace(name, frontend::library::ProjectSource {
+                input.entry, input.source_paths, input.sources, input.library_paths, input.provider_paths,
+                input.providers, input.frontends, input.defines});
+        }
+        session->open_project(std::move(settings));
+        for (const auto& [path, overlay] : project.overlays) {
+            if (overlay.kind == Overlay::Kind::editor) session->update_document(path, overlay.contents);
+            if (overlay.kind == Overlay::Kind::deleted) session->remove_document(path);
+        }
+        return session;
+    }
     // Only the coordinator writes sessions and published state. During a
     // compile, new IPC requests wait in the OS accept queue.
     void tick(std::string_view only = {}) {
@@ -398,6 +425,7 @@ Coordinator::~Coordinator()=default;
 bool Coordinator::shutdown()const{return impl->shutdown();}
 void Coordinator::tick(std::string_view target){impl->tick(target);}
 Message Coordinator::handle(const Message& request){return impl->handle(request);}
+std::unique_ptr<CompilationSession> Coordinator::editor_session(std::string_view target) const { return impl->editor_session(target); }
 
 namespace {
 int serve(ArtifactEmitter emitter,const std::filesystem::path& installed_provider) {
@@ -438,11 +466,16 @@ int print(const Message& reply,bool detailed=false) {
     std::cout<<std::flush;
     return static_cast<int>(number(f[0]));
 }
-int execute(const std::filesystem::path& path) {
+int execute(const std::filesystem::path& path
+#ifdef _WIN32
+            , std::wstring_view arguments = {}
+#endif
+) {
 #ifdef _WIN32
     STARTUPINFOW startup{};startup.cb=sizeof(startup);
     PROCESS_INFORMATION process{};
     auto cmd=L"\""+path.wstring()+L"\"";
+    if (!arguments.empty()) { cmd += L" "; cmd += arguments; }
     if(!CreateProcessW(path.c_str(),cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))
         throw std::runtime_error("could not launch requested executable");
     CloseHandle(process.hThread);WaitForSingleObject(process.hProcess,INFINITE);
@@ -503,7 +536,7 @@ void publish_artifact(const std::filesystem::path& source,const std::filesystem:
 #endif
     }catch(...){std::error_code ec;std::filesystem::remove(temp,ec);throw;}
 }
-int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::filesystem::path& installed_provider) {
+int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::filesystem::path& installed_provider, bool language_server=false) {
     auto manifest=read_manifest(file);
     std::string profile=manifest.default_profile, platform=manifest.default_platform;
     bool trusted_frontends=false;
@@ -530,6 +563,7 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
 #else
     if(isatty(STDOUT_FILENO))options.color_depth=core::DiagnosticColorDepth::ansi16;
 #endif
+    if(language_server) options={core::DiagnosticFormat::json};
     Coordinator coordinator(emitter,scratch.path,installed_provider,options);
     std::mutex mutex;
     bool inline_running=false;
@@ -619,9 +653,11 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         std::cout<<"list | run list | info | status [target] | stats [target] | check [target] | build [target] | run [--inline] [target]\n"
                    "open <target> | close <target> | cancel [target] | profile [name] | platform [name] | trust frontends | help | exit\n";
     };
-    std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
-    if(!manifest.description.empty())std::cout<<manifest.description<<"\n";
-    std::cout<<"Manifest: "<<path_text(manifest.file)<<"\n";
+    if (!language_server) {
+        std::cout<<"Crucible — "<<manifest.name<<" "<<manifest.version<<"\n";
+        if(!manifest.description.empty())std::cout<<manifest.description<<"\n";
+        std::cout<<"Manifest: "<<path_text(manifest.file)<<"\n";
+    }
     const auto library_target=[&](const std::string& name){auto kind=manifest.targets.at(name).kind;return frontend::library::is_library(kind)||kind==backend::ArtifactKind::library_interface;};
     const auto invalidate_foreign=[&](const std::string& name){
         if(!library_target(name))return;
@@ -701,6 +737,401 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
         std::cout<<"[startup] Opening default target "<<manifest.default_target<<std::endl;
         open(manifest.default_target);
     };
+    if(language_server) {
+        using lsp::Json;
+        struct EditorDocument { std::string text; int version; };
+        using Documents = std::map<std::string, EditorDocument>;
+        Documents documents;
+        std::map<std::filesystem::path, std::uint64_t> versions;
+        std::set<std::string> published;
+        std::string selected = manifest.default_target;
+        bool shutdown = false;
+        bool refresh_supported = false;
+        bool visual_studio_tokens = false;
+        const auto update = [&](const std::string& uri, const EditorDocument& doc, bool close) {
+            const auto path = path_field(lsp::uri_path(uri));
+            const auto version = versions[path] + 1;
+            for (const auto& [name, unused] : active) {
+                auto state = request({"status", name});
+                std::vector<std::string> fields {close ? "close-document" : "update", name, state.fields[1],
+                                                path_text(path), std::to_string(version)};
+                if (!close) fields.push_back(doc.text);
+                request(std::move(fields));
+            }
+            versions[path] = version;
+        };
+        struct Analysis {
+            std::unique_ptr<CompilationSession> session;
+            Documents documents;
+            std::uint64_t revision{};
+            bool refresh{};
+            bool push_tokens{};
+        };
+        struct EditorRequest { Json id; std::string uri; std::optional<Json> range; std::string method; Json position; };
+        std::map<std::string, frontend::LexicalCache> lexical_cache;
+        frontend::SourceFileTable::LexicalCaches compiler_lexical_cache;
+        std::mutex analysis_mutex;
+        std::condition_variable analysis_ready;
+        std::optional<Analysis> pending;
+        std::optional<CompilationResult> cached;
+        std::optional<Analysis> current;
+        std::vector<EditorRequest> editor_requests;
+        std::stop_source cancellation;
+        std::uint64_t generation = 0;
+        bool stopping = false;
+        const auto error_reply = [](const Json& id, int code, const std::string& message) {
+            lsp::send({ {"jsonrpc", "2.0"}, {"id", id}, {"error", { {"code", code}, {"message", message} }} });
+        };
+        const auto respond_editor_request = [&](const EditorRequest& token, const Analysis& analysis, const CompilationResult& result) {
+            const auto path = path_field(lsp::uri_path(token.uri));
+            std::string text;
+            if (auto doc = analysis.documents.find(token.uri); doc != analysis.documents.end()) text = doc->second.text;
+            else {
+                for (const auto& input : result.inputs)
+                    if (input.path == path && input.contents) { text = *input.contents; break; }
+            }
+            if (token.method == "textDocument/definition" || token.method == "textDocument/typeDefinition") {
+                Json location = nullptr;
+                if (auto it = result.navigation.find(path); it != result.navigation.end()) {
+                    const auto offset = lsp::byte_offset(text, token.position);
+                    const CompilationResult::Navigation* entry = nullptr;
+                    for (const auto& candidate : it->second) {
+                        if (offset >= candidate.offset && offset < candidate.offset + candidate.length) {
+                            entry = &candidate;
+                            break;
+                        }
+                        // Editors may send the caret at the end of a word.
+                        // A token actually under the caret always takes precedence.
+                        if (candidate.length && offset == candidate.offset + candidate.length) entry = &candidate;
+                    }
+                    if (entry) {
+                        const auto& target = token.method == "textDocument/typeDefinition" ||
+                            (!entry->definition && entry->allow_type_fallback) ? entry->type_definition : entry->definition;
+                        if (target) for (const auto& input : result.inputs) {
+                            if (input.path != target->path || !input.contents || input.origin == DocumentOrigin::directory) continue;
+                            const auto& contents = *input.contents;
+                            if (target->offset > contents.size() || target->length > contents.size() - target->offset) break;
+                            location = {{"uri", lsp::file_uri(path_text(target->path))},
+                                {"range", {{"start", lsp::position(contents, target->offset)},
+                                           {"end", lsp::position(contents, target->offset + target->length)}}}};
+                            break;
+                        }
+                    }
+                }
+                lsp::send({{"jsonrpc", "2.0"}, {"id", token.id}, {"result", std::move(location)}});
+                return;
+            }
+            std::span<const core::SemanticHighlight> marks;
+            if (auto it = result.semantic.find(path); it != result.semantic.end()) marks = it->second;
+            lsp::send({ {"jsonrpc", "2.0"}, {"id", token.id}, {"result", lsp::semantic_tokens(text, marks, token.range, &lexical_cache[token.uri])} });
+        };
+        const auto push_semantic = [&](const Analysis& analysis, const CompilationResult& result) {
+            for (auto it = lexical_cache.begin(); it != lexical_cache.end();) {
+                if (!analysis.documents.contains(it->first)) it = lexical_cache.erase(it);
+                else ++it;
+            }
+            if (!analysis.push_tokens) return;
+            const auto legend = lsp::semantic_legend().at("tokenTypes");
+            for (const auto& [uri, doc] : analysis.documents) {
+                const auto path = path_field(lsp::uri_path(uri));
+                std::span<const core::SemanticHighlight> marks;
+                if (auto it = result.semantic.find(path); it != result.semantic.end()) marks = it->second;
+                lsp::notify("cinnabar/semanticTokens", {
+                    {"uri", uri}, {"version", doc.version}, {"revision", analysis.revision}, {"fingerprint", lsp::semantic_fingerprint(doc.text)},
+                    {"legend", legend}, {"complete", result.status == CompilationStatus::success}, {"data", lsp::semantic_tokens(doc.text, marks, {}, &lexical_cache[uri]).at("data")} });
+            }
+        };
+        std::string last_analysis_log;
+        const auto publish_diagnostics = [&](const Analysis& analysis, const CompilationResult& result) {
+            std::map<std::string, Json> grouped;
+            if (!result.diagnostics.empty()) {
+                const auto parsed_diagnostics = Json::parse(result.diagnostics);
+                for (const auto& diagnostic : parsed_diagnostics.at("diagnostics")) {
+                    if (!diagnostic.contains("location")) continue;
+                    const auto& location = diagnostic.at("location");
+                    auto path = path_field(location.at("path").get<std::string>());
+                    auto uri = lsp::file_uri(path_text(path));
+                    std::string_view text;
+                    for (const auto& input : result.inputs)
+                        if (input.path == path && input.contents) { text = *input.contents; break; }
+                    auto severity = diagnostic.value("severity", "error");
+                    if (!grouped.contains(uri)) grouped[uri] = Json::array();
+                    grouped[uri].push_back({ {"range", { {"start", lsp::position(text, location.at("start_byte").get<std::size_t>())},
+                                                         {"end", lsp::position(text, location.at("end_byte").get<std::size_t>())} }},
+                                             {"severity", severity == "error" ? 1 : severity == "warning" ? 2 : 3},
+                                             {"source", "Crucible"}, {"code", diagnostic.at("code")}, {"message", diagnostic.at("message")} });
+                }
+            }
+            for (const auto& uri : published) if (!grouped.contains(uri)) grouped[uri] = Json::array();
+            published.clear();
+            for (const auto& [uri, items] : grouped) {
+                Json params = { {"uri", uri}, {"diagnostics", items} };
+                if (analysis.documents.contains(uri)) params["version"] = analysis.documents.at(uri).version;
+                lsp::notify("textDocument/publishDiagnostics", params);
+                if (!items.empty()) published.insert(uri);
+            }
+        };
+        const auto schedule = [&] {
+            std::lock_guard lock(analysis_mutex);
+            cancellation.request_stop();
+            auto session = coordinator.editor_session(selected);
+            for (const auto& token : editor_requests) error_reply(token.id, -32801, "Document content changed");
+            editor_requests.clear();
+            cached.reset();
+            pending = Analysis {std::move(session), documents, ++generation, refresh_supported, visual_studio_tokens};
+            analysis_ready.notify_one();
+        };
+        // One compiler worker per LSP host. Parse/semantic storage belongs to its
+        // snapshot session; the protocol reader remains responsive during a pass.
+        std::jthread worker([&](std::stop_token stop) {
+            std::unique_lock lock(analysis_mutex);
+            while (!stop.stop_requested() && !stopping) {
+                if (!pending) {
+                    analysis_ready.wait_for(lock, 250ms, [&] { return stopping || pending.has_value() ||
+                        (cached.has_value() && !editor_requests.empty()); });
+                    if (stopping || stop.stop_requested()) break;
+                    if (!pending && current && cached) {
+                        auto inputs = cached->inputs;
+                        const auto observed = generation;
+                        lock.unlock();
+                        const bool unchanged = current_inputs(inputs);
+                        lock.lock();
+                        if (stopping || stop.stop_requested()) break;
+                        if (generation != observed) continue;
+                        if (!unchanged) {
+                            pending = std::move(current);
+                            pending->revision = ++generation;
+                            cached.reset();
+                        } else {
+                            for (const auto& item : editor_requests) {
+                                try { respond_editor_request(item, *current, *cached); }
+                                catch (const std::exception& e) { error_reply(item.id, -32603, e.what()); }
+                            }
+                            editor_requests.clear();
+                        }
+                    }
+                }
+                if (!pending) continue;
+                // Coalesce bursts of edits without building a queue of obsolete passes.
+                const auto revision = pending->revision;
+                if (analysis_ready.wait_for(lock, 75ms, [&] { return stopping || pending->revision != revision; })) continue;
+                Analysis job = std::move(*pending);
+                pending.reset();
+                cancellation = std::stop_source {};
+                auto token = cancellation.get_token();
+                lock.unlock();
+                CompilationResult result;
+                try {
+                    if (compiler_lexical_cache.size() > 128) compiler_lexical_cache.clear();
+                    result = job.session->compile(CompileRequest {.diagnostics = options, .cancellation = token,
+                                                                  .validate_intermediate = true, .semantic_highlighting = true,
+                                                                  .lexical_caches = &compiler_lexical_cache});
+                } catch (const std::exception& e) { result.message = e.what(); }
+                const bool inputs_current = current_inputs(result.inputs);
+                lock.lock();
+                if (stopping || stop.stop_requested()) break;
+                if (job.revision != generation || token.stop_requested()) continue;
+                if (!inputs_current) { pending = std::move(job); continue; }
+                current = std::move(job);
+                cached = std::move(result);
+                try {
+                    push_semantic(*current, *cached);
+                    publish_diagnostics(*current, *cached);
+                    const auto log = cached->message + (cached->diagnostics.empty() ? "" : "\n" + cached->diagnostics);
+                    if (current->push_tokens && log != last_analysis_log) {
+                        lsp::notify("cinnabar/log", {{"message", log.empty() ? "Analysis completed without diagnostics." : cached->message}, {"diagnostics", cached->diagnostics}});
+                        last_analysis_log = log;
+                    }
+                    if (!cached->message.empty())
+                        lsp::notify("window/logMessage", { {"type", 2}, {"message", cached->message} });
+                } catch (const std::exception& e) {
+                    lsp::notify("window/logMessage", { {"type", 1}, {"message", e.what()} });
+                }
+                for (const auto& item : editor_requests) {
+                    try { respond_editor_request(item, *current, *cached); }
+                    catch (const std::exception& e) { error_reply(item.id, -32603, e.what()); }
+                }
+                editor_requests.clear();
+                if (current->refresh)
+                    lsp::send({ {"jsonrpc", "2.0"}, {"id", "semantic-refresh-" + std::to_string(generation)},
+                                {"method", "workspace/semanticTokens/refresh"} });
+            }
+        });
+        // Join before captured state is destroyed, including exceptional exits.
+        struct WorkerGuard {
+            std::jthread& worker;
+            std::mutex& mutex;
+            std::condition_variable& ready;
+            std::stop_source& cancellation;
+            bool& stopping;
+            ~WorkerGuard() {
+                { std::lock_guard lock(mutex); stopping = true; cancellation.request_stop(); }
+                ready.notify_all();
+                worker.request_stop();
+                worker.join();
+            }
+        } guard {worker, analysis_mutex, analysis_ready, cancellation, stopping};
+        auto manifest_snapshot = read_disk(manifest.file, 1024 * 1024 + 1);
+        std::string configuration_error;
+        const auto configurations = [&] {
+            Json result = {{"targets", Json::array()}, {"profiles", Json::array()}, {"platforms", Json::array()},
+                           {"target", selected}, {"profile", profile}, {"platform", platform}, {"error", configuration_error}};
+            for (const auto& [name, target] : manifest.targets) result["targets"].push_back(name);
+            for (const auto& [name, value] : manifest.profiles) result["profiles"].push_back(name);
+            for (const auto& [name, value] : manifest.platforms) result["platforms"].push_back(name);
+            return result;
+        };
+        const auto reload_configuration = [&](Manifest candidate, std::string next_target, std::string next_profile, std::string next_platform) {
+            select_platform(candidate, next_platform);
+            // Do not discard overlays or change the current variant until the
+            // candidate manifest and selections have been validated.
+            if (!candidate.targets.contains(next_target) || !candidate.profiles.contains(next_profile))
+                throw std::runtime_error("unknown configuration");
+            for (const auto& [name, unused] : active) {
+                auto state = request({"status", name}); request({"close", name, state.fields[1]});
+            }
+            active.clear(); versions.clear(); manifest = std::move(candidate);
+            selected = std::move(next_target); profile = std::move(next_profile); platform = std::move(next_platform);
+            for (const auto& [name, target] : manifest.targets) if (library_target(name)) open(name);
+            open(selected);
+            for (const auto& [uri, entry] : documents) update(uri, entry, false);
+            configuration_error.clear();
+            schedule();
+            lsp::notify("cinnabar/configurationsChanged", configurations());
+        };
+        const auto reload_if_changed = [&] {
+            try {
+                auto bytes = read_disk(manifest.file, 1024 * 1024 + 1);
+                if (bytes == manifest_snapshot && configuration_error.empty()) return false;
+                manifest_snapshot = std::move(bytes);
+                auto candidate = read_manifest(file);
+                auto target = candidate.targets.contains(selected) ? selected : candidate.default_target;
+                auto next_profile = candidate.profiles.contains(profile) ? profile : candidate.default_profile;
+                auto next_platform = candidate.platforms.contains(platform) ? platform : candidate.default_platform;
+                reload_configuration(std::move(candidate), target, next_profile, next_platform);
+            } catch (const std::exception& e) {
+                configuration_error = e.what();
+                lsp::notify("cinnabar/configurationsChanged", configurations());
+                lsp::notify("window/logMessage", {{"type", 1}, {"message", configuration_error}});
+            }
+            return true;
+        };
+        while(auto message = lsp::receive()) {
+            if (!message->contains("method")) continue; // Responses to server refresh requests.
+            const auto method = message->value("method", "");
+            const auto params = message->value("params", Json::object());
+            Json result = nullptr;
+            try {
+                if(method == "exit") return shutdown ? 0 : 1;
+                if(method == "initialize") {
+                    for (const auto& [name, target] : manifest.targets)
+                        if (library_target(name)) open(name);
+                    open(selected);
+                    const auto initialization = params.value("initializationOptions", Json{});
+                    visual_studio_tokens = initialization.is_object() && initialization.value("cinnabarVisualStudio", false);
+                    auto capabilities = params.value("capabilities", Json::object());
+                    refresh_supported = capabilities.value("workspace", Json::object())
+                        .value("semanticTokens", Json::object()).value("refreshSupport", false);
+                    result = {{"capabilities", {{"textDocumentSync", {{"openClose", true}, {"change", 2}, {"save", true}}}, {"positionEncoding", "utf-16"}, {"definitionProvider", true}, {"typeDefinitionProvider", true}, {"semanticTokensProvider", {{"legend", lsp::semantic_legend()}, {"full", true}, {"range", true}}}, {"experimental", {{"cinnabarBuild", true}, {"cinnabarConfigurations", true}}}}}, {"serverInfo", {{"name", "Crucible"}}}};
+                    if (visual_studio_tokens) {
+                        result["capabilities"].erase("semanticTokensProvider");
+                        refresh_supported = false;
+                    }
+                } else if(method == "shutdown") {
+                    shutdown = true;
+                    { std::lock_guard lock(analysis_mutex);
+                      stopping = true; cancellation.request_stop();
+                      for (const auto& item : editor_requests) error_reply(item.id, -32800, "Server shutting down");
+                      editor_requests.clear(); }
+                    analysis_ready.notify_all();
+                }
+                else if (shutdown) { if (message->contains("id")) error_reply(message->at("id"), -32600, "Server has shut down"); continue; }
+                else if(method == "initialized") schedule();
+                else if(method == "textDocument/didOpen" || method == "textDocument/didChange") {
+                    const auto& doc = params.at("textDocument");
+                    auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(doc.at("uri").get<std::string>()))));
+                    auto version = doc.at("version").get<int>();
+                    if(method == "textDocument/didChange" && documents.contains(uri) && version <= documents.at(uri).version) continue;
+                    std::string text;
+                    if (method == "textDocument/didOpen") text = doc.at("text").get<std::string>();
+                    else {
+                        if (!documents.contains(uri)) throw std::runtime_error("change for an unopened document");
+                        text = documents.at(uri).text;
+                        lsp::apply_changes(text, params.at("contentChanges"));
+                    }
+                    EditorDocument entry {std::move(text), version};
+                    update(uri, entry, false);
+                    documents.insert_or_assign(uri, std::move(entry));
+                    schedule();
+                } else if(method == "textDocument/didClose") {
+                    auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));
+                    if (documents.contains(uri)) { update(uri, documents.at(uri), true); documents.erase(uri); schedule(); }
+                    if (visual_studio_tokens) lsp::notify("cinnabar/semanticTokens", {{"uri", uri}, {"closed", true}});
+                } else if (method == "textDocument/semanticTokens/full" || method == "textDocument/semanticTokens/range" || method == "textDocument/definition" || method == "textDocument/typeDefinition") {
+                    auto uri = lsp::file_uri(path_text(path_field(lsp::uri_path(params.at("textDocument").at("uri").get<std::string>()))));
+                    EditorRequest item {message->at("id"), std::move(uri), {}, method, params.value("position", Json{})};
+                    if (method == "textDocument/semanticTokens/range") item.range = params.at("range");
+                    std::lock_guard lock(analysis_mutex);
+                    if (editor_requests.size() >= 256)
+                        error_reply(item.id, -32603, "Too many pending editor requests");
+                    else {
+                        editor_requests.push_back(std::move(item));
+                        analysis_ready.notify_one();
+                    }
+                    continue;
+                } else if (method == "workspace/didChangeWatchedFiles" || method == "textDocument/didSave") {
+                    if (!reload_if_changed() && configuration_error.empty()) schedule();
+                } else if(method == "cinnabar/configurations") {
+                    reload_if_changed();
+                    result = configurations();
+                } else if(method == "cinnabar/configure") {
+                    reload_if_changed();
+                    if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
+                    auto next_target = params.value("target", selected), next_profile = params.value("profile", profile), next_platform = params.value("platform", platform);
+                    reload_configuration(read_manifest(file), next_target, next_profile, next_platform);
+                    result = configurations();
+                } else if(method == "cinnabar/build") {
+                    reload_if_changed();
+                    if (!configuration_error.empty()) throw std::runtime_error(configuration_error);
+                    // Build local library targets in dependency order before the selected target.
+                    // The coordinator owns all editor overlays; no second compiler process is needed.
+                    refresh_order();
+                    if (!last_graph_error.empty()) throw std::runtime_error(last_graph_error);
+                    for (const auto& name : library_order) {
+                        if (name == selected) continue;
+                        auto dependency = request({"build", name});
+                        if (dependency.fields[0] != "0")
+                            throw std::runtime_error("Library " + name + " build failed: " + dependency.fields[4] + "\n" + dependency.fields[3]);
+                        publish(name, dependency);
+                    }
+                    auto state = request({"build", selected});
+                    auto output = publish(selected, state);
+                    result = {{"success", state.fields[0] == "0"}, {"executable", path_text(output)},
+                              {"runnable", manifest.targets.at(selected).kind == backend::ArtifactKind::executable},
+                              {"workingDirectory", path_text(manifest.file.parent_path())},
+                              {"message", state.fields[4]}, {"diagnostics", state.fields[3]}};
+                    lsp::notify("window/logMessage", {{"type", state.fields[0] == "0" ? 3 : 1}, {"message", state.fields[4]}});
+                    schedule();
+                } else if(method == "$/cancelRequest") {
+                    std::lock_guard lock(analysis_mutex);
+                    auto id = params.at("id");
+                    for (auto it = editor_requests.begin(); it != editor_requests.end(); ++it) {
+                        if (it->id == id) { error_reply(id, -32800, "Request cancelled"); editor_requests.erase(it); break; }
+                    }
+                    continue;
+                }
+                else {
+                    if(message->contains("id")) lsp::send({{"jsonrpc", "2.0"}, {"id", message->at("id")}, {"error", {{"code", -32601}, {"message", "Method not supported"}}}});
+                    continue;
+                }
+                if(message->contains("id")) lsp::send({{"jsonrpc", "2.0"}, {"id", message->at("id")}, {"result", result}});
+            } catch(const std::exception& e) {
+                if(message->contains("id")) lsp::send({{"jsonrpc", "2.0"}, {"id", message->at("id")}, {"error", {{"code", -32603}, {"message", e.what()}}}});
+                else lsp::notify("window/logMessage", {{"type", 1}, {"message", e.what()}});
+            }
+        }
+        return shutdown ? 0 : 1;
+    }
     help();start_profile();
     // Interactive CLI is a local host of the same coordinator used by IPC.
     // The background worker and command reader serialize all state changes.
@@ -831,20 +1262,35 @@ int shell(const std::filesystem::path& file, ArtifactEmitter emitter,const std::
 }
 int dispatch(int argc,char** argv,ArtifactEmitter emitter) {
 #ifdef _WIN32
-    if(argc==3&&std::string_view(argv[1])=="--console-child") {
+    if(argc>=3&&std::string_view(argv[1])=="--console-child") {
         // Recover the Unicode argument without relying on the narrow CRT argv.
         int count{};
         auto args=CommandLineToArgvW(GetCommandLineW(),&count);
-        if(!args||count!=3){if(args)LocalFree(args);return 2;}
-        std::filesystem::path path(args[2]);LocalFree(args);
+        if (!args || count < 3) { if (args) LocalFree(args); return 2; }
+        std::filesystem::path path(args[2]);
+        // Round-trip each parsed argument, escaping quotes and trailing backslashes.
+        std::wstring arguments;
+        for (int i = 3; i < count; ++i) {
+            if (!arguments.empty()) arguments += L' ';
+            arguments += L'"';
+            usize slashes = 0;
+            for (const wchar_t* c = args[i]; *c; ++c) {
+                if (*c == L'\\') { ++slashes; continue; }
+                arguments.append(*c == L'"' ? 2 * slashes + 1 : slashes, L'\\');
+                slashes = 0; arguments += *c;
+            }
+            arguments.append(2 * slashes, L'\\'); arguments += L'"';
+        }
+        LocalFree(args);
         int code=2;
-        try{code=execute(path);}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+        try{code=execute(path, arguments);}catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
         std::cout<<"\n\n----------------------------------------\n[crucible] Process exited with code "<<code
                  <<"\nPress any key to close this window . . ."<<std::flush;
         _getch();return code;
     }
 #endif
-    if(argc>2 || (argc==2 && (argv[1][0]=='-' || (from_utf8(argv[1]).extension()!=".yaml" && from_utf8(argv[1]).extension()!=".yml")))) {
+    const bool language_server = argc >= 2 && std::string_view(argv[1]) == "--lsp";
+    if(!language_server && (argc>2 || (argc==2 && (argv[1][0]=='-' || (from_utf8(argv[1]).extension()!=".yaml" && from_utf8(argv[1]).extension()!=".yml"))))) {
         std::cerr<<"Usage: crucible [cinnabar.yaml]\n";
         return 2;
     }
@@ -858,6 +1304,28 @@ int dispatch(int argc,char** argv,ArtifactEmitter emitter) {
     auto executable=std::filesystem::read_symlink("/proc/self/exe",ec);
     if(!ec)installed=executable.parent_path()/"libraries";
 #endif
+    if(language_server) {
+        if(argc>3) return 2;
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+#endif
+        try {
+            auto manifest_path = std::filesystem::current_path() / "cinnabar.yaml";
+            if (argc == 3) {
+#ifdef _WIN32
+                int count{};
+                auto args = CommandLineToArgvW(GetCommandLineW(), &count);
+                if (!args || count != 3) { if (args) LocalFree(args); return 2; }
+                manifest_path = args[2]; LocalFree(args);
+#else
+                manifest_path = from_utf8(argv[2]);
+#endif
+            }
+            return shell(manifest_path, emitter, installed, true);
+        }
+        catch(const std::exception& e) { std::cerr << e.what() << '\n'; return 2; }
+    }
     try{return shell(argc==2?from_utf8(argv[1]):std::filesystem::current_path()/"cinnabar.yaml",emitter,installed);}
     catch(const std::exception& e){std::cerr<<"Crucible manifest: "<<e.what()<<'\n';return 2;}
 }

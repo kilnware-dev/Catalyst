@@ -1,7 +1,7 @@
 import <std::error>;
 
 namespace std::io {
-	export using failure = timeout | interrupted  | permission_denied;
+	export using failure = timeout | interrupted | permission_denied;
 
 	export template<writer_t>
 	concept writer {

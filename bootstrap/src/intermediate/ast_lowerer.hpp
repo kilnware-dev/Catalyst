@@ -87,6 +87,9 @@ private:
     core::Result<void> lower_while_statement(FunctionBuild& build, frontend::ast::Statement::ID statement);
     core::Result<void> lower_object_construction(FunctionBuild& build,
         const frontend::ast::decl::Variable& variable, Type type, SourceSpan span);
+    core::Result<Value::ID> emit_constructor_call(FunctionBuild& build,
+        const frontend::ast::decl::Function& constructor, TypeSubstitution substitution,
+        Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span);
     core::Result<Value::ID> lower_class_constructor_call(FunctionBuild& build,
         const frontend::ast::expr::Call& call, SourceSpan span);
     core::Result<Value::ID> lower_member_call(FunctionBuild& build,
@@ -112,12 +115,15 @@ private:
                                              Type expected = Type{});
     core::Result<std::optional<Value::ID>> lower_class_subscript(FunctionBuild& build, frontend::ast::Expression::ID expression);
     core::Result<LValue> lower_lvalue(FunctionBuild& build, frontend::ast::Expression::ID expression);
+    SourceSpan type_definition(Type type) const;
+    void describe_local(LocalBinding& binding, SourceSpan span, core::SemanticKind kind);
     core::Result<Value::ID> allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                            Value::ID initial_value, SourceSpan span);
     struct CallArgument {
         frontend::ast::Expression::ID expression;
         LValue location;
         bool marked{};
+        bool consuming{};
         IdentifierTable::Symbol function_name;
     };
     core::Result<CallArgument> inspect_argument(FunctionBuild& build, frontend::ast::Expression::ID expression);

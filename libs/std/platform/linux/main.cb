@@ -1,7 +1,14 @@
 include "io/main.cb";
 include "memory.cb";
+include "window.cb";
 
 module std_platform {
+    module os {
+        import "window.cb";
+    }
+    module application {
+        import "window.cb";
+    }
     module memory {
         import "memory.cb";
     }

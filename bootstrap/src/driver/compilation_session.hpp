@@ -71,6 +71,8 @@ struct ProjectSettings {
     std::vector<std::filesystem::path> native_links;
     std::filesystem::path foreign_link;
     std::filesystem::path foreign_runtime;
+    std::map<std::string, frontend::library::ProjectSource> editor_projects;
+    bool editor_only{};
     static constexpr unsigned grammar_schema = 1;
 };
 
@@ -82,6 +84,8 @@ struct CompileRequest {
     std::filesystem::path output;
     std::stop_token cancellation;
     bool validate_intermediate{};
+    bool semantic_highlighting{};
+    frontend::SourceFileTable::LexicalCaches* lexical_caches{};
 };
 
 struct CompilationResult {
@@ -89,6 +93,10 @@ struct CompilationResult {
     CompilationStatus status{CompilationStatus::input_error};
     std::vector<DocumentSnapshot> inputs;
     std::optional<ProjectSettings> settings;
+    std::map<std::filesystem::path, std::vector<core::SemanticHighlight>> semantic;
+    struct Location { std::filesystem::path path; usize offset{}, length{}; };
+    struct Navigation { usize offset{}, length{}; std::optional<Location> definition, type_definition; bool allow_type_fallback{}; };
+    std::map<std::filesystem::path, std::vector<Navigation>> navigation;
     std::string diagnostics;
     std::string message;
     std::optional<std::filesystem::path> artifact;

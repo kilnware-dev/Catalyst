@@ -8,6 +8,7 @@ namespace frontend::ast::stmt {
 
 struct Discard {
     frontend::ast::Expression::ID expression;
+    bool abandon{};
 
     static void register_grammar(frontend::grammar::Grammar& grammar);
 };

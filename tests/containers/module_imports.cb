@@ -6,8 +6,15 @@ import <std::string>;
 import <std::vector>;
 import <std::numbers>;
 import <std::io>;
+import <std::application>;
+import <std::os>;
 
 fn main() -> i32 {
     std::io::file file;
+    mut std::os::event_queue queue;
+    mut std::window window;
+    @window.open(@queue, "Invalid", 0, 0);
+    if (window.alive()) { return 1; }
+    @window.close();
     return 0;
 }

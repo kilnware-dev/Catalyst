@@ -3,6 +3,7 @@
 #include "core/identifier_table.hpp"
 #include "frontend/ast/expr/expression.hpp"
 #include "frontend/ast/type/type.hpp"
+#include "frontend/ast/stmt/statement.hpp"
 
 #include <vector>
 
@@ -10,7 +11,7 @@ namespace frontend::ast::expr {
 
 struct ResultDispatch {
     enum Kind : u08 { Alternative, Branches };
-    enum Action : u08 { Yield, Raise, Return };
+    enum Action : u08 { Yield, Raise, Return, Compound };
 
     struct Branch {
         Type::ID type;
@@ -18,6 +19,7 @@ struct ResultDispatch {
         Expression::ID expression;
         SourceSpan span;
         Action action{Yield};
+        Statement::ID statement;
     };
 
     Kind kind{Alternative};

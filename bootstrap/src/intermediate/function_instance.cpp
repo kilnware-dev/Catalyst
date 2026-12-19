@@ -163,11 +163,13 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
                 Type designated = *parameter_type;
                 --designated.pointer_depth;
                 designated.reference_access = 0;
-                build.scopes.back().push_back(LocalBinding{parameter_name, {}, value, designated, false, true, parameter_type->reference_access == 1});
+                build.scopes.back().push_back(LocalBinding{parameter_name, {}, value, designated, false, parameter_type->reference_access != 3, parameter_type->reference_access == 1});
             } else {
                 auto local = allocate_local(build, parameter_name, *parameter_type, value, declaration.span);
                 if (!local) return std::unexpected(local.error());
             }
+            build.scopes.back().back().parameter = true;
+            describe_local(build.scopes.back().back(), declaration.span, core::SemanticKind::parameter);
         }
     }
 
@@ -203,6 +205,7 @@ core::Result<void> ast_lowerer::lower_instance(InstanceRequest::ID request) {
             store.span = field.span;
             store.arguments = {location->address, *value};
             append_instruction(build, std::move(store));
+            build.constructed_members.push_back({field.type, location->address});
         }
     }
 

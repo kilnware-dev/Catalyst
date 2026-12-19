@@ -97,6 +97,17 @@ namespace core {
 
     enum class DiagnosticFormat { rich, compact, plain, json };
     enum class SyntaxHighlightStyle { keyword, function_keyword, return_keyword, type_name, literal, identifier };
+    // Stable compiler-facing token categories; the LSP owns their wire encoding.
+    enum class SemanticKind { keyword, type, class_name, function, method, variable, parameter,
+                              property, namespace_name, enum_name, enum_member, type_parameter,
+                              string, number, comment, operator_token, control_keyword };
+    struct SemanticHighlight {
+        usize offset, length;
+        SemanticKind kind;
+        bool declaration{};
+        SourceSpan definition{}, type_definition{};
+        bool conflicting_definition{}, conflicting_type{};
+    };
     enum class DiagnosticColorDepth { none, ansi16, ansi256, truecolor };
 
     struct SyntaxHighlight {

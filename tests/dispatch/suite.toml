@@ -13,3 +13,8 @@ run = { exit = 0, stdout = "second\nfirst\n" }
 [fallible_move_rejected]
 source = "fallible_move_rejected.cb"
 reject = "CAT1006"
+
+
+[typed_construction]
+source = "typed_construction.cb"
+run = { exit = 0, stdout = "second\nfirst\nhandler\n" }

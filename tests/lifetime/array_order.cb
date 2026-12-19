@@ -9,7 +9,7 @@ class Element {
     }
 }
 fn main() -> i32 {
-    mut Element items[3];
+    mut Element[3] items;
     items[0].id = 1;
     items[1].id = 2;
     items[2].id = 3;

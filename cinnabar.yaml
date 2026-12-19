@@ -44,7 +44,6 @@ providers:
 frontends:
   .c: clang
   .cpp: clang++
-
 targets:
   clib:
     type: interface
@@ -56,6 +55,13 @@ targets:
     type: static
     entry: libs/std/main.cb
 
+
+  # amalgam:
+  #   type: static
+  #   entry: libs/amalgam/main.cb
+  window_example:
+    type: executable
+    entry: examples/window/main.cb
 
   crucible:
     type: executable

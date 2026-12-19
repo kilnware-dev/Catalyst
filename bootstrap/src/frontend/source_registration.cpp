@@ -55,7 +55,8 @@ bool file_import_string(const SourceFile& file, usize keyword, usize& literal, b
 
 std::vector<std::filesystem::path> source_path_candidates(const SourceFile& containing, std::string_view spelling,
                                                           std::span<const std::filesystem::path> source_paths) {
-    const std::filesystem::path requested{std::string(spelling)};
+    const std::filesystem::path requested{std::u8string(
+        reinterpret_cast<const char8_t*>(spelling.data()), spelling.size())};
     if (requested.is_absolute()) {
         return {requested};
     }
@@ -160,6 +161,50 @@ std::vector<SourceFile::ID> visible_source_files_at(const SourceFileTable& sourc
     for(const auto& edge:file.module_imports)if(edge.offset<=offset)lookup.module(edge.name,file.library_owner);
     return std::move(lookup.files);
 }
+SourceFile::EditorLocation module_declaration_location(const SourceFile& file,
+    const SourceFile::ModuleDefinition& module) {
+    auto token = std::lower_bound(file.tokens.begin(), file.tokens.end(), module.offset,
+        [](const Token& token, usize offset) { return token.offset < offset; });
+    if (token == file.tokens.end() || token->kind != Token::Kind::kw_module ||
+        ++token == file.tokens.end() || token->kind != Token::Kind::identifier) return {};
+    return {file.navigation_path(), token->offset, token->length};
+}
+
+std::optional<SourceFile::EditorLocation> directive_destination(const SourceFileTable& sources,
+    const SourceFile& file, const SourceFile::Directive& directive) {
+    using Kind = SourceFile::Directive::Kind;
+    if (directive.kind == Kind::file) {
+        if (!directive.destination.path.empty()) return directive.destination;
+        return {};
+    }
+    if (directive.kind == Kind::library) {
+        auto found = sources.library_navigation_paths.find(directive.name);
+        if (found != sources.library_navigation_paths.end()) return SourceFile::EditorLocation {found->second};
+        return {};
+    }
+    if (module_count(sources, directive.name, file.library_owner) != 1) return {};
+    const auto* locations = &sources.library_module_locations;
+    if (file.library_owner.empty()) {
+        for (const auto& source : sources.all()) {
+            for (const auto& module : source->modules) {
+                if (module.name == directive.name) {
+                    auto location = module_declaration_location(*source, module);
+                    if (!location.path.empty()) return location;
+                    return {};
+                }
+            }
+        }
+    } else {
+        const auto scope = sources.library_scope_locations.find(file.library_owner);
+        if (scope == sources.library_scope_locations.end()) return {};
+        locations = &scope->second;
+    }
+    const auto found = locations->find(directive.name);
+    if (found != locations->end() && found->second.size() == 1 && !found->second.front().path.empty())
+        return found->second.front();
+    return {};
+}
+
 void validate_module_imports(const SourceFileTable& sources,core::Diagnostics& diagnostics) {
     for(const auto& src:sources.all()) {
         auto check=[&](const SourceFile::ModuleImport& edge){
@@ -178,11 +223,21 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
         return;
     }
 
+    using Kind = SourceFile::Directive::Kind;
+    const auto record = [&](SourceFile& file, Kind kind, usize first, usize last,
+                            std::string name = {}, SourceFile::EditorLocation destination = {}) {
+        if (!sources.collect_semantic) return;
+        const auto offset = file.tokens[first].offset;
+        const auto& end = file.tokens[last];
+        file.directives.push_back({kind, offset, end.offset + end.length - offset,
+                                   std::move(name), std::move(destination)});
+    };
     // Registration is an idempotent graph walk: adding a file already in the
     // table does not enqueue a second copy, so include cycles terminate.
     for (usize file_index = 0; file_index < sources.size(); ++file_index) {
         const SourceFile::ID file_id{static_cast<u32>(file_index + 1)};
-        const SourceFile& file = sources.get(file_id);
+        SourceFile& file = sources.get(file_id);
+        file.directives.clear();
         for (usize index = 0; index < file.tokens.size(); ++index) {
             if (file.tokens[index].kind != Token::Kind::kw_include) {
                 continue;
@@ -205,7 +260,9 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                 }
                 if(resolved.extension()!=".cb"&&!sources.has_foreign_frontend(resolved)){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{file.tokens[literal_index].offset,file.tokens[literal_index].length,file.id},"no frontend configured for "+resolved.extension().string()+" files");continue;}
                 try {
-                    sources.load(resolved);
+                    const auto included = sources.load(resolved);
+                    record(file, Kind::file, index, literal_index + 1, {},
+                           {sources.get(included).canonical_path});
                 } catch (const std::filesystem::filesystem_error&) {
                     add_missing_source_error(diagnostics, file, file.tokens[literal_index], path, "included");
                 }
@@ -218,6 +275,7 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                 file.tokens[literal_index + 3].kind == Token::Kind::punc_semicolon) {
                 const std::string name{sources.identifier_table().find(file.tokens[literal_index + 1].text)};
                 sources.add_library_dependency(name);
+                record(file, Kind::library, index, literal_index + 3, name);
                 index = literal_index + 3;
             }
         }
@@ -273,6 +331,7 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
                     }
                     if(end+1<file.tokens.size()&&file.tokens[end].kind==Token::Kind::punc_rchevron&&file.tokens[end+1].kind==Token::Kind::punc_semicolon){
                         auto& imports=active?active->modules:file.module_imports;
+                        record(file, Kind::module, index, end + 1, name);
                         imports.push_back({std::move(name),file.tokens[index].offset,import_index!=index});
                         index=end+1;
                     }
@@ -296,6 +355,7 @@ void register_source_closure(SourceFileTable& sources, SourceFile::ID entry, std
             if(sources.get(*imported).foreign_source){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{file.tokens[literal_index].offset,file.tokens[literal_index].length,file.id},"foreign source provides no Cinnabar declarations; use an extern C binding");continue;}
             auto& imports=active?active->imports:file.imports;
             imports.push_back(SourceFile::Import{*imported, file.tokens[index].offset, exported});
+            record(file, Kind::file, index, literal_index + 1, {}, {sources.get(*imported).canonical_path});
             index = literal_index + 1;
         }
     }

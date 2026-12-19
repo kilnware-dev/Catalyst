@@ -64,6 +64,36 @@ class RunnerTests(unittest.TestCase):
             run.run_case(Path("compiler"), case, self.root, 1)
             self.assertEqual(execute.call_args.args[3], b"check program\nexit\n")
 
+    def test_project_library_contracts(self):
+        for source, expected in (("include <clib>;", {"clib"}),
+                                 ("include <std>;", {"std", "clib"} | ({"windows"} if run.os.name == "nt" else set())),
+                                 ("include <amalgam>;", {"amalgam", "std", "clib"} | ({"windows"} if run.os.name == "nt" else set()))):
+            with self.subTest(source=source):
+                self.source.write_text(source, encoding="utf-8")
+                result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+                with patch.object(run, "execute", return_value=result):
+                    run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
+                manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+                targets = manifest.split("\ntargets:\n", 1)[1]
+                for name in ("clib", "std", "windows", "amalgam"):
+                    self.assertEqual(f"  {name}:\n" in targets, name in expected)
+                self.assertIn("  clib:\n    type: interface\n", manifest)
+
+    def test_manifest_semantic_platform_types(self):
+        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: constraints", b"")
+        with patch.object(run, "execute", return_value=result):
+            run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
+        manifest = (self.root / "cinnabar.yaml").read_text(encoding="utf-8")
+        platforms = manifest.split("\nplatforms:\n", 1)[1].split("\ntargets:\n", 1)[0]
+        self.assertIn("  host:\n    triple: host\n    inherit-target-types: true", platforms)
+        self.assertIn("  windows:\n    triple: x86_64-pc-windows-msvc\n    types:\n      - std::platform::Windows", platforms)
+        self.assertIn("  linux:\n    triple: x86_64-unknown-linux-gnu\n    types:\n      - std::platform::Linux", platforms)
+
+    def test_dependency_failure_cannot_satisfy_rejection(self):
+        result = subprocess.CompletedProcess([], 0, b"Build failed\nerror CAT1009: dependency\n[startup] Opening default target program\nBuild failed", b"")
+        with patch.object(run, "execute", return_value=result), self.assertRaisesRegex(run.TestError, "library startup failed"):
+            run.run_case(Path("compiler"), ("test", self.source, "reject", "CAT1009"), self.root, 1)
+
     def test_run_checks_exit_and_output(self):
         case = ("test", self.source, "run", {"exit": 42, "stdout": "hello\n"})
         def execute(command, cwd, timeout, commands=None):

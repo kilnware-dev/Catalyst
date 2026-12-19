@@ -136,6 +136,11 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
 
     if (!*result) return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "dispatch operand has no result"});
     const bool failure = build.raised_outcomes.erase(*result) != 0;
+    std::optional<FunctionBuild::ConstructorOutcome> construction;
+    if (auto found = build.constructor_outcomes.find(*result); found != build.constructor_outcomes.end()) {
+        construction = found->second;
+        build.constructor_outcomes.erase(found);
+    }
     const Type source_type = build.value_types.at(*result);
     const ClassDefinition* source_definition = program.find(source_type.class_type);
     if (source_type.pointer_depth != 0 || source_definition == nullptr || !source_definition->result_type) {
@@ -323,16 +328,30 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
             } else {
                 build.scopes.back().push_back(LocalBinding{branch_syntax.name, *payload, {}, payload_type, false, true});
             }
+            describe_local(build.scopes.back().back(), branch_syntax.span, core::SemanticKind::variable);
         }
 
-        if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Return) {
+        if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Compound) {
+            auto lowered = lower_statement(build, branch_syntax.statement);
+            if (!lowered) return std::unexpected(lowered.error());
+            auto& terminator = build.function.blocks.at(build.current_block.index()).terminator;
+            if (terminator.kind == Function::BasicBlock::Terminator::Kind::None) {
+                if (construction)
+                    return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, branch_syntax.span,
+                        "construction failure recovery requires a value-yield merge; use return or raise"});
+                reaches_continuation = true;
+                terminator.kind = Function::BasicBlock::Terminator::Kind::Branch;
+                terminator.target = continuation;
+                terminator.span = branch_syntax.span;
+            }
+        } else if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Return) {
             auto returned = lower_return(build, branch_syntax.expression, branch_syntax.span);
             if (!returned) return std::unexpected(returned.error());
         } else if (branch_syntax.action == frontend::ast::expr::ResultDispatch::Raise) {
             auto raised = lower_raise(build, branch_syntax.expression, branch_syntax.span);
             if (!raised) return std::unexpected(raised.error());
         } else {
-            if (branch_syntax.expression.kind || (failure && !is_void_type(alternatives.front()))) {
+            if (construction || branch_syntax.expression.kind || (failure && !is_void_type(alternatives.front()))) {
                 return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, branch_syntax.span,
                     "dispatch yield values require a merge value; only yield of void is supported"});
             }
@@ -354,6 +373,20 @@ core::Result<Value::ID> ast_lowerer::lower_result_dispatch(FunctionBuild& build,
         auto& terminator = build.function.blocks.at(continuation.index()).terminator;
         terminator.kind = Function::BasicBlock::Terminator::Kind::Unreachable;
         terminator.span = span;
+    }
+    if (construction) {
+        // Only the success branch can reach here: recovery-yield is rejected
+        // above rather than exposing storage whose construction failed.
+        if (construction->placement) return construction->address;
+        const auto value = make_value(build, construction->type, span);
+        Function::Instruction load{};
+        load.kind = Function::Instruction::Kind::Load;
+        load.result = value;
+        load.type = construction->type;
+        load.span = span;
+        load.arguments = {construction->address};
+        append_instruction(build, std::move(load));
+        return value;
     }
     if (failure) return lower_result_payload(build, *result, source_type, 0, span);
     return Value::ID{};

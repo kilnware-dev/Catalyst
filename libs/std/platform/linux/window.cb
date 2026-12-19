@@ -1,0 +1,159 @@
+include <X11>;
+
+namespace std {
+    // Xlib ABI for the x86_64 Linux target. XEvent is 24 native longs.
+    class x11_event {
+        i32 type;
+        i32 padding;
+        u64 serial;
+        i32 send_event;
+        i32 padding2;
+        mut void* display;
+        u64 window_id;
+        u64 message_type;
+        i32 format;
+        i32 padding3;
+        u64 data0;
+        u64 reserved1;
+        u64 reserved2;
+        u64 reserved3;
+        u64 reserved4;
+        u64 reserved5;
+        u64 reserved6;
+        u64 reserved7;
+        u64 reserved8;
+        u64 reserved9;
+        u64 reserved10;
+        u64 reserved11;
+        u64 reserved12;
+        u64 reserved13;
+        u64 reserved14;
+        u64 reserved15;
+        u64 reserved16;
+    }
+    extern "C" fn XOpenDisplay(char* name) -> mut void*;
+    extern "C" fn XCloseDisplay(mut void* display) -> discard i32;
+    extern "C" fn XDefaultRootWindow(mut void* display) -> u64;
+    extern "C" fn XCreateSimpleWindow(mut void* display, u64 parent, i32 x, i32 y,
+        u32 width, u32 height, u32 border, u64 border_color, u64 background) -> u64;
+    extern "C" fn XStoreName(mut void* display, u64 window_id, char* title) -> discard i32;
+    extern "C" fn XSelectInput(mut void* display, u64 window_id, i64 mask) -> discard i32;
+    extern "C" fn XInternAtom(mut void* display, char* name, i32 only_if_exists) -> u64;
+    extern "C" fn XSetWMProtocols(mut void* display, u64 window_id, u64* protocols, i32 count) -> i32;
+    extern "C" fn XMapWindow(mut void* display, u64 window_id) -> discard i32;
+    extern "C" fn XUnmapWindow(mut void* display, u64 window_id) -> discard i32;
+    extern "C" fn XResizeWindow(mut void* display, u64 window_id, u32 width, u32 height) -> discard i32;
+    extern "C" fn XDestroyWindow(mut void* display, u64 window_id) -> discard i32;
+    extern "C" fn XFlush(mut void* display) -> discard i32;
+    extern "C" fn XPending(mut void* display) -> i32;
+    extern "C" fn XNextEvent(mut void* display, mut x11_event* event) -> discard i32;
+
+}
+
+namespace std::os {
+    export class event {
+        bool quit;
+        // Platform event metadata; no window ownership.
+        i32 kind;
+        u64 destination;
+        u64 message_type;
+        i32 format;
+        u64 data;
+    }
+    export class event_queue {
+        fn event_queue(mut this) {}
+        fn event_queue(mut this, event_queue& other) = delete;
+        fn operator=(mut this, event_queue& other) = delete;
+        fn ~event_queue(this) {
+            if (this.connection != nullptr) { std::XCloseDisplay(this.connection); }
+        }
+        fn connect(mut this) -> bool {
+            if (this.connection == nullptr) { this.connection = std::XOpenDisplay(nullptr); }
+            return this.connection != nullptr;
+        }
+        // Xlib connection is owned by this queue, not by individual windows.
+        mut void* connection;
+    }
+    export fn poll_event(mut event_queue& queue, mut event& result) -> bool {
+        if (queue.connection == nullptr) { return false; }
+        if (std::XPending(queue.connection) <= 0) { return false; }
+        std::x11_event native;
+        std::XNextEvent(queue.connection, &native);
+        result.quit = false;
+        result.kind = native.type;
+        result.destination = native.window_id;
+        result.message_type = native.message_type;
+        result.format = native.format;
+        result.data = native.data0;
+        return true;
+    }
+}
+
+namespace std {
+    export class window {
+        fn window(mut this) {}
+        fn open(mut this, mut os::event_queue& queue, char* title, i32 width, i32 height) {
+            @this.close();
+            if (width <= 0) { return; }
+            if (height <= 0) { return; }
+            if (@queue.connect() == false) { return; }
+            this.display = queue.connection;
+            this.handle = XCreateSimpleWindow(this.display, XDefaultRootWindow(this.display),
+                100, 100, (u32)width, (u32)height, 0, 0, 0xFFFFFF);
+            if (this.handle == 0) { @this.close(); return; }
+            XStoreName(this.display, this.handle, title);
+            XSelectInput(this.display, this.handle, 0x20000);
+            this.protocols = XInternAtom(this.display, "WM_PROTOCOLS", 0);
+            this.delete_window = XInternAtom(this.display, "WM_DELETE_WINDOW", 0);
+            u64 protocol = this.delete_window;
+            if (XSetWMProtocols(this.display, this.handle, &protocol, 1) == 0) { @this.close(); return; }
+            XFlush(this.display);
+        }
+        fn window(mut this, window& other) = delete;
+        fn operator=(mut this, window& other) = delete;
+        fn ~window(this) { @this.close(); }
+        fn alive(this) -> bool { if (this.display == nullptr) { return false; } return this.handle != 0; }
+        fn show(mut this) {
+            if (this.alive()) { XMapWindow(this.display, this.handle); XFlush(this.display); }
+        }
+        fn hide(mut this) {
+            if (this.alive()) { XUnmapWindow(this.display, this.handle); XFlush(this.display); }
+        }
+        fn resize(mut this, i32 width, i32 height) -> bool {
+            if (this.alive() == false) { return false; }
+            if (width <= 0) { return false; }
+            if (height <= 0) { return false; }
+            XResizeWindow(this.display, this.handle, (u32)width, (u32)height);
+            XFlush(this.display);
+            return true;
+        }
+        fn close(mut this) {
+            if (this.display != nullptr) {
+                if (this.handle != 0) { XDestroyWindow(this.display, this.handle); }
+                XFlush(this.display);
+            }
+            this.handle = 0;
+            this.display = nullptr;
+        }
+        fn dispatch(mut this, os::event& event) {
+            if (this.alive() == false) { return; }
+            if (event.kind == 33) {
+                if (event.destination != this.handle) { return; }
+                if (event.message_type != this.protocols) { return; }
+                if (event.format != 32) { return; }
+                if (event.data != this.delete_window) { return; }
+                @this.close();
+            }
+            if (event.kind == 17) {
+                if (event.message_type != this.handle) { return; }
+                this.handle = 0;
+                @this.close();
+            }
+        }
+      private:
+        mut void* display;
+        u64 handle;
+        u64 protocols;
+        u64 delete_window;
+    }
+}

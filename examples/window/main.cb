@@ -1,44 +1,7 @@
-include <windows>;
-import <windows>;
-
-extern "system" fn window_proc(win32::HWND window, win32::WindowMessage message,
-    win32::WPARAM wParam, win32::LPARAM lParam) -> win32::LRESULT {
-    if (message == win32::WindowMessage::DESTROY) {
-        win32::PostQuitMessage(0);
-        return 0;
-    }
-    return win32::DefWindowProcW(window, message, wParam, lParam);
-}
+include <std>;
+import <std::application>;
+import <std::os>;
 
 fn main() -> i32 {
-    win32::HINSTANCE instance = win32::GetModuleHandleW(nullptr);
-    if (instance == nullptr) { return 1; }
-    win32::LPCWSTR name = L"CinnabarWindow";
-    win32::WNDCLASSW wc;
-    wc.style = win32::ClassStyle::NONE;
-    wc.lpfnWndProc = &window_proc;
-    wc.hInstance = instance;
-    wc.lpszClassName = name;
-    if ((u16)win32::RegisterClassW(&wc) == 0) { return 2; }
-    win32::HWND window = win32::CreateWindowExW(win32::ExtendedWindowStyle::NONE, name, L"Cinnabar", win32::WindowStyle::OVERLAPPEDWINDOW,
-        100, 100, 800, 600, nullptr, nullptr, instance, nullptr);
-    if (window == nullptr) {
-        discard win32::UnregisterClassW(name, instance);
-        return 3;
-    }
-    win32::ShowWindow(window, win32::ShowCommand::SHOW);
-    win32::MSG message;
-    while (true) {
-        i32 status = (i32)win32::GetMessageW(&message, nullptr, (win32::UINT)0, (win32::UINT)0);
-        if (status == -1) {
-            discard win32::DestroyWindow(window);
-            discard win32::UnregisterClassW(name, instance);
-            return 4;
-        }
-        if (status == 0) { break; }
-        win32::TranslateMessage(&message);
-        win32::DispatchMessageW(&message);
-    }
-    discard win32::UnregisterClassW(name, instance);
     return 0;
 }

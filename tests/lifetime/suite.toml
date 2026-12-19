@@ -29,3 +29,7 @@ run = { exit = 0, stdout = "abandoned\ndestroy\nfirst done\ndestroy\n" }
 [member_relocation]
 source = "member_relocation.cb"
 run = { exit = 0, stdout = "move\ndestroy\nrestored\ndestroy\n" }
+
+[abandon_non_reference]
+source = "abandon_non_reference.cb"
+reject = "CAT1006"

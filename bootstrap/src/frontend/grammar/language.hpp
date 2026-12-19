@@ -5,6 +5,13 @@
 namespace frontend::grammar {
 
 struct language_rules {
+    static Rule::ID logical_or_expression() { return Rule::ID{95}; }
+    static Rule::ID logical_and_expression() { return Rule::ID{96}; }
+    static Rule::ID bitwise_or_expression() { return Rule::ID{97}; }
+    static Rule::ID bitwise_xor_expression() { return Rule::ID{98}; }
+    static Rule::ID bitwise_and_expression() { return Rule::ID{99}; }
+    static Rule::ID shift_expression() { return Rule::ID{100}; }
+
     static Rule::ID named_concept() { return Rule::ID{89}; }
     static Rule::ID entity_requirements() { return Rule::ID{90}; }
     static Rule::ID guarded_function() { return Rule::ID{91}; }

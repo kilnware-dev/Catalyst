@@ -5,7 +5,7 @@ class Item {
 }
 
 fn main() -> i32 {
-    Item items[2];
+    Item[2] items;
     Item* first = &items[0];
     Item* second = &items[1];
     abandon $items;

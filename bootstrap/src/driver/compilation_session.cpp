@@ -11,6 +11,9 @@
 #include <algorithm>
 #include <set>
 #include <vector>
+#include <atomic>
+#include <exception>
+#include <thread>
 
 void CompilationPhaseTimings::print_phase(std::ostream& output, const char* name,
                                           std::chrono::nanoseconds duration) const {
@@ -201,6 +204,8 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         return contents;
     };
     frontend::SourceFileTable sources{interner,reader,project->frontends,project->defines};
+    sources.collect_semantic = request.semantic_highlighting;
+    sources.lexical_caches = request.lexical_caches;
     const auto finish = [&](CompilationStatus status) -> CompilationResult {
         result.status = status;
         phase_timings.files_lexed = sources.lexed_files();
@@ -209,6 +214,40 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         phase_timings.interner_symbols = interner.size();
         phase_timings.interner_bytes = interner.storage_bytes();
         if (status != CompilationStatus::cancelled) {
+            if (request.semantic_highlighting) {
+                std::map<std::filesystem::path, usize> projected_sources;
+                for (const auto& file : sources.all())
+                    if (!file->editor_source_path.empty()) ++projected_sources[file->editor_source_path];
+                for (const auto& file : sources.all()) {
+                    const auto path = file->navigation_path();
+                    if (path.empty()) continue; // Binary interfaces have no editor source file.
+                    // Do not mix editor marks from multiple compilation environments.
+                    // A directly registered source always keeps its own environment.
+                    if (path != file->canonical_path && (sources.find(path) || projected_sources[path] != 1)) continue;
+                    auto& marks = result.semantic[path];
+                    for (const auto& directive : file->directives) {
+                        auto target = frontend::directive_destination(sources, *file, directive);
+                        if (!target) continue;
+                        result.navigation[path].push_back({directive.offset, directive.length,
+                            CompilationResult::Location {target->path, target->offset, target->length}, {}, false});
+                    }
+                    const auto location = [&](SourceSpan span) -> std::optional<CompilationResult::Location> {
+                        if (!sources.contains(span.file)) return {};
+                        auto destination = sources.get(span.file).navigation_path();
+                        if (destination.empty()) return {};
+                        return CompilationResult::Location {std::move(destination), span.offset, span.length};
+                    };
+                    for (const auto& [offset, mark] : file->semantic) {
+                        auto highlight = mark;
+                        highlight.definition = {}; highlight.type_definition = {};
+                        marks.push_back(highlight);
+                        auto definition = location(mark.definition), type = location(mark.type_definition);
+                        if (definition || type) result.navigation[path].push_back(
+                            {offset, mark.length, std::move(definition), std::move(type),
+                             !mark.conflicting_definition && (mark.declaration || mark.kind == core::SemanticKind::class_name)});
+                    }
+                }
+            }
             result.inputs = documents.commit(std::move(capture));
             result.revision = documents.revision();
             if (diagnostics.has_errors() || diagnostics.has_warnings() || diagnostics.has_information())
@@ -262,6 +301,14 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         for(const auto& path:project->include_paths)collect(collect,path,true);
     }catch(const std::exception& e){result.message=e.what();return finish(CompilationStatus::input_error);}
     frontend::library::Search search{project->library_paths,project->provider_paths,project->providers,project->project_libraries,project->project_contracts,project->library_name,project->defines};
+    // Never use source-only interfaces to produce a native artifact.
+    search.editor_only = project->editor_only && request.semantic_highlighting && !request.artifact;
+    if (search.editor_only) {
+        search.editor_projects = project->editor_projects;
+        search.read_directory = [&](const std::filesystem::path& path) {
+            return documents.read_directory(capture, path);
+        };
+    }
     try {
     frontend::register_source_closure(sources, source_id, project->source_paths, diagnostics);
     if(!diagnostics.has_errors()){auto discovered=frontend::library::discover_sources(search,reader,sources,source_id,project->source_paths,diagnostics);if(!discovered)diagnostics.errors.push_back(discovered.error());}
@@ -269,7 +316,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     phase_timings.source_registration = std::chrono::steady_clock::now() - registration_started
         - (sources.lexing_duration() - pre_registration_lex) - (phase_timings.input_read - pre_registration_input);
     if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
-    if (diagnostics.has_errors()) return finish(CompilationStatus::diagnostics_error);
+    if (diagnostics.has_errors() && !request.semantic_highlighting) return finish(CompilationStatus::diagnostics_error);
 
     if (!grammar) {
         const auto started = std::chrono::steady_clock::now();
@@ -282,21 +329,56 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
     for (const auto& link : project->native_links) {
         for (const auto& [name, directory] : project->project_libraries) {
             if (frontend::SourceFileTable::canonicalize(link.parent_path()) != frontend::SourceFileTable::canonicalize(directory)) continue;
-            if (reader(directory / (name + ".cbi"))) sources.add_library_dependency(name);
+            if (search.editor_projects.contains(name) || reader(directory / (name + ".cbi")))
+                sources.add_library_dependency(name);
         }
     }
     auto libraries=frontend::library::load(search,reader,sources,context,intermediate_program);
     if(!libraries){diagnostics.errors.push_back(libraries.error());return finish(CompilationStatus::diagnostics_error);}
     frontend::ast::ast_builder builder(context, sources, diagnostics);
     std::vector<std::pair<frontend::SourceFile::ID, frontend::parse_result>> parsed_files;
-    for (const auto& file_entry : sources.all()) {
+    std::vector<const frontend::SourceFile*> parse_inputs;
+    for (const auto& file : sources.all())
+        if (!file->interface_only && !file->foreign_source) parse_inputs.push_back(file.get());
+
+    // Parser engines own their worklists, forests and statistics. The grammar
+    // and token buffers are immutable here. Join all engines before entering
+    // the environment-indexing/AST phase, which mutates the shared interner.
+    std::vector<std::optional<frontend::parse_result>> parallel_results;
+    if (request.semantic_highlighting && parse_inputs.size() > 1) {
+        const auto started = std::chrono::steady_clock::now();
+        parallel_results.resize(parse_inputs.size());
+        std::vector<std::exception_ptr> failures(parse_inputs.size());
+        std::atomic<usize> next_file{};
+        const auto count = std::min<usize>({parse_inputs.size(), 4, std::max(1u, std::thread::hardware_concurrency())});
+        std::vector<std::jthread> workers;
+        workers.reserve(count);
+        for (usize worker = 0; worker < count; ++worker) {
+            workers.emplace_back([&] {
+                while (!request.cancellation.stop_requested()) {
+                    auto index = next_file.fetch_add(1, std::memory_order_relaxed);
+                    if (index >= parse_inputs.size()) break;
+                    try {
+                        parallel_results[index].emplace(parser.parse_complete(
+                            frontend::grammar::language_rules::translation_unit(), parse_inputs[index]->tokens));
+                    } catch (...) { failures[index] = std::current_exception(); }
+                }
+            });
+        }
+        for (auto& worker : workers) worker.join();
+        phase_timings.parsing += std::chrono::steady_clock::now() - started;
         if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
-        if(file_entry->interface_only||file_entry->foreign_source)continue;
+        for (const auto& failure : failures) if (failure) std::rethrow_exception(failure);
+    }
+    for (usize index = 0; index < parse_inputs.size(); ++index) {
+        if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
         ++phase_timings.files_parsed;
-        const frontend::SourceFile& source_file = *file_entry;
+        const frontend::SourceFile& source_file = *parse_inputs[index];
         const auto parsing_started = std::chrono::steady_clock::now();
-        auto parsed = parser.parse_complete(frontend::grammar::language_rules::translation_unit(), source_file.tokens);
-        phase_timings.parsing += std::chrono::steady_clock::now() - parsing_started;
+        auto parsed = parallel_results.empty()
+            ? parser.parse_complete(frontend::grammar::language_rules::translation_unit(), source_file.tokens)
+            : std::move(*parallel_results[index]);
+        if (parallel_results.empty()) phase_timings.parsing += std::chrono::steady_clock::now() - parsing_started;
         phase_timings.parser_statistics.tokens += parsed.statistics.tokens;
         phase_timings.parser_statistics.descriptors_created += parsed.statistics.descriptors_created;
         phase_timings.parser_statistics.descriptors_processed += parsed.statistics.descriptors_processed;
@@ -480,7 +562,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if (!indexed) diagnostics.errors.push_back(indexed.error());
         parsed_files.emplace_back(source_file.id, std::move(parsed));
     }
-    if (diagnostics.has_errors()) return finish(CompilationStatus::diagnostics_error);
+    if (diagnostics.has_errors() && !request.semantic_highlighting) return finish(CompilationStatus::diagnostics_error);
     for (auto& [file, parsed] : parsed_files) {
         if (request.cancellation.stop_requested()) return finish(CompilationStatus::cancelled);
         ++phase_timings.ast_files_built;
@@ -571,7 +653,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
 
     // Foreign bindings watch the native inputs during validation as well as
     // publication, so a package replacement invalidates the descriptor.
-    if(!project->foreign_link.empty()) {
+    if(!search.editor_only && !project->foreign_link.empty()) {
         if(!reader(project->foreign_link)||(!project->foreign_runtime.empty()&&!reader(project->foreign_runtime))) {
             diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{},"vcpkg native library or runtime file not found");
             return finish(CompilationStatus::diagnostics_error);
@@ -587,7 +669,7 @@ CompilationResult CompilationSession::compile(CompileRequest request) {
         if(request.artifact&&!project->external_frontends_authorized){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{0,0,file->id},"external frontend not authorized; use trust frontends in the live shell");return finish(CompilationStatus::diagnostics_error);}
         program->foreign_sources.push_back({file->canonical_path,file->contents,project->frontends.at(file->canonical_path.extension().string())});
     }
-    for(const auto& link:project->native_links){
+    if (!search.editor_only) for(const auto& link:project->native_links){
         if(!reader(link)){diagnostics.errors.emplace_back(core::ErrorCode::UnsupportedFeature,SourceSpan{},"explicit native link file not found: "+link.string());return finish(CompilationStatus::diagnostics_error);}
         if (std::find(program->native_links.begin(), program->native_links.end(), link) == program->native_links.end())
             program->native_links.push_back(link);

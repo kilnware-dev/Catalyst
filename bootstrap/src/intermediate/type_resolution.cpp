@@ -144,7 +144,9 @@ core::Result<Type> ast_lowerer::resolve_type(frontend::ast::Type::ID type, TypeS
     const auto* syntax = type_syntax(type);
     if (!syntax) return resolved;
     using K = frontend::Token::Kind;
-    if (syntax->reference_kind == K::punc_ampersand) {
+    if (syntax->reference_kind == K::punc_dollar) {
+        resolved->reference_access = 3;
+    } else if (syntax->reference_kind == K::punc_ampersand) {
         bool mut = syntax->qualifier == K::kw_mut;
         if (syntax->qualifier == K::kw_auto) {
             auto it = std::find_if(substitution.mutabilities.begin(), substitution.mutabilities.end(),
@@ -221,6 +223,9 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                 if (!substituted) {
                     return std::unexpected(substituted.error());
                 }
+                sources.mark(syntax.span, syntax.name, core::SemanticKind::type_parameter, false,
+                    sources.declaration_name(parameters[index].span, parameters[index].name, core::SemanticKind::type_parameter),
+                    type_definition(*substituted));
                 substituted->pointer_depth += syntax.pointer_depth;
                 return *substituted;
             }
@@ -282,6 +287,10 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
                     auto name = sources.identifier_table().intern("$result." + std::to_string(program.classes.size()));
                     return Type{program.register_result_type(std::move(parts), name), syntax.pointer_depth};
                 }
+                auto alias_name = sources.declaration_name(alias_match->span, alias_match->name, core::SemanticKind::type);
+                sources.mark_declared_type(alias_name, type_definition(*resolved));
+                sources.mark(syntax.span, syntax.name, core::SemanticKind::class_name, false,
+                    alias_name, type_definition(*resolved));
                 resolved->pointer_depth += syntax.pointer_depth;
                 return *resolved;
             }
@@ -292,6 +301,10 @@ core::Result<Type> ast_lowerer::resolve_storage_type(frontend::ast::Type::ID typ
             if (!selected) return std::unexpected(selected.error());
             const auto declaration_id = *selected;
             const auto& declaration = classes[declaration_id.index()];
+            const auto kind = declaration.enum_base == frontend::Token::Kind::none ? core::SemanticKind::class_name : core::SemanticKind::enum_name;
+            auto target = sources.declaration_name(declaration.span, declaration.name, kind);
+            if (!target.file) target = sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::class_name);
+            sources.mark(syntax.span, syntax.name, kind, false, target, target);
             const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
             std::vector<TemplateArgument> current_class_arguments;
             bool current_specialization = substitution.owner_class == declaration_id && syntax.template_arguments.empty();
@@ -399,14 +412,30 @@ core::Result<Type> ast_lowerer::resolve_function_result(const frontend::ast::dec
 core::Result<Type> ast_lowerer::resolve_transport(const frontend::ast::decl::Function& declaration,
     Type ordinary, TypeSubstitution substitution, SourceSpan span) {
     if (declaration.failure_types.empty()) return ordinary;
-    if (declaration.kind == frontend::ast::decl::Function::Kind::Constructor || declaration.external)
-        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span, "raised construction and foreign failures are not supported"});
+    if (!declaration.function_abi.empty())
+        return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+            "raised failures cannot be transported by a foreign ABI"});
+    // Native external linkage (including a CBI declaration) uses the same
+    // typed transport as a definition; external does not imply a foreign ABI.
     std::vector<Type> alternatives{ordinary};
     for (auto syntax : declaration.failure_types) {
         auto type = resolve_type(syntax, substitution, span);
         if (!type) return type;
         if (is_void_type(*type) || std::find(alternatives.begin() + 1, alternatives.end(), *type) != alternatives.end())
             return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "invalid or duplicate failure type"});
+        if (declaration.kind == frontend::ast::decl::Function::Kind::Constructor && !type->pointer_depth &&
+            builtin_kind(*type) == frontend::Token::Kind::none) {
+            auto complete = complete_class(*type, span);
+            if (!complete) return std::unexpected(complete.error());
+            const auto* payload = program.find(type->class_type);
+            // Empty marker types need no copy, move or destruction operation.
+            // Nontrivial payloads require the specification's owning temporary
+            // reference transport, not silent copying of their representation.
+            if (!payload || payload->incomplete || payload->result_type ||
+                payload->function_signature || !payload->fields.empty() || !payload->methods.empty())
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                    "constructor failure payload requires ownership-aware transport"});
+        }
         alternatives.push_back(*type);
     }
     // The transport wraps the entire ordinary result in slot zero. Call-site
@@ -508,6 +537,18 @@ Value::ID ast_lowerer::make_value(FunctionBuild& build, Type type, SourceSpan) {
     return value;
 }
 
+SourceSpan ast_lowerer::type_definition(Type type) const {
+    const auto* cls = program.find(type.class_type);
+    if (!cls || !cls->span.file || cls->result_type) return {};
+    auto name = sources.declaration_name(cls->span, cls->name, core::SemanticKind::class_name);
+    if (!name.file) name = sources.declaration_name(cls->span, cls->name, core::SemanticKind::enum_name);
+    return name;
+}
+void ast_lowerer::describe_local(LocalBinding& binding, SourceSpan span, core::SemanticKind kind) {
+    binding.declaration = sources.declaration_name(span, binding.name, kind);
+    sources.mark_declared_type(binding.declaration, type_definition(binding.type));
+}
+
 core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, IdentifierTable::Symbol name, Type type,
                                                     Value::ID initial_value, SourceSpan span) {
     if (type.pointer_depth == std::numeric_limits<u32>::max()) {
@@ -534,6 +575,7 @@ core::Result<Value::ID> ast_lowerer::allocate_local(FunctionBuild& build, Identi
     append_instruction(build, std::move(store));
 
     build.scopes.back().push_back(LocalBinding{name, initial_value, address, type});
+    describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
     return address;
 }
 
@@ -964,7 +1006,8 @@ core::Result<std::vector<CandidateMatch>> ast_lowerer::visible_candidates(
                     Type designated = *resolved_alias;
                     --designated.pointer_depth;
                     designated.reference_access = 0;
-                    if (designations[parameter_index].location.type != designated) viable = false;
+                    if (designations[parameter_index].location.type != designated ||
+                        ((resolved_alias->reference_access == 3) != designations[parameter_index].consuming)) viable = false;
                 } else if (argument_types[parameter_index] == Type{}) {
                     if (designations[parameter_index].function_name) {
                         const auto* def = program.find(resolved_alias->class_type);

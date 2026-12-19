@@ -66,6 +66,30 @@ namespace frontend {
         std::string library_owner;
         bool library_dynamic{};
         std::map<usize,std::string> library_symbols;
+        std::map<usize, core::SemanticHighlight> semantic;
+
+        // Editor destinations are separate from visibility/registration edges.
+        struct EditorLocation {
+            std::filesystem::path path;
+            usize offset{}, length{};
+        };
+        struct Directive {
+            enum class Kind { file, library, module };
+            Kind kind{};
+            usize offset{}, length{};
+            std::string name;
+            EditorLocation destination;
+        };
+        std::vector<Directive> directives;
+        // A project contract's compiler identity is virtual, but its source
+        // belongs to a real file in the same captured editor snapshot.
+        std::filesystem::path editor_source_path;
+
+        std::filesystem::path navigation_path() const {
+            if (!editor_source_path.empty()) return editor_source_path;
+            if (imported_library_source || interface_only) return {};
+            return canonical_path;
+        }
     };
 
     class SourceFileTable {
@@ -96,6 +120,10 @@ namespace frontend {
         SourceFileTable(SourceFileTable&&) = delete;
         SourceFileTable& operator=(SourceFileTable&&) = delete;
 
+        // A compiler worker may retain raw lexical caches across immutable snapshots.
+        // Separate preprocessing and final token streams; never reuse semantic IDs.
+        using LexicalCaches = std::map<std::filesystem::path, std::pair<LexicalCache, LexicalCache>>;
+        LexicalCaches* lexical_caches{};
         SourceFile::ID add(const std::filesystem::path& path, std::string contents, bool already_preprocessed = false) {
             std::error_code error;
             const std::filesystem::path absolute = std::filesystem::absolute(path, error);
@@ -107,8 +135,10 @@ namespace frontend {
                 throw std::filesystem::filesystem_error("Could not canonicalize a source path", absolute, error);
             }
 
+            auto* cache = lexical_caches && !has_foreign_frontend(canonical) ?
+                &(*lexical_caches)[canonical] : nullptr;
             if (!already_preprocessed && !has_foreign_frontend(canonical)) {
-                try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines); }
+                try { contents = select_meta_dependencies(preprocess(contents, defines), interner, defines, cache ? &cache->first : nullptr); }
                 catch (const std::exception& e) { throw std::runtime_error(canonical.string()+": "+e.what()); }
             }
             if (const auto found = files_by_path.find(canonical); found != files_by_path.end()) {
@@ -125,9 +155,15 @@ namespace frontend {
             const SourceFile::ID id{static_cast<u32>(files.size() + 1)};
             const auto lex_started = std::chrono::steady_clock::now();
             const bool foreign=has_foreign_frontend(canonical);
-            TokenBuffer tokens = foreign?TokenBuffer(interner):lex(contents, interner);
-            if(!foreign){lex_duration += std::chrono::steady_clock::now() - lex_started;
-            ++lexed_file_count;lexed_token_count += tokens.size();}
+            if (cache) cache->second.update(contents);
+            TokenBuffer tokens = foreign ? TokenBuffer(interner) :
+                cache ? cache->second.copy_tokens(interner) : lex(contents, interner);
+            if (!foreign) {
+                lex_duration += std::chrono::steady_clock::now() - lex_started;
+                const auto scanned = cache ? cache->second.relexed_tokens() : tokens.size();
+                if (scanned) ++lexed_file_count;
+                lexed_token_count += scanned;
+            }
             files.push_back(std::make_unique<SourceFile>(SourceFile{id, canonical, std::move(contents), std::move(tokens), {}, {}, {}}));
             files.back()->foreign_source=foreign;
             files_by_path.emplace(canonical, id);
@@ -181,6 +217,10 @@ namespace frontend {
         using ModuleMap=std::map<std::string,std::vector<ModuleMembers>>;
         ModuleMap library_modules;
         std::map<std::string,ModuleMap> library_scopes;
+        using ModuleLocations = std::map<std::string, std::vector<SourceFile::EditorLocation>>;
+        std::map<std::string, std::filesystem::path> library_navigation_paths;
+        ModuleLocations library_module_locations;
+        std::map<std::string, ModuleLocations> library_scope_locations;
         const std::vector<std::string>& library_dependencies() const noexcept { return libraries; }
         bool is_source_library(const std::string& name) const {return std::find(source_libraries.begin(),source_libraries.end(),name)!=source_libraries.end();}
         void add_source_library(std::string name){if(!is_source_library(name))source_libraries.push_back(std::move(name));}
@@ -199,6 +239,70 @@ namespace frontend {
         IdentifierTable& identifier_table() noexcept { return interner; }
         const IdentifierTable& identifier_table() const noexcept { return interner; }
         usize size() const noexcept { return files.size(); }
+
+        bool collect_semantic{};
+        // Find an AST-marked declaration token, not another same-spelled occurrence.
+        SourceSpan declaration_name(SourceSpan span, IdentifierTable::Symbol name, core::SemanticKind kind) const {
+            if (!collect_semantic || !contains(span.file) || !name) return {};
+            const auto& file = get(span.file);
+            auto spelling = interner.find(name);
+            const auto separator = spelling.rfind("::");
+            if (separator != std::string_view::npos) spelling.remove_prefix(separator + 2);
+            auto begin = std::lower_bound(file.tokens.begin(), file.tokens.end(), span.offset,
+                [](const Token& token, usize offset) { return token.offset < offset; });
+            for (auto cursor = begin; cursor != file.tokens.end() && cursor->offset < span.offset + span.length; ++cursor) {
+                const auto& token = *cursor;
+                auto it = file.semantic.find(token.offset);
+                if (it != file.semantic.end() && it->second.declaration && it->second.kind == kind &&
+                    token.kind == Token::Kind::identifier && interner.find(token.text) == spelling)
+                    return {token.offset, token.length, span.file};
+            }
+            return {};
+        }
+        void mark(SourceSpan span, IdentifierTable::Symbol name, core::SemanticKind kind, bool declaration = false,
+                  SourceSpan definition = {}, SourceSpan type_definition = {}) {
+            if (!collect_semantic || !contains(span.file) || !name) return;
+            auto& file = get(span.file);
+            auto spelling = interner.find(name);
+            auto separator = spelling.rfind("::");
+            if (separator != std::string_view::npos) spelling.remove_prefix(separator + 2);
+            auto begin = std::lower_bound(file.tokens.begin(), file.tokens.end(), span.offset,
+                [](const Token& token, usize offset) { return token.offset < offset; });
+            for (auto it = begin; it != file.tokens.end() && it->offset < span.offset + span.length; ++it) {
+                if (it->kind == Token::Kind::identifier && interner.find(it->text) == spelling) {
+                    auto old = file.semantic.find(it->offset);
+                    // Resolution can revisit synthesized expressions or aliases.
+                    // Refine only a real AST source occurrence, never an incidental
+                    // same-spelled token in a compiler-generated expression span.
+                    if (old == file.semantic.end() || old->second.declaration ||
+                        old->second.kind == core::SemanticKind::namespace_name) continue;
+                    if (kind == core::SemanticKind::method && old->second.kind != core::SemanticKind::method) continue;
+                    if (kind == core::SemanticKind::property && old->second.kind != core::SemanticKind::property) continue;
+                    const auto merge = [](SourceSpan& saved, bool& conflicting, SourceSpan next) {
+                        if (!next.file || conflicting) return;
+                        if (!saved.file) saved = next;
+                        else if (saved.file != next.file || saved.offset != next.offset || saved.length != next.length) {
+                            saved = {}; conflicting = true;
+                        }
+                    };
+                    merge(old->second.definition, old->second.conflicting_definition, definition);
+                    merge(old->second.type_definition, old->second.conflicting_type, type_definition);
+                    old->second.kind = kind;
+                    old->second.declaration = declaration;
+                    return;
+                }
+            }
+        }
+        void mark_declared_type(SourceSpan name, SourceSpan type_definition) {
+            if (!collect_semantic || !contains(name.file) || !type_definition.file) return;
+            auto& marks = get(name.file).semantic;
+            auto it = marks.find(name.offset);
+            if (it == marks.end() || !it->second.declaration || it->second.conflicting_type) return;
+            auto& target = it->second.type_definition;
+            if (target.file && (target.file != type_definition.file || target.offset != type_definition.offset)) {
+                target = {}; it->second.conflicting_type = true;
+            } else target = type_definition;
+        }
 
       private:
         IdentifierTable& interner;

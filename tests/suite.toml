@@ -593,3 +593,43 @@ reject = { code = "CAT1006", message = "circular class layout dependency" }
 [circular_library_contract_clean_build]
 source = "imports/circular_library_contract/main.cb"
 run = { exit = 42 }
+
+[stdlib_window_api]
+source = "application/window.cb"
+compile = true
+
+[amalgam_empty_application]
+source = "application/amalgam.cb"
+run = { exit = 0 }
+
+[logical_operators]
+source = "simple/logical_operators/main.cb"
+run = { exit = 0 }
+
+[bitwise_operators]
+source = "simple/bitwise_operators/main.cb"
+run = { exit = 0 }
+
+[enum_casts]
+source = "simple/enum_casts/main.cb"
+run = { exit = 0 }
+
+[enum_cross_cast]
+source = "simple/enum_cross_cast/main.cb"
+reject = "CAT1006"
+
+[enum_bitwise_reject]
+source = "simple/enum_bitwise_reject/main.cb"
+reject = "CAT1006"
+
+[enum_implicit_reject]
+source = "simple/enum_implicit_reject/main.cb"
+reject = "CAT1006"
+
+[logical_pointer]
+source = "simple/logical_pointer/main.cb"
+run = { exit = 0 }
+
+[compound_operators]
+source = "simple/compound_operators/main.cb"
+run = { exit = 0 }

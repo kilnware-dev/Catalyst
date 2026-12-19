@@ -1,0 +1,10 @@
+fn fail() -> bool { return (1 / 0) != 0; }
+fn main() -> i32 {
+    if (false && fail()) { return 1; }
+    if (!(true || fail())) { return 2; }
+    if (!(2 && 4)) { return 3; }
+    if (0 || 0) { return 4; }
+    if (!(true || false && false)) { return 5; }
+    if (!(!0 && !false)) { return 6; }
+    return 0;
+}

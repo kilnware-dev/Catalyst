@@ -11,23 +11,40 @@ void Binary::register_grammar(grammar::Grammar& grammar) {
     using kind = Token::Kind;
 
     grammar.add({language_rules::expression(), {rule(language_rules::assignment_expression())}});
-    grammar.add({language_rules::assignment_expression(), {rule(language_rules::equality_expression())}});
+    grammar.add({language_rules::assignment_expression(), {rule(language_rules::logical_or_expression())}});
     grammar.add({language_rules::assignment_expression(), {rule(language_rules::primary_expression()), token(kind::punc_equal),
         rule(language_rules::assignment_expression())}});
+    for (kind operation : {kind::punc_plusequal, kind::punc_minusequal, kind::punc_starequal, kind::punc_slashequal, kind::punc_percentequal, kind::punc_ampersandequal, kind::punc_pipeequal, kind::punc_caretequal, kind::punc_lchevron_lchevron_equal, kind::punc_rchevron_rchevron_equal}) {
+        grammar.add({language_rules::assignment_expression(), {rule(language_rules::primary_expression()), token(operation), rule(language_rules::assignment_expression())}});
+    }
+    grammar.add({language_rules::logical_or_expression(), {rule(language_rules::logical_and_expression())}});
+    grammar.add({language_rules::logical_or_expression(), {rule(language_rules::logical_or_expression()), token(kind::punc_pipepipe), rule(language_rules::logical_and_expression())}});
+    grammar.add({language_rules::logical_and_expression(), {rule(language_rules::bitwise_or_expression())}});
+    grammar.add({language_rules::logical_and_expression(), {rule(language_rules::logical_and_expression()), token(kind::punc_ampersandampersand), rule(language_rules::bitwise_or_expression())}});
+    grammar.add({language_rules::bitwise_or_expression(), {rule(language_rules::bitwise_xor_expression())}});
+    grammar.add({language_rules::bitwise_or_expression(), {rule(language_rules::bitwise_or_expression()), token(kind::punc_pipe), rule(language_rules::bitwise_xor_expression())}});
+    grammar.add({language_rules::bitwise_xor_expression(), {rule(language_rules::bitwise_and_expression())}});
+    grammar.add({language_rules::bitwise_xor_expression(), {rule(language_rules::bitwise_xor_expression()), token(kind::punc_caret), rule(language_rules::bitwise_and_expression())}});
+    grammar.add({language_rules::bitwise_and_expression(), {rule(language_rules::equality_expression())}});
+    grammar.add({language_rules::bitwise_and_expression(), {rule(language_rules::bitwise_and_expression()), token(kind::punc_ampersand), rule(language_rules::equality_expression())}});
+    grammar.add({language_rules::shift_expression(), {rule(language_rules::additive_expression())}});
+    for (kind operation : {kind::punc_lchevron_lchevron, kind::punc_rchevron_rchevron}) {
+        grammar.add({language_rules::shift_expression(), {rule(language_rules::shift_expression()), token(operation), rule(language_rules::additive_expression())}});
+    }
     grammar.add({language_rules::equality_expression(), {rule(language_rules::relational_expression())}});
     grammar.add({language_rules::equality_expression(), {rule(language_rules::relational_expression()), token(kind::punc_equalequal),
         rule(language_rules::relational_expression())}});
     grammar.add({language_rules::equality_expression(), {rule(language_rules::relational_expression()), token(kind::punc_exclamationequal),
         rule(language_rules::relational_expression())}});
-    grammar.add({language_rules::relational_expression(), {rule(language_rules::additive_expression())}});
-    grammar.add({language_rules::relational_expression(), {rule(language_rules::additive_expression()), token(kind::punc_rchevron),
-        rule(language_rules::additive_expression())}});
-    grammar.add({language_rules::relational_expression(), {rule(language_rules::additive_expression()), token(kind::punc_lchevron),
-        rule(language_rules::additive_expression())}});
-    grammar.add({language_rules::relational_expression(), {rule(language_rules::additive_expression()), token(kind::punc_rchevron_equal),
-        rule(language_rules::additive_expression())}});
-    grammar.add({language_rules::relational_expression(), {rule(language_rules::additive_expression()), token(kind::punc_lchevron_equal),
-        rule(language_rules::additive_expression())}});
+    grammar.add({language_rules::relational_expression(), {rule(language_rules::shift_expression())}});
+    grammar.add({language_rules::relational_expression(), {rule(language_rules::shift_expression()), token(kind::punc_rchevron),
+        rule(language_rules::shift_expression())}});
+    grammar.add({language_rules::relational_expression(), {rule(language_rules::shift_expression()), token(kind::punc_lchevron),
+        rule(language_rules::shift_expression())}});
+    grammar.add({language_rules::relational_expression(), {rule(language_rules::shift_expression()), token(kind::punc_rchevron_equal),
+        rule(language_rules::shift_expression())}});
+    grammar.add({language_rules::relational_expression(), {rule(language_rules::shift_expression()), token(kind::punc_lchevron_equal),
+        rule(language_rules::shift_expression())}});
     grammar.add({language_rules::additive_expression(), {rule(language_rules::multiplicative_expression())}});
     grammar.add({language_rules::additive_expression(), {rule(language_rules::result_dispatch())}});
     grammar.add({language_rules::additive_expression(), {rule(language_rules::additive_expression()), token(kind::punc_minus),

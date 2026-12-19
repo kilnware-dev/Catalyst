@@ -62,6 +62,13 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
     }
     definition.fields.reserve(declaration.fields.size());
     definition.methods = declaration.methods;
+    for (auto method_id : declaration.methods) {
+        const auto& method = lowerer.function(method_id);
+        if (method.kind == frontend::ast::decl::Function::Kind::Constructor)
+            lowerer.sources.mark_declared_type(
+                lowerer.sources.declaration_name(method.span, method.name, core::SemanticKind::class_name),
+                lowerer.sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::class_name));
+    }
 
     // Validate direct failure declarations even when the constructor is never called.
     for (auto id : declaration.methods) {
@@ -91,6 +98,8 @@ core::Result<void> ClassInstance::lower(ast_lowerer& lowerer, InstanceRequest::I
             auto completed = lowerer.complete_class(*type, field.span);
             if (!completed) return std::unexpected(completed.error());
         }
+        lowerer.sources.mark_declared_type(lowerer.sources.declaration_name(field.span, field.name, core::SemanticKind::property),
+            lowerer.type_definition(*type));
         definition.fields.push_back({field.name, *type, field.span});
     }
 

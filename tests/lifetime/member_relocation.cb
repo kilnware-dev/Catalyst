@@ -12,7 +12,7 @@ fn main() -> i32 {
     owner.sibling = 7;
     discard $owner.item;
     if (owner.sibling != 7) { return 1; }
-    discard new Item() @ storage;
+    discard new Item() @ (storage);
     puts("restored");
     return 0;
 }

@@ -1,0 +1,60 @@
+import <windows>;
+
+namespace std::os {
+    export fn poll_events() {
+        mut win32::MSG message;
+        while (win32::PeekMessageA(&message, nullptr, (win32::UINT)0, (win32::UINT)0, 1) != win32::BOOL::FALSE) {
+            win32::TranslateMessage(&message);
+            win32::DispatchMessageA(&message);
+        }
+    }
+    export class invalid_dimensions {}
+    export class module_handle_failed {}
+    export class class_registration_failed {}
+    export class creation_failed {}
+
+    export class window {
+      public:
+        fn window(mut this, char* title, i32 width, i32 height) ! invalid_dimensions | module_handle_failed | class_registration_failed | creation_failed {
+            if (width <= 0 || height <= 0) { raise invalid_dimensions(); }
+            this.instance = win32::GetModuleHandleW(nullptr);
+            if (this.instance == nullptr) { raise module_handle_failed(); }
+            mut win32::WNDCLASSA wc;
+            wc.style = win32::ClassStyle::NONE;
+            wc.lpfnWndProc = &win32::DefWindowProcA;
+            wc.hInstance = this.instance;
+            wc.lpszClassName = "CrucibleWindow";
+            wc.hbrBackground = (win32::HBRUSH)6;
+            if ((u16)win32::RegisterClassA(&wc) == 0) { raise class_registration_failed(); }
+            this.handle = win32::CreateWindowExA(win32::ExtendedWindowStyle::NONE,
+                "CrucibleWindow", title, win32::WindowStyle::OVERLAPPEDWINDOW,
+                100, 100, width, height, nullptr, nullptr, this.instance, nullptr);
+            if (this.handle == nullptr) {
+                discard win32::UnregisterClassA("CrucibleWindow", this.instance);
+                raise creation_failed();
+            }
+            win32::ShowWindow(this.handle, win32::ShowCommand::SHOW);
+        }
+        fn window(mut this) ! invalid_dimensions {
+            raise invalid_dimensions();
+        }
+        fn window(mut this, window& other) = delete;
+        fn operator=(mut this, window& other) = delete;
+        fn ~window(this) {
+            @this.close();
+            discard win32::UnregisterClassA("CrucibleWindow", this.instance);
+        }
+        fn alive(this) -> bool {
+            if (this.handle == nullptr) { return false; }
+            return win32::IsWindow(this.handle) != win32::BOOL::FALSE;
+        }
+        fn close(mut this) {
+            if (this.alive()) { discard win32::DestroyWindow(this.handle); }
+            this.handle = nullptr;
+        }
+      private:
+        win32::HWND handle;
+        win32::HINSTANCE instance;
+
+    }
+}

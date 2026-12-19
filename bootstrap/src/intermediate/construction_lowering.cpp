@@ -15,6 +15,49 @@
 
 namespace intermediate {
 
+// All construction entry points use the constructor's real ABI result.
+// The destination is not read or registered as live until the success edge.
+core::Result<Value::ID> ast_lowerer::emit_constructor_call(FunctionBuild& build,
+    const frontend::ast::decl::Function& constructor, TypeSubstitution substitution,
+    Function::ID callee, std::vector<Value::ID> arguments, Type result_type, bool placement, SourceSpan span) {
+    const auto address = arguments.front();
+    const auto ordinary = builtin_type(frontend::Token::Kind::kw_void);
+    auto transport = resolve_transport(constructor, ordinary, substitution, span);
+    if (!transport) return std::unexpected(transport.error());
+    Function::Instruction call{};
+    call.kind = Function::Instruction::Kind::Call;
+    call.type = *transport;
+    call.span = span;
+    call.callee = callee;
+    call.arguments = std::move(arguments);
+    if (!is_void_type(*transport)) call.result = make_value(build, *transport, span);
+    const auto outcome = call.result;
+    append_instruction(build, std::move(call));
+
+    if (*transport != ordinary) {
+        auto finished = finish_call(build, outcome, *transport, ordinary, span);
+        if (!finished) return finished;
+        if (build.raised_outcomes.contains(outcome)) {
+            if (is_void_type(result_type))
+                return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
+                    "compound dispatch requires an explicit construction expression"});
+            build.constructor_outcomes.emplace(outcome, FunctionBuild::ConstructorOutcome {result_type, address, placement});
+            return outcome;
+        }
+    }
+    if (is_void_type(result_type)) return Value::ID{};
+    if (placement) return address;
+    const auto result = make_value(build, result_type, span);
+    Function::Instruction load{};
+    load.kind = Function::Instruction::Kind::Load;
+    load.result = result;
+    load.type = result_type;
+    load.span = span;
+    load.arguments = {address};
+    append_instruction(build, std::move(load));
+    return result;
+}
+
 core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild& build,
     const frontend::ast::expr::Call& call_expression, SourceSpan span) {
     const auto& declarations = context.declarations.pool<frontend::ast::decl::Class>();
@@ -24,6 +67,8 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     const auto selected_class = *selected;
 
     const auto& declaration = declarations.at(selected_class.index());
+    const auto class_location = sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::class_name);
+    sources.mark(span, call_expression.source_name, core::SemanticKind::class_name, false, {}, class_location);
     const auto& class_parameters = context.template_parameter_lists.at(declaration.template_parameters.index()).parameters;
     if (!class_parameters.empty()) {
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
@@ -65,6 +110,9 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     }
 
     const auto& constructor = functions.at(constructors.front().index());
+    sources.mark(span, call_expression.source_name, core::SemanticKind::class_name, false,
+        sources.declaration_name(constructor.span, constructor.name, core::SemanticKind::class_name),
+        sources.declaration_name(declaration.span, declaration.name, core::SemanticKind::class_name));
     if (!constructor.body.kind)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
     const auto& constructor_parameters = context.template_parameter_lists.at(constructor.template_parameters.index()).parameters;
@@ -110,23 +158,8 @@ core::Result<Value::ID> ast_lowerer::lower_class_constructor_call(FunctionBuild&
     const auto [function_request, function_inserted] = request_instance(std::move(function_key), span);
     static_cast<void>(function_inserted);
 
-    Function::Instruction call{};
-    call.kind = Function::Instruction::Kind::Call;
-    call.type = builtin_type(frontend::Token::Kind::kw_void);
-    call.span = span;
-    call.callee = ensure_function_slot(function_request);
-    call.arguments = std::move(arguments);
-    append_instruction(build, std::move(call));
-
-    const Value::ID result = make_value(build, object_type, span);
-    Function::Instruction load{};
-    load.kind = Function::Instruction::Kind::Load;
-    load.result = result;
-    load.type = object_type;
-    load.span = span;
-    load.arguments.push_back(address);
-    append_instruction(build, std::move(load));
-    return result;
+    return emit_constructor_call(build, constructor, TypeSubstitution{{}, {}, constructor.owner_class},
+        ensure_function_slot(function_request), std::move(arguments), object_type, false, span);
 }
 
 core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& build, Type type, SourceSpan span) {
@@ -214,23 +247,10 @@ core::Result<Value::ID> ast_lowerer::lower_value_initialization(FunctionBuild& b
     const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
 
-    Function::Instruction call{};
-    call.kind = Function::Instruction::Kind::Call;
-    call.type = builtin_type(frontend::Token::Kind::kw_void);
-    call.span = span;
-    call.callee = ensure_function_slot(request);
-    call.arguments.push_back(address);
-    append_instruction(build, std::move(call));
-
-    const Value::ID result = make_value(build, type, span);
-    Function::Instruction load{};
-    load.kind = Function::Instruction::Kind::Load;
-    load.result = result;
-    load.type = type;
-    load.span = span;
-    load.arguments.push_back(address);
-    append_instruction(build, std::move(load));
-    return result;
+    const auto& owner_parameters = context.template_parameter_lists.at(class_declaration.template_parameters.index()).parameters;
+    return emit_constructor_call(build, constructor,
+        TypeSubstitution{definition->template_arguments, owner_parameters, constructor.owner_class},
+        ensure_function_slot(request), {address}, type, false, span);
 }
 
 core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild& build,
@@ -339,9 +359,9 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
     const frontend::ast::decl::Function& constructor = functions.at(constructor_id.index());
     if (!constructor.body.kind)
         return std::unexpected(core::Error{core::ErrorCode::SemanticError, span, "selected constructor is deleted"});
-    if (!constructor.failure_types.empty() || constructor.return_alternatives.size() > 1)
+    if (constructor.return_alternatives.size() > 1)
         return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, span,
-                                           "fallible placement construction is not implemented yet"});
+                                           "constructor ordinary result alternatives are not implemented"});
     const usize class_index = definition->declaration.index.index();
     const auto& classes = context.declarations.pool<frontend::ast::decl::Class>();
     const frontend::ast::decl::Class& owner = classes.at(class_index);
@@ -383,14 +403,9 @@ core::Result<Value::ID> ast_lowerer::lower_placement_construction(FunctionBuild&
     const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
 
-    Function::Instruction call{};
-    call.kind = Function::Instruction::Kind::Call;
-    call.type = builtin_type(frontend::Token::Kind::kw_void);
-    call.span = span;
-    call.callee = ensure_function_slot(request);
-    call.arguments = std::move(arguments);
-    append_instruction(build, std::move(call));
-    return *storage;
+    return emit_constructor_call(build, constructor,
+        TypeSubstitution{arguments_for_substitution, parameters_for_substitution, owner.id},
+        ensure_function_slot(request), std::move(arguments), storage_type, true, span);
 }
 
 core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
@@ -597,6 +612,8 @@ core::Result<Value::ID> ast_lowerer::lower_member_call(FunctionBuild& build,
     std::vector<TemplateArgument> result_arguments = receiver_class->template_arguments;
     std::vector<frontend::ast::TemplateParameterList::Parameter> result_parameters = owner_parameters;
     const frontend::ast::decl::Function& selected_method = functions.at(selected.declaration.index());
+    sources.mark(span, call_expression.source_name, core::SemanticKind::method, false,
+        sources.declaration_name(selected_method.span, selected_method.name, core::SemanticKind::method));
     const auto& method_template_parameters = context.template_parameter_lists.at(selected_method.template_parameters.index()).parameters;
     result_parameters.insert(result_parameters.end(), method_template_parameters.begin(), method_template_parameters.end());
     InstanceKey function_key{};
@@ -669,6 +686,7 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         store.type = type; store.span = span; store.arguments = {address, *initial};
         append_instruction(build, std::move(store));
         build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+        describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
         return {};
     }
 
@@ -700,6 +718,7 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
         store.type = type; store.span = span; store.arguments = {address, *initial};
         append_instruction(build, std::move(store));
         build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+        describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
         return {};
     }
 
@@ -845,16 +864,13 @@ core::Result<void> ast_lowerer::lower_object_construction(FunctionBuild& build,
     const auto [request, inserted] = request_instance(std::move(key), span);
     static_cast<void>(inserted);
     const Function::ID callee = ensure_function_slot(request);
-    Function::Instruction call{};
-    call.kind = Function::Instruction::Kind::Call;
-    call.result = {};
-    call.type = builtin_type(frontend::Token::Kind::kw_void);
-    call.span = span;
-    call.callee = callee;
-    call.arguments = std::move(arguments);
-    append_instruction(build, std::move(call));
+    auto constructed = emit_constructor_call(build, constructor,
+        TypeSubstitution{constructor_arguments_for_substitution, constructor_parameters_for_substitution, declaration.id},
+        callee, std::move(arguments), builtin_type(frontend::Token::Kind::kw_void), false, span);
+    if (!constructed) return std::unexpected(constructed.error());
 
     build.scopes.back().push_back(LocalBinding{variable.name, {}, address, type});
+    describe_local(build.scopes.back().back(), span, core::SemanticKind::variable);
     return {};
 }
 

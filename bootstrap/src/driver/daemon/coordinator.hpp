@@ -12,6 +12,7 @@ public:
     bool shutdown() const;
     void tick(std::string_view target = {});
     Message handle(const Message& request);
+    std::unique_ptr<CompilationSession> editor_session(std::string_view target) const;
 private:
     class Impl;
     std::unique_ptr<Impl> impl;

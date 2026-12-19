@@ -1,10 +1,12 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Crucible VERSION 0.2 LANGUAGES CXX)
+include(CTest)
 
 option(CRUCIBLE_ENABLE_ASAN "Build Crucible with AddressSanitizer" OFF)
 
 find_package(CLI11 CONFIG REQUIRED)
+find_package(nlohmann_json CONFIG REQUIRED)
 find_package(magic_enum CONFIG REQUIRED)
 find_package(LLVM CONFIG REQUIRED)
 find_package(Threads REQUIRED)
@@ -115,6 +117,7 @@ target_include_directories(Crucible SYSTEM PRIVATE
 )
 
 target_link_libraries(Crucible PRIVATE
+    nlohmann_json::nlohmann_json
     CLI11::CLI11
     magic_enum::magic_enum
     ${LLVM_COMPONENT_LIBRARIES}
@@ -203,3 +206,32 @@ install(
     TARGETS Crucible
     RUNTIME DESTINATION bin
 )
+
+if(BUILD_TESTING)
+    add_executable(CrucibleLexicalCacheTest
+        src/tests/lexer/cache.cpp
+        src/frontend/lexer/lexer.cpp
+        src/core/identifier_table.cpp
+        src/core/arena_allocator.cpp)
+    target_compile_features(CrucibleLexicalCacheTest PRIVATE cxx_std_23)
+    target_include_directories(CrucibleLexicalCacheTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME lexical_cache COMMAND CrucibleLexicalCacheTest)
+
+    set(NAVIGATION_SOURCES ${COMPILER_SOURCES})
+    list(FILTER NAVIGATION_SOURCES EXCLUDE REGEX "^src/(driver/daemon/|driver/command_line\\.cpp|backend/llvm/)")
+    add_executable(CrucibleNavigationTest src/tests/semantic/navigation.cpp ${NAVIGATION_SOURCES})
+    target_compile_features(CrucibleNavigationTest PRIVATE cxx_std_23)
+    target_include_directories(CrucibleNavigationTest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_include_directories(CrucibleNavigationTest SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_link_libraries(CrucibleNavigationTest PRIVATE ${LLVM_COMPONENT_LIBRARIES} Threads::Threads)
+    if(WIN32)
+        target_link_libraries(CrucibleNavigationTest PRIVATE Advapi32 Shell32)
+    endif()
+    add_test(NAME semantic_navigation COMMAND CrucibleNavigationTest "${CMAKE_CURRENT_BINARY_DIR}/navigation-test")
+
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME lsp_editor COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/tests/daemon/lsp.py" $<TARGET_FILE:Crucible>)
+    endif()
+endif()

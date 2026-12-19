@@ -17,7 +17,6 @@ namespace std {
 
         usize actual_bytes = bytes;
         if (actual_bytes == 0) { actual_bytes = 1; }
-
         mut void* storage = clib::_aligned_malloc(actual_bytes, alignment);
         if (storage == nullptr) {
             return allocation_failure(bytes, alignment);

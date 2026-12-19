@@ -55,6 +55,15 @@ struct Provider {
     Kind kind{Kind::directory};
     std::filesystem::path path;
 };
+// Source configurations are copied from the owning target, not inherited
+// from the consumer. These snapshots are for editor analysis only.
+struct ProjectSource {
+    std::filesystem::path entry;
+    std::vector<std::filesystem::path> source_paths, sources, library_paths, providers;
+    std::vector<Provider> configured_providers;
+    std::map<std::string, std::string> frontends;
+    GlobalDefines defines;
+};
 struct Search {
     std::vector<std::filesystem::path> library_paths;
     std::vector<std::filesystem::path> providers;
@@ -63,6 +72,9 @@ struct Search {
     std::map<std::string,std::filesystem::path> project_contracts;
     std::string current_library;
     GlobalDefines defines = native_defines();
+    bool editor_only{};
+    std::map<std::string, ProjectSource> editor_projects;
+    std::function<std::string(const std::filesystem::path&)> read_directory;
 };
 using Read=SourceFileTable::Reader;
 struct NativePackage {

@@ -1,0 +1,7 @@
+fn main() -> i32 {
+    i32 n = 1;
+    i32* p = &n;
+    i32* q = nullptr;
+    if (!(p && !q)) { return 1; }
+    return 0;
+}

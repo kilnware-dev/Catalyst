@@ -629,6 +629,10 @@ core::Result<llvm::Value*> llvm_lowerer::lower_instruction(const intermediate::F
                                                "LLVM cannot represent this conversion"});
         }
 
+        if (target->isIntegerTy(1) && (source->isIntegerTy() || source->isPointerTy())) {
+            return builder.CreateICmpNE(operand->second, llvm::Constant::getNullValue(source), "truth");
+        }
+
         if (source == target) {
             return operand->second;
         }

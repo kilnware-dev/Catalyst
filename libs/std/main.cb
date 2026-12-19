@@ -5,9 +5,9 @@ include "string/main.cb";
 include "vector/main.cb";
 include "numbers/main.cb";
 include "io/main.cb";
+include "platform/main.cb";
 
 include <clib>;
-include "platform/main.cb";
 
 module std {
     module error {
@@ -28,6 +28,12 @@ module std {
     }
     module numbers {
         import "numbers/main.cb";
+    }
+    module application {
+        import <std_platform::application>;
+    }
+    module os {
+        import <std_platform::os>;
     }
     module io {
         import "io/main.cb";

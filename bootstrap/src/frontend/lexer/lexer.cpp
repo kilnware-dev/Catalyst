@@ -1,5 +1,7 @@
 #include "core/trie.hpp"
-#include "frontend/token.hpp"
+#include "frontend/lexer/lexer.hpp"
+#include <algorithm>
+#include <iterator>
 
 #include <string>
 #include <string_view>
@@ -150,13 +152,17 @@ namespace frontend {
 
     class Lexer {
       public:
-        explicit Lexer(std::string_view source, IdentifierTable& interner) : source(source), position(0), interner(interner) {}
+        explicit Lexer(std::string_view source, IdentifierTable& interner, std::vector<Token>* comments, usize start = 0) : source(source), position(start), interner(interner), comments(comments) {}
         Token next_token();
 
       private:
         std::string_view source;
         usize position;
         IdentifierTable& interner;
+        std::vector<Token>* comments;
+        void comment(usize start) {
+            if (comments) comments->push_back(Token{.offset = start, .length = position - start});
+        }
         char peek() const;
         char advance();
         bool is_at_end() const;
@@ -581,9 +587,11 @@ namespace frontend {
                 break;
             }
             if (source.substr(position).starts_with("//")) {
+                const auto start = position;
                 while (!is_at_end() && peek() != '\n' && peek() != '\r') {
                     advance();
                 }
+                comment(start);
                 continue;
             }
             if (source.substr(position).starts_with("/*")) {
@@ -591,12 +599,14 @@ namespace frontend {
                 const usize closing_position = source.find("*/", position + 2);
                 if (closing_position == std::string_view::npos) {
                     position = source.size();
+                    comment(comment_start);
                     Token token = Token::make_illegal(interner.intern(source.substr(comment_start)));
                     token.offset = comment_start;
                     token.length = position - comment_start;
                     return token;
                 }
                 position = closing_position + 2;
+                comment(comment_start);
                 continue;
             }
             break;
@@ -637,9 +647,9 @@ namespace frontend {
         return token;
     }
 
-    TokenBuffer lex(std::string_view source, IdentifierTable& interner) {
+    TokenBuffer lex(std::string_view source, IdentifierTable& interner, std::vector<Token>* comments) {
         TokenBuffer tokens(interner);
-        Lexer lexer(source, tokens.identifier_table());
+        Lexer lexer(source, tokens.identifier_table(), comments);
 
         while (true) {
             Token token = lexer.next_token();
@@ -649,6 +659,77 @@ namespace frontend {
                 return tokens;
             }
         }
+    }
+    TokenBuffer LexicalCache::copy_tokens(IdentifierTable& destination) const {
+        TokenBuffer result(destination);
+        for (auto token : previous_tokens) {
+            if (token.text) token.text = destination.intern(identifiers.find(token.text));
+            result.push_back(token);
+        }
+        return result;
+    }
+
+    void LexicalCache::update(std::string_view source) {
+        scanned = 0;
+        if (!previous_tokens.empty() && source == previous) return;
+        usize prefix = 0, suffix = 0;
+        while (prefix < source.size() && prefix < previous.size() && source[prefix] == previous[prefix]) ++prefix;
+        while (suffix < source.size() - prefix && suffix < previous.size() - prefix &&
+               source[source.size() - 1 - suffix] == previous[previous.size() - 1 - suffix]) ++suffix;
+
+        // Restart before the affected token/comment and one contiguous lexical
+        // run. This accounts for token fusion (including raw literal prefixes).
+        usize restart = 0;
+        std::vector<Token> boundaries;
+        boundaries.reserve(previous_tokens.size() + previous_comments.size());
+        std::merge(previous_tokens.begin(), previous_tokens.end(), previous_comments.begin(), previous_comments.end(),
+            std::back_inserter(boundaries), [](const Token& a, const Token& b) { return a.offset < b.offset; });
+        auto at = std::lower_bound(boundaries.begin(), boundaries.end(), prefix,
+            [](const Token& t, usize pos) { return t.offset < pos; });
+        if (at != boundaries.begin()) {
+            --at;
+            restart = at->offset;
+            while (at != boundaries.begin()) {
+                auto before = std::prev(at);
+                if (before->offset + before->length < restart) break;
+                at = before; restart = at->offset;
+            }
+        }
+        // Avoid retaining unbounded spellings across an editing session.
+        if (identifiers.storage_bytes() > 32 * 1024 * 1024) {
+            identifiers = IdentifierTable {};
+            previous_tokens.clear(); previous_comments.clear();
+            restart = 0; suffix = 0;
+        }
+        std::vector<Token> next, comments;
+        for (auto t : previous_tokens) if (t.offset < restart && t.offset + t.length <= restart) next.push_back(t);
+        for (auto t : previous_comments) if (t.offset < restart && t.offset + t.length <= restart) comments.push_back(t);
+        Lexer lexer(source, identifiers, &comments, restart);
+        const usize old_suffix = previous.size() - suffix, new_suffix = source.size() - suffix;
+        while (true) {
+            auto token = lexer.next_token();
+            ++scanned;
+            next.push_back(token);
+            if (token.kind == Token::Kind::end_of_file) break;
+            if (suffix && token.offset >= new_suffix) {
+                const usize old_offset = old_suffix + (token.offset - new_suffix);
+                auto old = std::lower_bound(previous_tokens.begin(), previous_tokens.end(), old_offset,
+                    [](const Token& t, usize pos) { return t.offset < pos; });
+                if (old != previous_tokens.end() && old->offset == old_offset && old->kind == token.kind &&
+                    old->length == token.length && old->text == token.text) {
+                    for (auto it = std::next(old); it != previous_tokens.end(); ++it) {
+                        auto reused = *it; reused.offset = new_suffix + (reused.offset - old_suffix);
+                        next.push_back(reused);
+                    }
+                    for (auto reused : previous_comments) if (reused.offset >= old->offset + old->length) {
+                        reused.offset = new_suffix + (reused.offset - old_suffix); comments.push_back(reused);
+                    }
+                    break;
+                }
+            }
+        }
+        previous.assign(source);
+        previous_tokens = std::move(next); previous_comments = std::move(comments);
     }
 } // namespace frontend
 

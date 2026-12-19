@@ -81,13 +81,31 @@ def run_case(compiler, case, work, timeout):
     label, source, kind, expected = case
     output = work / ".build" / "debug" / "program" / ("program.exe" if os.name == "nt" else "program")
     manifest = work / "cinnabar.yaml"
-    manifest.write_text('version: "2026.12"\ndefault_target: program\ntargets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
-    if 'include <std>;' in source.read_text(encoding="utf-8"):
-        repo = ROOT.parent
-        with manifest.open("a", encoding="utf-8") as out:
-            for name, library_kind in (("std", "static"), ("windows", "static")):
-                if name == "windows" and os.name != "nt":
-                    continue
+    # Match the root manifest's semantic platform environment. Keep host
+    # selection native; the compiler resolves the matching target types.
+    platforms = (
+        "platforms:\n"
+        "  host:\n    triple: host\n    inherit-target-types: true\n"
+        "  windows:\n    triple: x86_64-pc-windows-msvc\n"
+        "    types:\n      - std::platform::Windows\n"
+        "  linux:\n    triple: x86_64-unknown-linux-gnu\n"
+        "    types:\n      - std::platform::Linux\n"
+    )
+    manifest.write_text('version: "2026.12"\ndefault_target: program\n' + platforms + 'targets:\n  program:\n    type: executable\n    entry: ' + json.dumps(source.resolve().as_posix(), ensure_ascii=False) + '\n', encoding="utf-8")
+    # Register the same project libraries as the root manifest. clib is an
+    # interface contract backed by the platform CRT, not a provider package.
+    source_text = source.read_text(encoding="utf-8")
+    libraries = set(re.findall(r"\binclude\s*<\s*(std|clib|windows|amalgam)\s*>\s*;", source_text))
+    if "amalgam" in libraries:
+        libraries.add("std")
+    if "std" in libraries:
+        libraries.add("clib")
+        if os.name == "nt":
+            libraries.add("windows")
+    repo = ROOT.parent
+    with manifest.open("a", encoding="utf-8") as out:
+        for name, library_kind in (("clib", "interface"), ("windows", "static"), ("std", "static"), ("amalgam", "static")):
+            if name in libraries:
                 entry = json.dumps((repo / "libs" / name / "main.cb").as_posix())
                 out.write(f"  {name}:\n    type: {library_kind}\n    entry: {entry}\n")
     # A fixture may declare its own project libraries, independently of STD.
@@ -100,6 +118,10 @@ def run_case(compiler, case, work, timeout):
     command = [str(compiler), str(manifest)]
     result = execute(command, work, timeout, b"check program\nexit\n" if kind == "reject" else b"build program\nexit\n")
     context = f"command: {command!r}\n{details(result)}"
+    # Do not let a dependency diagnostic satisfy a negative program test.
+    startup, marker, _ = result.stdout.partition(b"[startup] Opening default target")
+    if marker and (b"Build failed" in startup or b"dependency cycle" in result.stderr):
+        raise TestError(f"library startup failed\n{context}")
     if kind == "reject":
         if result.returncode != 0 or b"Build failed" not in result.stdout:
             raise TestError(f"expected diagnostic failure from check\n{context}")

@@ -36,6 +36,7 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         for (auto scope = build.scopes.rbegin(); scope != build.scopes.rend(); ++scope) {
             for (auto binding = scope->rbegin(); binding != scope->rend(); ++binding) {
                 if (binding->name == reference.name && binding->address) {
+                    sources.mark(expression.span, reference.name, binding->parameter ? core::SemanticKind::parameter : core::SemanticKind::variable, false, binding->declaration, type_definition(binding->type));
                     if (binding->relocated)
                         return std::unexpected(core::Error{core::ErrorCode::SemanticError, expression.span, "use of relocated binding"});
                     return LValue{binding->address, binding->type, binding->readonly};
@@ -93,6 +94,9 @@ core::Result<LValue> ast_lowerer::lower_lvalue(FunctionBuild& build,
         }
 
         const Type field_type = definition->fields[field_index].type;
+        sources.mark(expression.span, member.member, core::SemanticKind::property, false,
+            sources.declaration_name(definition->fields[field_index].span, member.member, core::SemanticKind::property),
+            type_definition(field_type));
         if (field_type.pointer_depth == std::numeric_limits<u32>::max()) {
             return std::unexpected(core::Error{core::ErrorCode::UnsupportedFeature, expression.span,
                                                "member pointer depth exceeds the representable range"});
